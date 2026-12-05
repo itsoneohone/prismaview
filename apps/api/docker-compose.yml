@@ -1,6 +1,6 @@
 services:
   dev-db:
-    image: postgres:16
+    image: postgres:19
     restart: always
     env_file:
       - .env
@@ -22,7 +22,7 @@ services:
       timeout: 5s
       retries: 5
   test-db:
-    image: postgres:16
+    image: postgres:19
     restart: always
     env_file:
       - .env
