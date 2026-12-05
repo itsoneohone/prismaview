@@ -57,7 +57,7 @@
     "class-validator": "^0.14.2",
     "connect-redis": "^8.1.0",
     "express-session": "^1.18.1",
-    "hbs": "^4.2.0",
+    "hbs": "^4.4.0",
     "keyv": "^5.3.4",
     "lodash": "^4.17.21",
     "morgan": "^1.10.0",
