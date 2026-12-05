@@ -10,8 +10,8 @@
     "test": "turbo run test"
   },
   "devDependencies": {
-    "prettier": "^3.5.3",
-    "turbo": "^2.5.3"
+    "prettier": "^3.10.1",
+    "turbo": "^2.11.13"
   },
   "engines": {
     "node": ">=22.x"
