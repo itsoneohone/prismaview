@@ -16,23 +16,28 @@ on:
       - "pnpm-lock.yaml"
       - ".github/workflows/lint.yml"
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Turbo Lint app/api
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v2
-        with:
-          version: 8
+      # No `version`: the action reads `packageManager` from package.json,
+      # so CI runs the same pnpm as local development.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "pnpm"
 
-      - run: pnpm install
+      # Fail instead of silently resolving new versions when the lockfile
+      # does not match package.json.
+      - run: pnpm install --frozen-lockfile
 
       - run: pnpm turbo run lint:check --filter=./apps/api
