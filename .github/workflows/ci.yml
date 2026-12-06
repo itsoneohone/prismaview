@@ -3,6 +3,12 @@ name: CI
 # Runs on every pull request into main and on every push to main, with no
 # path filter, so the required check always reports. Branch pushes do not
 # trigger a second run: the pull request run covers them.
+#
+# A change that touches only documentation still starts the job, but the job
+# stops after its first step and reports success. Skipping inside the job
+# (not with a workflow `paths` filter) is what keeps the required check from
+# waiting forever: GitHub leaves a check from a path-filtered workflow
+# "Pending", while a skipped step lets the job pass.
 on:
   pull_request:
     branches: [main]
@@ -24,22 +30,45 @@ jobs:
     timeout-minutes: 15
 
     steps:
+      # Depth 2 reaches the pull request's base, the first parent of the
+      # merge commit the pull request run checks out.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # A push to main can carry several commits (rebase merges), so it is
+      # compared with the commit main pointed at before the push.
+      - name: Check whether only documentation changed
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          base=HEAD^1
+          if [ "$EVENT" = push ] && git fetch -q --depth=1 origin "$BEFORE"; then
+            base="$BEFORE"
+          fi
+          .github/scripts/needs-checks.sh "$base" >> "$GITHUB_OUTPUT"
 
       # No `version`: the action reads `packageManager` from package.json,
       # so CI runs the same pnpm as local development.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: steps.changes.outputs.run != 'false'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: steps.changes.outputs.run != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "pnpm"
 
       # Fail instead of silently resolving new versions when the lockfile
       # does not match package.json.
-      - run: pnpm install --frozen-lockfile
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm install --frozen-lockfile
 
       # The type check and the tests need the generated Prisma client.
-      - run: pnpm --filter api exec prisma generate
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api exec prisma generate
 
-      - run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue
