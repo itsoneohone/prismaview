@@ -1,28 +1,27 @@
-name: Turbo Lint API
+name: CI
 
+# Runs on every pull request into main and on every push to main, with no
+# path filter, so the required check always reports. Branch pushes do not
+# trigger a second run: the pull request run covers them.
 on:
-  push:
-    paths:
-      - "apps/api/**"
-      - "turbo.json"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - ".github/workflows/lint.yml"
   pull_request:
-    paths:
-      - "apps/api/**"
-      - "turbo.json"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - ".github/workflows/lint.yml"
+    branches: [main]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint:
-    name: Turbo Lint app/api
+  api:
+    name: API lint, types and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,4 +39,7 @@ jobs:
       # does not match package.json.
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm turbo run lint:check --filter=./apps/api
+      # The type check and the tests need the generated Prisma client.
+      - run: pnpm --filter api exec prisma generate
+
+      - run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue

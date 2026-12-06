@@ -4,7 +4,8 @@ import { calculateOhlcvTimeRange } from '@/shared/utils/time';
 describe('calculateOhlcvTimeRange()', () => {
   const timeframeInHours = 10;
   const timeframeInMins = timeframeInHours * 60;
-  const startingDate = new Date(2024, 0, 1, timeframeInHours, 0, 0);
+  // A fixed UTC instant, so the result does not depend on the machine's time zone.
+  const startingDate = new Date('2024-01-01T06:00:00.000Z');
 
   it('should throw an error if the startingDate is invalid', () => {
     let invalidDate = undefined;

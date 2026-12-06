@@ -9,6 +9,9 @@
     "lint:check": {
       "outputs": []
     },
+    "types:check": {
+      "outputs": []
+    },
     "lint:fix": {
       "outputs": []
     },
