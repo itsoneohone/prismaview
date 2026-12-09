@@ -64,7 +64,7 @@ The end-to-end suite of `apps/api` runs the API against a real PostgreSQL databa
 
 **The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key and order. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
-Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_test` on the `test-db` service:
+Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 
 ```bash
 $ cp apps/api/.env.test.example apps/api/.env.test
@@ -72,7 +72,7 @@ $ cp apps/api/.env.test.example apps/api/.env.test
 # start the test database service (test-db in apps/api/docker-compose.yml)
 $ pnpm --filter api run db:test:up
 
-# create the prismaview_test database if it does not exist and apply the migrations
+# create the prismaview_db_test database if it does not exist and apply the migrations
 $ pnpm --filter api run db:test:migrate
 
 # run the suite once
