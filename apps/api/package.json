@@ -71,7 +71,7 @@
     "rxjs": "^7.8.2",
     "socket.io": "^4.8.4",
     "source-map-support": "^0.5.21",
-    "yargs": "^17.7.3"
+    "yargs": "^18.2.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
