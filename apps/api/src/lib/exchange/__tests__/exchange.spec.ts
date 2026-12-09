@@ -1,5 +1,6 @@
 import { faker } from '@faker-js/faker';
 import { ExchangeNameEnum } from '@prisma/client';
+import { AuthenticationError } from 'ccxt';
 import { BitstampExchange } from 'src/lib/exchange/bitstamp-exchange';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { ExchangeFactory } from 'src/lib/exchange/exchange.factory';
@@ -69,8 +70,23 @@ describe('Exchanges', () => {
       bitstampExchange = new BitstampExchange(exchangeData);
     });
 
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
     it('should throw an error if the credentials are invalid', async () => {
+      // Stub the underlying ccxt call so no network request is made: the
+      // exchange refuses the credentials with an authentication error.
+      const tokenSpy = jest
+        .spyOn(bitstampExchange.exchange, 'privatePostWebsocketsToken')
+        .mockRejectedValue(
+          new AuthenticationError(
+            'bitstamp {"status":"error","code":"API0001"}',
+          ),
+        );
+
       await expect(bitstampExchange.validateCredentials()).resolves.toBeFalsy();
+      expect(tokenSpy).toHaveBeenCalledTimes(1);
     });
   });
 });
