@@ -3,11 +3,11 @@ import { ExecutionContext, Injectable } from '@nestjs/common';
 
 @Injectable()
 export class PVCacheInterceptor extends CacheInterceptor {
-  trackBy(context: ExecutionContext): string | undefined {
+  async trackBy(context: ExecutionContext): Promise<string | undefined | null> {
     const request = context.switchToHttp().getRequest();
 
     // Get the default cache key (URL + Query Params)
-    const defaultCacheKey = super.trackBy(context);
+    const defaultCacheKey = await super.trackBy(context);
 
     // Get the user ID from the request
     const userId = request.user?.id;

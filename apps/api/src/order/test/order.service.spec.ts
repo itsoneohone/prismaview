@@ -19,7 +19,14 @@ import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
 
 describe('OrderService', () => {
   let service: OrderService;
-  let prisma: DeepMockProxy<PrismaClient>;
+  // Type only the order delegate methods the tests use: deep-mocking the
+  // whole PrismaClient type makes TypeScript hit a circular reference in
+  // Prisma's groupBy types (jest-mock-extended >= 4.0.2).
+  let prisma: {
+    order: DeepMockProxy<
+      Pick<PrismaClient['order'], 'create' | 'update' | 'findMany' | 'count'>
+    >;
+  };
 
   beforeEach(async () => {
     const module = await Test.createTestingModule({
