@@ -30,7 +30,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "dotenv -e .env.test -- jest --config ./test/jest-e2e.json --watch",
-    "test:e2e:run": "jest --config ./test/jest-e2e.json --runInBand"
+    "test:e2e:run": "dotenv -e .env.test -- jest --config ./test/jest-e2e.json --runInBand"
   },
   "dependencies": {
     "@keyv/redis": "^4.6.0",
