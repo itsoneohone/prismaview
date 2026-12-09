@@ -65,7 +65,7 @@ export class BinanceExchange extends BaseExchange {
       if (err.name === 'PermissionDenied') {
         return true;
       }
-      throw new Error(err);
+      throw new Error(err, { cause: err });
     }
   }
 
