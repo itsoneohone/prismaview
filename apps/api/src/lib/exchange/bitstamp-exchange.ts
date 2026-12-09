@@ -57,7 +57,7 @@ export class BitstampExchange extends BaseExchange {
       if (err.name === 'PermissionDenied') {
         return true;
       }
-      throw new Error(err);
+      throw new Error(err, { cause: err });
     }
   }
 }
