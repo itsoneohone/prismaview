@@ -82,7 +82,27 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. The user and password in `DATABASE_URL` must match `POSTGRES_USER` and `POSTGRES_PASSWORD` in `apps/api/.env`, which the `test-db` service uses. Redis must be running too (`REDIS_URL`).
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. Redis must be running too (`REDIS_URL`).
+
+### Test database user and password
+
+The test database has its own user and password, separate from the development database. The `test-db` service takes them from `POSTGRES_TEST_USER`, `POSTGRES_TEST_PASSWORD` and `POSTGRES_TEST_DB` in `apps/api/.env` (see `apps/api/.env.example`), not from `POSTGRES_USER` and `POSTGRES_PASSWORD`. The user, password and database name in the `DATABASE_URL` of `apps/api/.env.test` must match these three settings.
+
+After pulling this change, do the following once:
+
+1. Add `POSTGRES_TEST_USER`, `POSTGRES_TEST_PASSWORD` and `POSTGRES_TEST_DB` to `apps/api/.env`, and update `DATABASE_URL` in `apps/api/.env.test` to match.
+2. Recreate the test container: `pnpm --filter api run db:test:rm` then `pnpm --filter api run db:test:up`, or `pnpm --filter api run db:test:recreate`. This wipes the test database only; the development database is not touched.
+
+The test container keeps its data in the folder `apps/api/data/pg-test`, which `db:test:rm` and `db:test:recreate` do not delete, and PostgreSQL only sets up its user and password when that folder is empty. So recreating the container alone keeps the old user and password. Once, between `db:test:rm` and `db:test:up` (or before `db:test:recreate`), delete that folder:
+
+```bash
+$ pnpm --filter api run db:test:rm
+$ rm -rf apps/api/data/pg-test
+$ pnpm --filter api run db:test:up
+$ pnpm --filter api run db:test:migrate
+```
+
+This deletes the test database's data only. Do not delete `apps/api/data/pg`, which holds the development database.
 
 ## Support
 
