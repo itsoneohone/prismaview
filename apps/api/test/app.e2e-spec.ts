@@ -17,6 +17,28 @@ import {
 } from 'src/order/common/utils';
 import { ConfigService } from '@nestjs/config';
 
+// The suite empties the database it runs against (see cleanDB below). Refuse
+// to run unless DATABASE_URL names a test database, whatever env files are or
+// aren't on disk: a missing or partial .env.test would otherwise fall back to
+// the development database configured in .env.
+function assertTestDatabase(databaseUrl: string | undefined): void {
+  let databaseName = '';
+  try {
+    databaseName = decodeURIComponent(
+      new URL(databaseUrl ?? '').pathname.replace(/^\//, ''),
+    );
+  } catch {
+    // Not a parsable URL: databaseName stays empty and the check below fails
+  }
+  if (!databaseName.endsWith('_test')) {
+    throw new Error(
+      `Refusing to run the end-to-end suite: DATABASE_URL must name a test ` +
+        `database (a name ending in "_test"), got "${databaseName}". ` +
+        `The suite deletes every user, access key and order in that database.`,
+    );
+  }
+}
+
 describe('App e2e', () => {
   let app: INestApplication;
   let prisma: PrismaService;
@@ -26,6 +48,8 @@ describe('App e2e', () => {
   beforeAll(async () => {
     const APP_PORT = process.env.APP_PORT;
     const module = await Test.createTestingModule(appMetadata).compile();
+    // Check the value PrismaService connects with, before the app starts
+    assertTestDatabase(module.get(ConfigService).get<string>('DATABASE_URL'));
     app = module.createNestApplication();
 
     prisma = app.get(PrismaService);
