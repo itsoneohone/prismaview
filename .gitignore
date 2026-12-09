@@ -32,3 +32,11 @@ lerna-debug.log*
 # Dependencies
 node_modules
 node_modules/
+
+
+# Per-engineer working state — never commit
+workstreams/
+sessions/
+collected/
+artifacts/
+contributions/
