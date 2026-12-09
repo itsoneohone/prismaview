@@ -58,6 +58,32 @@ $ npm run test:e2e
 $ npm run test:cov
 ```
 
+## End-to-end tests (apps/api)
+
+The end-to-end suite of `apps/api` runs the API against a real PostgreSQL database and Redis.
+
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key and order. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+
+Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_test` on the `test-db` service:
+
+```bash
+$ cp apps/api/.env.test.example apps/api/.env.test
+
+# start the test database service (test-db in apps/api/docker-compose.yml)
+$ pnpm --filter api run db:test:up
+
+# create the prismaview_test database if it does not exist and apply the migrations
+$ pnpm --filter api run db:test:migrate
+
+# run the suite once
+$ pnpm --filter api run test:e2e:run
+
+# run the suite in watch mode
+$ pnpm --filter api run test:e2e
+```
+
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. The user and password in `DATABASE_URL` must match `POSTGRES_USER` and `POSTGRES_PASSWORD` in `apps/api/.env`, which the `test-db` service uses. Redis must be running too (`REDIS_URL`).
+
 ## Support
 
 Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).

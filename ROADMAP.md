@@ -8,7 +8,7 @@ Tick an item in the same pull request that finishes it. New ideas go at the bott
 
 Found while reviewing the dependency update of December 2026. None was caused by it.
 
-- [ ] **The end-to-end tests cannot load.** `apps/api/test/jest-e2e.json` does not map the
+- [x] **The end-to-end tests cannot load.** `apps/api/test/jest-e2e.json` does not map the
       path aliases (`@auth/...`, `@app/...`), so the suite fails at its first import. Once
       mapped, it also needs the same `transformIgnorePatterns` line as the unit tests, because
       ccxt loads packages that ship only as ES modules.
@@ -28,7 +28,7 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 ## Check
 
-- [ ] **A check that starts the app.** Lint, types and unit tests pass without the app ever
+- [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one
       route. Needed before the framework, cache and database upgrades below.
 - [x] **Log in with a password created before the December 2026 update**, to confirm the

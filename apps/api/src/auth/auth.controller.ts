@@ -62,6 +62,7 @@ export class AuthController {
     return this.authService.jwtSignup(dto);
   }
 
+  @HttpCode(HttpStatus.OK)
   @Post('signin')
   async signin(@Body() dto: AuthDto) {
     return this.authService.jwtSignin(dto);

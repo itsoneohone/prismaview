@@ -72,3 +72,104 @@ jobs:
 
       - if: steps.changes.outputs.run != 'false'
         run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue
+
+  # Starts the whole application against a real PostgreSQL and Redis and calls
+  # its routes. Every setting below is a plain test value: no secret is needed.
+  # The suite stubs the only exchange call its routes would make, so the
+  # made-up exchange keys never reach an exchange. RabbitMQ is not started:
+  # the suite builds the application module, which creates the RabbitMQ client
+  # but never connects it (only main.ts connects to the broker).
+  api-e2e:
+    name: API end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Same images as apps/api/docker-compose.yml. The health checks make the
+    # job wait until both services accept connections.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: prismaview_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d prismaview_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      APP_PORT: "3333"
+      CACHE_TTL: "30000"
+      JWT_SECRET: e2e-test-jwt-secret
+      JWT_EXPIRES_IN: 1h
+      SESSION_SECRET: e2e-test-session-secret
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/prismaview_test
+      ENABLE_DB_LOGGING: "false"
+      REDIS_URL: redis://localhost:6379
+      RABBITMQ_URL: amqp://guest:guest@localhost:5672
+      RABBITMQ_EVENTS_QUEUE: events_queue
+      # Made-up values: the application requires them at start-up, and the
+      # suite never sends them to an exchange.
+      BINANCE_API_KEY: e2e-fake-binance-key
+      BINANCE_SECRET: e2e-fake-binance-secret
+      BITSTAMP_API_KEY: e2e-fake-bitstamp-key
+      BITSTAMP_SECRET: e2e-fake-bitstamp-secret
+      KRAKEN_API_KEY: e2e-fake-kraken-key
+      KRAKEN_SECRET: e2e-fake-kraken-secret
+
+    steps:
+      # Depth 2 reaches the pull request's base, the first parent of the
+      # merge commit the pull request run checks out.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # Same documentation-only skip as the job above.
+      - name: Check whether only documentation changed
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          base=HEAD^1
+          if [ "$EVENT" = push ] && git fetch -q --depth=1 origin "$BEFORE"; then
+            base="$BEFORE"
+          fi
+          .github/scripts/needs-checks.sh "$base" >> "$GITHUB_OUTPUT"
+
+      # No `version`: the action reads `packageManager` from package.json.
+      - if: steps.changes.outputs.run != 'false'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - if: steps.changes.outputs.run != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm install --frozen-lockfile
+
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api exec prisma generate
+
+      # Applies the committed migrations to the empty database without
+      # creating new ones (the deploy form, not `migrate dev`).
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api exec prisma migrate deploy
+
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api run test:e2e:run

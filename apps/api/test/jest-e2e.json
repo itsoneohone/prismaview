@@ -6,5 +6,24 @@
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   },
-  "moduleDirectories": ["node_modules", "<rootDir>/../"]
+  "transformIgnorePatterns": [
+    "/node_modules/(?!\\.pnpm|@noble|@scure|promise-breaker|@faker-js)"
+  ],
+  "moduleDirectories": ["node_modules", "<rootDir>/../"],
+  "moduleNameMapper": {
+    "@/(.*)": "<rootDir>/../src/$1",
+    "@access-key/(.*)": "<rootDir>/../src/access-key/$1",
+    "@app/(.*)": "<rootDir>/../src/app/$1",
+    "@auth/(.*)": "<rootDir>/../src/auth/$1",
+    "@commands/(.*)": "<rootDir>/../src/commands/$1",
+    "@events/(.*)": "<rootDir>/../src/events/$1",
+    "@lib/(.*)": "<rootDir>/../src/lib/$1",
+    "@order/(.*)": "<rootDir>/../src/order/$1",
+    "@playground/(.*)": "<rootDir>/../src/playground/$1",
+    "@price/(.*)": "<rootDir>/../src/price/$1",
+    "@prismaModule/(.*)": "<rootDir>/../src/prisma/$1",
+    "@scheduler/(.*)": "<rootDir>/../src/scheduler/$1",
+    "@shared/(.*)": "<rootDir>/../src/shared/$1",
+    "@user/(.*)": "<rootDir>/../src/user/$1"
+  }
 }
