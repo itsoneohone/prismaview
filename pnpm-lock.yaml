@@ -72,6 +72,12 @@ importers:
       '@types/lodash':
         specifier: ^4.17.28
         version: 4.17.28
+      amqp-connection-manager:
+        specifier: ^5.0.1
+        version: 5.0.1(amqplib@2.4.3)
+      amqplib:
+        specifier: ^2.4.3
+        version: 2.4.3
       argon2:
         specifier: ^0.45.2
         version: 0.45.2
@@ -184,12 +190,6 @@ importers:
       '@typescript-eslint/parser':
         specifier: ^8.75.0
         version: 8.75.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.9.3)
-      amqp-connection-manager:
-        specifier: ^5.0.1
-        version: 5.0.1(amqplib@2.4.3)
-      amqplib:
-        specifier: ^2.4.3
-        version: 2.4.3
       dotenv-cli:
         specifier: ^11.1.0
         version: 11.1.0
