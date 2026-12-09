@@ -22,14 +22,14 @@ importers:
   apps/api:
     dependencies:
       '@keyv/redis':
-        specifier: ^4.6.0
-        version: 4.6.0(keyv@5.6.0)
+        specifier: ^6.2.0
+        version: 6.2.0(keyv@6.2.0)
       '@nestjs/axios':
         specifier: ^4.0.1
         version: 4.0.1(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(axios@1.22.0)(rxjs@7.8.2)
       '@nestjs/cache-manager':
         specifier: ^3.1.3
-        version: 3.1.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(cache-manager@6.4.3)(keyv@5.6.0)(rxjs@7.8.2)
+        version: 3.1.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(cache-manager@7.2.9)(keyv@6.2.0)(rxjs@7.8.2)
       '@nestjs/common':
         specifier: ^11.2.12
         version: 11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -47,7 +47,7 @@ importers:
         version: 2.1.1(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)
       '@nestjs/microservices':
         specifier: ^11.2.12
-        version: 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@6.4.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+        version: 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@7.2.9)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/passport':
         specifier: ^11.0.5
         version: 11.0.5(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(passport@0.7.0)
@@ -85,11 +85,11 @@ importers:
         specifier: ^1.22.0
         version: 1.22.0
       cache-manager:
-        specifier: ^6.4.3
-        version: 6.4.3
+        specifier: ^7.2.9
+        version: 7.2.9
       cacheable:
-        specifier: ^1.10.4
-        version: 1.10.4
+        specifier: ^2.5.0
+        version: 2.5.0
       ccxt:
         specifier: ^4.5.96
         version: 4.5.96
@@ -109,8 +109,8 @@ importers:
         specifier: ^4.4.0
         version: 4.4.0
       keyv:
-        specifier: ^5.6.0
-        version: 5.6.0
+        specifier: ^6.2.0
+        version: 6.2.0
       lodash:
         specifier: ^4.18.1
         version: 4.18.1
@@ -810,11 +810,11 @@ packages:
     peerDependencies:
       keyv: ^5.6.0
 
-  '@keyv/redis@4.6.0':
-    resolution: {integrity: sha512-FP3FP42RiQ3j0UC6f4Maf7ISTLAIivm37/SdfG5xvhqceMMq3kabtC6T4a2h5byMnh4S8PjP51DY/9CpyrcfsQ==}
-    engines: {node: '>= 18'}
+  '@keyv/redis@6.2.0':
+    resolution: {integrity: sha512-BIvpABeo5ixNU2bhlJDQHMNXNt0UcoTUZXcMzDISfcDuLcHvhENNYk+MsGWXtcTd8YkS4fnrWA4pVjMWQ9RvfQ==}
+    engines: {node: '>= 22.19.0'}
     peerDependencies:
-      keyv: ^5.3.4
+      keyv: ^6.2.0
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
@@ -1144,13 +1144,21 @@ packages:
     peerDependencies:
       '@redis/client': ^5.12.5
 
-  '@redis/client@1.6.1':
-    resolution: {integrity: sha512-/KCsg3xSlR+nCK8/8ZYSknYxvXHwubJrU82F3Lm1Fp6789VQ0/3RJKfsmRXjqfaTA++23CvC3hqmqe/2GEt6Kw==}
-    engines: {node: '>=14'}
-
   '@redis/client@5.12.5':
     resolution: {integrity: sha512-7qaWn1/N8bvc1fnQE2UkiJ1h3FKTr9FX8XNec7xKCa8eCNdl5tQDv3vPBZulFmqeUCkswWLCf7y0We99iCTC8w==}
     engines: {node: '>= 18.19.0'}
+    peerDependencies:
+      '@node-rs/xxhash': ^1.1.0
+      '@opentelemetry/api': '>=1 <2'
+    peerDependenciesMeta:
+      '@node-rs/xxhash':
+        optional: true
+      '@opentelemetry/api':
+        optional: true
+
+  '@redis/client@6.4.0':
+    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
       '@node-rs/xxhash': ^1.1.0
       '@opentelemetry/api': '>=1 <2'
@@ -1849,11 +1857,8 @@ packages:
       magicast:
         optional: true
 
-  cache-manager@6.4.3:
-    resolution: {integrity: sha512-VV5eq/QQ5rIVix7/aICO4JyvSeEv9eIQuKL5iFwgM2BrcYoE0A/D1mNsAHJAsB0WEbNdBlKkn6Tjz6fKzh/cKQ==}
-
-  cacheable@1.10.4:
-    resolution: {integrity: sha512-Gd7ccIUkZ9TE2odLQVS+PDjIvQCdJKUlLdJRVvZu0aipj07Qfx+XIej7hhDrKGGoIxV5m5fT/kOJNJPQhQneRg==}
+  cache-manager@7.2.9:
+    resolution: {integrity: sha512-d4vceEyYe95gPxEyQchlEOH9vJlkNRW8G6gzFzzMTxJK9PahYMhC9chrEqgZN0HulROjgw3IzmWVNk7Q7ytiGw==}
 
   cacheable@2.5.0:
     resolution: {integrity: sha512-60cyAOytib/OzBw1JNSoSV/boK1AtHryDIjvVBk7XbN4ugfkM3+Sry7fEjNgPMGgOjuaZPAp8ruZ0Cxafwyq9g==}
@@ -2493,10 +2498,6 @@ packages:
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
 
-  generic-pool@3.9.0:
-    resolution: {integrity: sha512-hymDOu5B53XvN4QT9dBmZxPX4CWhBPPLguTZ9MMFeFa/Kg0xWVfylOVNlJji/E7yTZWFd/q9GO5TxDLq156D7g==}
-    engines: {node: '>= 4'}
-
   gensync@1.0.0-beta.2:
     resolution: {integrity: sha512-3hN7NaskYvMDLQY55gnW3NQ+mesEAepTqlg+VEbj7zzqEMBVNhzcGYYeqFo/TlYz6eQiFcp1HcsCZO+nGgS8zg==}
     engines: {node: '>=6.9.0'}
@@ -2587,6 +2588,10 @@ packages:
 
   hookified@2.2.0:
     resolution: {integrity: sha512-p/LgFzRN5FeoD3DLS6bkUapeye6E4SI6yJs6KetENd18S+FBthqYq2amJUWpt5z0EQwwHemidjY5OqJGEKm5uA==}
+
+  hookified@3.2.0:
+    resolution: {integrity: sha512-l+Obd8gfynRIVdNtvFQiCsJrLaghdaxOEIGK86qynrbHUT+CMff3PF4ANjMChCMOCidNO0BNjq+qVWK8hlnoUA==}
+    engines: {node: '>=22.18.0'}
 
   html-escaper@2.0.2:
     resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
@@ -2894,6 +2899,10 @@ packages:
 
   keyv@5.6.0:
     resolution: {integrity: sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==}
+
+  keyv@6.2.0:
+    resolution: {integrity: sha512-stcmPgmJT57t6PEYcjgkYsNXz2f46tklCoT/fTTOR8MEEexWTbu836wYFHDXA5QbJPmYhcy8yAcJlbjEbLJkJw==}
+    engines: {node: '>= 22.19.0'}
 
   klona@2.0.6:
     resolution: {integrity: sha512-dhG34DXATL5hSxJbIexCft8FChFXtmskoZYnoPWjXQuebWYCNkVeV3KkGegCK9CP1oswI/vQibS2GY7Em/sJJA==}
@@ -3984,9 +3993,6 @@ packages:
   yallist@3.1.1:
     resolution: {integrity: sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g==}
 
-  yallist@4.0.0:
-    resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
-
   yargs-parser@21.1.1:
     resolution: {integrity: sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==}
     engines: {node: '>=12'}
@@ -4732,12 +4738,15 @@ snapshots:
       hookified: 1.15.1
       keyv: 5.6.0
 
-  '@keyv/redis@4.6.0(keyv@5.6.0)':
+  '@keyv/redis@6.2.0(keyv@6.2.0)':
     dependencies:
-      '@redis/client': 1.6.1
+      '@redis/client': 6.4.0
       cluster-key-slot: 1.1.2
-      hookified: 1.15.1
-      keyv: 5.6.0
+      hookified: 3.2.0
+      keyv: 6.2.0
+    transitivePeerDependencies:
+      - '@node-rs/xxhash'
+      - '@opentelemetry/api'
 
   '@keyv/serialize@1.1.1': {}
 
@@ -4749,12 +4758,12 @@ snapshots:
       axios: 1.22.0
       rxjs: 7.8.2
 
-  '@nestjs/cache-manager@3.1.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(cache-manager@6.4.3)(keyv@5.6.0)(rxjs@7.8.2)':
+  '@nestjs/cache-manager@3.1.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(cache-manager@7.2.9)(keyv@6.2.0)(rxjs@7.8.2)':
     dependencies:
       '@nestjs/common': 11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/core': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/microservices@11.2.12)(@nestjs/platform-express@11.2.12)(@nestjs/websockets@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      cache-manager: 6.4.3
-      keyv: 5.6.0
+      cache-manager: 7.2.9
+      keyv: 6.2.0
       rxjs: 7.8.2
 
   '@nestjs/cli@11.0.24(@types/node@22.20.7)(prettier@3.10.2)':
@@ -4827,7 +4836,7 @@ snapshots:
       tslib: 2.8.1
       uid: 2.0.2
     optionalDependencies:
-      '@nestjs/microservices': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@6.4.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/microservices': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@7.2.9)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/platform-express': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)
       '@nestjs/websockets': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/platform-socket.io@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)
 
@@ -4845,7 +4854,7 @@ snapshots:
       class-transformer: 0.5.1
       class-validator: 0.15.1
 
-  '@nestjs/microservices@11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@6.4.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
+  '@nestjs/microservices@11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@7.2.9)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
     dependencies:
       '@nestjs/common': 11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/core': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/microservices@11.2.12)(@nestjs/platform-express@11.2.12)(@nestjs/websockets@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -4857,7 +4866,7 @@ snapshots:
       '@nestjs/websockets': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/platform-socket.io@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       amqp-connection-manager: 5.0.1(amqplib@2.4.3)
       amqplib: 2.4.3
-      cache-manager: 6.4.3
+      cache-manager: 7.2.9
 
   '@nestjs/passport@11.0.5(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(passport@0.7.0)':
     dependencies:
@@ -4913,7 +4922,7 @@ snapshots:
       '@nestjs/core': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/microservices@11.2.12)(@nestjs/platform-express@11.2.12)(@nestjs/websockets@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       tslib: 2.8.1
     optionalDependencies:
-      '@nestjs/microservices': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@6.4.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/microservices': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/websockets@11.2.12)(amqp-connection-manager@5.0.1(amqplib@2.4.3))(amqplib@2.4.3)(cache-manager@7.2.9)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/platform-express': 11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)
 
   '@nestjs/websockets@11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12)(@nestjs/platform-socket.io@11.2.12)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
@@ -5044,15 +5053,11 @@ snapshots:
     dependencies:
       '@redis/client': 5.12.5
 
-  '@redis/client@1.6.1':
-    dependencies:
-      cluster-key-slot: 1.1.2
-      generic-pool: 3.9.0
-      yallist: 4.0.0
-
   '@redis/client@5.12.5':
     dependencies:
       cluster-key-slot: 1.1.2
+
+  '@redis/client@6.4.0': {}
 
   '@redis/json@5.12.5(@redis/client@5.12.5)':
     dependencies:
@@ -5820,13 +5825,9 @@ snapshots:
       pkg-types: 2.4.0
       rc9: 2.1.2
 
-  cache-manager@6.4.3:
+  cache-manager@7.2.9:
     dependencies:
-      keyv: 5.6.0
-
-  cacheable@1.10.4:
-    dependencies:
-      hookified: 1.15.1
+      '@cacheable/utils': 2.5.0
       keyv: 5.6.0
 
   cacheable@2.5.0:
@@ -6471,8 +6472,6 @@ snapshots:
 
   function-bind@1.1.2: {}
 
-  generic-pool@3.9.0: {}
-
   gensync@1.0.0-beta.2: {}
 
   get-caller-file@2.0.5: {}
@@ -6568,6 +6567,8 @@ snapshots:
   hookified@1.15.1: {}
 
   hookified@2.2.0: {}
+
+  hookified@3.2.0: {}
 
   html-escaper@2.0.2: {}
 
@@ -7080,6 +7081,10 @@ snapshots:
   keyv@5.6.0:
     dependencies:
       '@keyv/serialize': 1.1.1
+
+  keyv@6.2.0:
+    dependencies:
+      hookified: 3.2.0
 
   klona@2.0.6: {}
 
@@ -8153,8 +8158,6 @@ snapshots:
   y18n@5.0.8: {}
 
   yallist@3.1.1: {}
-
-  yallist@4.0.0: {}
 
   yargs-parser@21.1.1: {}
 
