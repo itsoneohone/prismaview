@@ -100,8 +100,8 @@ importers:
         specifier: ^0.15.1
         version: 0.15.1
       connect-redis:
-        specifier: ^8.1.0
-        version: 8.1.0(express-session@1.19.0)
+        specifier: ^11.0.0
+        version: 11.0.0(express-session@1.19.0)(redis@6.4.0)
       express-session:
         specifier: ^1.19.0
         version: 1.19.0
@@ -130,8 +130,8 @@ importers:
         specifier: ^6.19.3
         version: 6.19.3(typescript@5.9.3)
       redis:
-        specifier: ^5.12.5
-        version: 5.12.5
+        specifier: ^6.4.0
+        version: 6.4.0
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
@@ -1138,23 +1138,11 @@ packages:
   '@prisma/get-platform@6.19.3':
     resolution: {integrity: sha512-xFj1VcJ1N3MKooOQAGO0W5tsd0W2QzIvW7DD7c/8H14Zmp4jseeWAITm+w2LLoLrlhoHdPPh0NMZ8mfL6puoHA==}
 
-  '@redis/bloom@5.12.5':
-    resolution: {integrity: sha512-+bPDFP7n495pPF0F4sNAZBXFJcvZ8oY3IhlDG2wMBbwgHV22sZa5rspQ0NNq4TcxCYETBvzZePMM3Gnqx2605g==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/bloom@6.4.0':
+    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.5
-
-  '@redis/client@5.12.5':
-    resolution: {integrity: sha512-7qaWn1/N8bvc1fnQE2UkiJ1h3FKTr9FX8XNec7xKCa8eCNdl5tQDv3vPBZulFmqeUCkswWLCf7y0We99iCTC8w==}
-    engines: {node: '>= 18.19.0'}
-    peerDependencies:
-      '@node-rs/xxhash': ^1.1.0
-      '@opentelemetry/api': '>=1 <2'
-    peerDependenciesMeta:
-      '@node-rs/xxhash':
-        optional: true
-      '@opentelemetry/api':
-        optional: true
+      '@redis/client': ^6.4.0
 
   '@redis/client@6.4.0':
     resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
@@ -1168,23 +1156,23 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@redis/json@5.12.5':
-    resolution: {integrity: sha512-H0vmDsubtYun1VdcKIuKgfyzij6dF4X72l9/bllShUJo2VndUFz4ocQ8AVG4tfioqiNzV0Ox1InGVcSXTWmdMA==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/json@6.4.0':
+    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.5
+      '@redis/client': ^6.4.0
 
-  '@redis/search@5.12.5':
-    resolution: {integrity: sha512-Fi1RnXNNF9RtEJr08M+qCTIU+G3ZJ1XAJL3we4MnDkArBBHjvQ8e94/HUmRjFMxFPKqCozRVNHwe6A7HeXWUqQ==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/search@6.4.0':
+    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.5
+      '@redis/client': ^6.4.0
 
-  '@redis/time-series@5.12.5':
-    resolution: {integrity: sha512-0XoP5jbzYJ8eIIcCl4oiqQ5aYt8Z+5LZiRy2IP0stDa1vQdixMZ2SRihahBTRdTLU9e77UOkvPaih+7Rn0dtXA==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/time-series@6.4.0':
+    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.5
+      '@redis/client': ^6.4.0
 
   '@scure/base@2.2.0':
     resolution: {integrity: sha512-b8XEupJibegiXV+tDUseI8oLQc8ei3d/4Jkb2RpbHh3MfE054ov3uIz2dhFkB3FI8iwYkEh0gGCApkrYggkPNg==}
@@ -2017,11 +2005,12 @@ packages:
   confbox@0.3.2:
     resolution: {integrity: sha512-ZUAKhKlkCOrIGKc8cj7zek9s9z1mveHif/25nUshI2BzCRzF7KH7KHa+Lnh2ubq+e1tIlaFuP763mzW4qVoehg==}
 
-  connect-redis@8.1.0:
-    resolution: {integrity: sha512-Km0EYLDlmExF52UCss5gLGTtrukGC57G6WCC2aqEMft5Vr4xNWuM4tL+T97kWrw+vp40SXFteb6Xk/7MxgpwdA==}
-    engines: {node: '>=18'}
+  connect-redis@11.0.0:
+    resolution: {integrity: sha512-lVO16GY2/iNmddbOkjU7nZJtCS4ArDA+BHK+3mLVOEjcs6LyIzuDqa0EaTA7iP9eg2meLZ8uSis7byiwv+beWA==}
+    engines: {node: '>=22'}
     peerDependencies:
       express-session: '>=1'
+      redis: '>=5'
 
   consola@3.4.2:
     resolution: {integrity: sha512-5IKcdX0nnYavi6G7TtOhwkYzyjfJlatbjMjuLSfE2kYT5pMDOilZ4OvMhi637CcDICTmz3wARPoyhqyX1Y+XvA==}
@@ -3408,9 +3397,9 @@ packages:
     resolution: {integrity: sha512-GDhwkLfywWL2s6vEjyhri+eXmfH6j1L7JE27WhqLeYzoh/A3DBaYGEj2H/HFZCn/kMfim73FXxEJTw06WtxQwg==}
     engines: {node: '>= 14.18.0'}
 
-  redis@5.12.5:
-    resolution: {integrity: sha512-BtYbIVL3l4ebqvc3yRHAw6tfrO2pUk1E++L3TS+ntSeRfmb5sqDHMXc0oUBV4BMfNuwYn1AKUSIfj7W6Djf2rg==}
-    engines: {node: '>= 18.19.0'}
+  redis@6.4.0:
+    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
+    engines: {node: '>= 20.0.0'}
 
   reflect-metadata@0.2.2:
     resolution: {integrity: sha512-urBwgfrvVP/eAyXx4hluJivBKzuEbSQs9rKWCrCkbSxNv8mxPcUZKeuoF3Uy4mJl3Lwprp6yy5/39VWigZ4K6Q==}
@@ -5049,27 +5038,23 @@ snapshots:
     dependencies:
       '@prisma/debug': 6.19.3
 
-  '@redis/bloom@5.12.5(@redis/client@5.12.5)':
+  '@redis/bloom@6.4.0(@redis/client@6.4.0)':
     dependencies:
-      '@redis/client': 5.12.5
-
-  '@redis/client@5.12.5':
-    dependencies:
-      cluster-key-slot: 1.1.2
+      '@redis/client': 6.4.0
 
   '@redis/client@6.4.0': {}
 
-  '@redis/json@5.12.5(@redis/client@5.12.5)':
+  '@redis/json@6.4.0(@redis/client@6.4.0)':
     dependencies:
-      '@redis/client': 5.12.5
+      '@redis/client': 6.4.0
 
-  '@redis/search@5.12.5(@redis/client@5.12.5)':
+  '@redis/search@6.4.0(@redis/client@6.4.0)':
     dependencies:
-      '@redis/client': 5.12.5
+      '@redis/client': 6.4.0
 
-  '@redis/time-series@5.12.5(@redis/client@5.12.5)':
+  '@redis/time-series@6.4.0(@redis/client@6.4.0)':
     dependencies:
-      '@redis/client': 5.12.5
+      '@redis/client': 6.4.0
 
   '@scure/base@2.2.0': {}
 
@@ -5970,9 +5955,10 @@ snapshots:
 
   confbox@0.3.2: {}
 
-  connect-redis@8.1.0(express-session@1.19.0):
+  connect-redis@11.0.0(express-session@1.19.0)(redis@6.4.0):
     dependencies:
       express-session: 1.19.0
+      redis: 6.4.0
 
   consola@3.4.2: {}
 
@@ -7538,13 +7524,13 @@ snapshots:
 
   readdirp@4.1.2: {}
 
-  redis@5.12.5:
+  redis@6.4.0:
     dependencies:
-      '@redis/bloom': 5.12.5(@redis/client@5.12.5)
-      '@redis/client': 5.12.5
-      '@redis/json': 5.12.5(@redis/client@5.12.5)
-      '@redis/search': 5.12.5(@redis/client@5.12.5)
-      '@redis/time-series': 5.12.5(@redis/client@5.12.5)
+      '@redis/bloom': 6.4.0(@redis/client@6.4.0)
+      '@redis/client': 6.4.0
+      '@redis/json': 6.4.0(@redis/client@6.4.0)
+      '@redis/search': 6.4.0(@redis/client@6.4.0)
+      '@redis/time-series': 6.4.0(@redis/client@6.4.0)
     transitivePeerDependencies:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'

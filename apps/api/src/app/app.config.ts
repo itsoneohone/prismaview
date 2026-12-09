@@ -2,7 +2,6 @@ import { join } from 'path';
 import * as morgan from 'morgan';
 import * as session from 'express-session';
 import { createClient } from 'redis';
-import { RedisStore } from 'connect-redis';
 import {
   BadRequestException,
   INestApplication,
@@ -35,6 +34,14 @@ export function setupMorgan(app: NestExpressApplication) {
  */
 export async function setupSession(app: NestExpressApplication) {
   const configService = app.get(ConfigService);
+
+  // connect-redis is ESM-only (v11+) and cannot be loaded with require().
+  // TypeScript compiles import() to require() under "module": "commonjs",
+  // so call the native dynamic import instead.
+  const importEsm = new Function('specifier', 'return import(specifier)') as (
+    specifier: string,
+  ) => Promise<typeof import('connect-redis')>;
+  const { RedisStore } = await importEsm('connect-redis');
 
   // Redis connection logic
   const redisClient = createClient({

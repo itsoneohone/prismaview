@@ -49,7 +49,7 @@ New major versions, least risky first. One pull request each.
       the Jest settings need a change.
 - [ ] `eslint` 10 with `@eslint/js` 10.
 - [ ] `jest` 30 with `@types/jest` 30.
-- [ ] Redis and cache packages together: `redis` 6, `keyv` 6, `@keyv/redis` 6,
+- [x] Redis and cache packages together: `redis` 6, `keyv` 6, `@keyv/redis` 6,
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
 - [ ] NestJS 12, all `@nestjs/*` packages together.
 - [ ] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
