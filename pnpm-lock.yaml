@@ -209,8 +209,8 @@ importers:
         specifier: ^5.5.7
         version: 5.5.7(@types/eslint@9.6.1)(eslint-config-prettier@10.2.0(eslint@9.39.5(jiti@2.7.0)))(eslint@9.39.5(jiti@2.7.0))(prettier@3.10.2)
       globals:
-        specifier: ^16.5.0
-        version: 16.5.0
+        specifier: ^17.15.0
+        version: 17.15.0
       jest:
         specifier: ^29.7.0
         version: 29.7.0(@types/node@22.20.7)(ts-node@10.9.2(@types/node@22.20.7)(typescript@5.9.3))
@@ -2315,8 +2315,8 @@ packages:
     resolution: {integrity: sha512-oahGvuMGQlPw/ivIYBjVSrWAfWLBeku5tpPE2fOPLi+WHffIWbuh2tCjhyQhTBPMf5E9jDEH4FOmTYgYwbKwtQ==}
     engines: {node: '>=18'}
 
-  globals@16.5.0:
-    resolution: {integrity: sha512-c/c15i26VrJ4IRt5Z89DnIzCGDn9EcebibhAOjw5ibqEHsE1wLUgkPn9RDmNcUKyU87GeaL633nyJ+pplFR2ZQ==}
+  globals@17.15.0:
+    resolution: {integrity: sha512-OyBOdPnzu9B2lFpums9/4wcyNHx4haAxY2X5PgO9LqCvXJgKYMMr/1y4TU7om/vTy4eYqRsVes1ZTJEJYKap8Q==}
     engines: {node: '>=18'}
 
   gopd@1.2.0:
@@ -6157,7 +6157,7 @@ snapshots:
 
   globals@14.0.0: {}
 
-  globals@16.5.0: {}
+  globals@17.15.0: {}
 
   gopd@1.2.0: {}
 
