@@ -34,12 +34,17 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [x] **Log in with a password created before the December 2026 update**, to confirm the
       argon2 update still accepts existing password hashes.
 
+- [ ] **Try the RabbitMQ packages against a real broker.** `amqplib` 2 and
+      `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
+- [ ] **Pin the Node version.** The project needs Node 22.12 or later and nothing enforces it.
+      Do it with the move to mise, so the same file serves the machine and CI.
+
 ## Upgrade
 
 New major versions, least risky first. One pull request each.
 
-- [ ] Small tools: `dotenv-cli` 11, `globals` 17, `yargs` 18, `amqplib` 2 with
-      `amqp-connection-manager` 5.
+- [x] Small tools: `dotenv-cli` 11, `amqplib` 2 with `amqp-connection-manager` 5. `globals` and
+      `yargs` were unused and removed.
 - [ ] `@faker-js/faker` 10. Closes a high-severity advisory. It ships only as ES modules, so
       the Jest settings need a change.
 - [ ] `eslint` 10 with `@eslint/js` 10.
