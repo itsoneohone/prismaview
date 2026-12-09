@@ -31,7 +31,7 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one
       route. Needed before the framework, cache and database upgrades below.
-- [ ] **Log in with a password created before the December 2026 update**, to confirm the
+- [x] **Log in with a password created before the December 2026 update**, to confirm the
       argon2 update still accepts existing password hashes.
 
 ## Upgrade
