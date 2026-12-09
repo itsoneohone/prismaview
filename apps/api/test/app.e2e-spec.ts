@@ -1,7 +1,5 @@
 import * as pactum from 'pactum';
-import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
-import { RedisClientType } from 'redis';
 import { HttpStatus } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { INestApplication } from '@nestjs/common';
@@ -48,12 +46,11 @@ describe('App e2e', () => {
   });
 
   afterAll(async () => {
-    // Manually close the redis connection so that it doesn't hang
-    const cache = app.get(CACHE_MANAGER);
-    const cacheClient: RedisClientType = cache.store.client;
-    cacheClient.quit();
-
-    app.close();
+    // Closing the app runs the module destroy hooks: the HTTP server stops
+    // and the cache manager disconnects its stores (including Redis).
+    await app?.close();
+    // PrismaService has no destroy hook, so disconnect it explicitly
+    await prisma?.$disconnect();
   });
 
   describe('App module', () => {
@@ -125,7 +122,7 @@ describe('App e2e', () => {
       validateApiCredentialsSpy.mockImplementation(() => Promise.resolve());
     });
     afterAll(() => {
-      validateApiCredentialsSpy.mockRestore();
+      validateApiCredentialsSpy?.mockRestore();
     });
 
     it('create access key', async () => {
