@@ -82,7 +82,42 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. The user and password in `DATABASE_URL` must match `POSTGRES_USER` and `POSTGRES_PASSWORD` in `apps/api/.env`, which the `test-db` service uses. Redis must be running too (`REDIS_URL`).
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. Redis must be running too (`REDIS_URL`).
+
+### Test database user and password
+
+The test database has its own user and password, separate from the development database. The `test-db` service takes them from `POSTGRES_TEST_USER`, `POSTGRES_TEST_PASSWORD` and `POSTGRES_TEST_DB` in `apps/api/.env` (see `apps/api/.env.example`), not from `POSTGRES_USER` and `POSTGRES_PASSWORD`. The user, password and database name in the `DATABASE_URL` of `apps/api/.env.test` must match these three settings.
+
+The test container keeps its data in the folder `apps/api/data/pg-test`, and PostgreSQL only sets up its user and password when that folder is empty. Removing and starting the container again does not delete that folder, so it alone keeps the old user and password. After pulling this change, do the following once, in this order:
+
+1. Add `POSTGRES_TEST_USER`, `POSTGRES_TEST_PASSWORD` and `POSTGRES_TEST_DB` to `apps/api/.env`, and update `DATABASE_URL` in `apps/api/.env.test` to match.
+2. Remove the test container, so that nothing is writing to its data folder:
+
+   ```bash
+   $ pnpm --filter api run db:test:rm
+   ```
+
+3. Delete the test data folder, once. On Linux the folder may belong to `root` or to the container's `postgres` user rather than to you (Docker creates it), so the command may need `sudo`:
+
+   ```bash
+   $ rm -rf apps/api/data/pg-test
+   # on Linux, if the above fails with "Permission denied"
+   $ sudo rm -rf apps/api/data/pg-test
+   ```
+
+4. Start the test container. PostgreSQL finds the folder empty and sets up the new user, password and database:
+
+   ```bash
+   $ pnpm --filter api run db:test:up
+   ```
+
+5. Apply the migrations:
+
+   ```bash
+   $ pnpm --filter api run db:test:migrate
+   ```
+
+This wipes the test database only; the development database is not touched. Do not delete `apps/api/data/pg`, which holds the development database.
 
 ## Support
 
