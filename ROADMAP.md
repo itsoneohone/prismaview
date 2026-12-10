@@ -12,15 +12,15 @@ Found while reviewing the dependency update of December 2026. None was caused by
       path aliases (`@auth/...`, `@app/...`), so the suite fails at its first import. Once
       mapped, it uses the same `transformIgnorePatterns` line as the unit tests, `/node_modules/`:
       packages that ship only as ES modules load natively under `--experimental-vm-modules`.
-- [ ] **The cache interceptors have no tests.** `PVCacheInterceptor` builds the cache key that
+- [x] **The cache interceptors have no tests.** `PVCacheInterceptor` builds the cache key that
       keeps one user's cached response apart from another's. Test: two users get two keys; a
       request with no user gets no user prefix.
-- [ ] **The cache interceptors cache requests the cache library declines.** When the library
+- [x] **The cache interceptors cache requests the cache library declines.** When the library
       returns no key (any request that is not a GET), both interceptors still build one ending
       in `undefined`. They should return nothing in that case.
-- [ ] **`PVCacheKeyInterceptor` is unused and does not await the key.** Remove it, or await
+- [x] **`PVCacheKeyInterceptor` is unused and does not await the key.** Remove it, or await
       `super.trackBy()` as `PVCacheInterceptor` now does.
-- [ ] **The access-key list stays stale after a create or delete** until the cache entry
+- [x] **The access-key list stays stale after a create or delete** until the cache entry
       expires. Clear the user's entry on create and delete.
 - [x] **Remove the session sign-in.** The app signs users in with JWT; the cookie-session
       path has been switched off in `main.ts` since that move, and nothing tests it. Remove
