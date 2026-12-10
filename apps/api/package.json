@@ -6,8 +6,8 @@
   "license": "GNU GPL V3",
   "scripts": {
     "app:dev:start": "nest start",
-    "app:dev:watch": "nest start --watch",
-    "app:dev:debug": "nest start --debug --watch",
+    "app:dev:watch": "nest start --watch --watchAssets",
+    "app:dev:debug": "nest start --debug --watch --watchAssets",
     "app:prod:start": "node dist/main",
     "app:build": "nest build",
     "cli:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register src/cli.ts",
