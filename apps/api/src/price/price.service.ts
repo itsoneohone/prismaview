@@ -580,9 +580,10 @@ export class PriceService {
   /**
    * Create a historical price entry (ohlcv)
    * @param dto
+   * @returns the created price row
    */
   async createPrice(dto: CreatePriceDto) {
-    this.prisma.price.create({
+    return await this.prisma.price.create({
       data: {
         ...this._prepareCreatePriceDto(dto),
       },
