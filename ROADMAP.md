@@ -10,8 +10,8 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 - [x] **The end-to-end tests cannot load.** `apps/api/test/jest-e2e.json` does not map the
       path aliases (`@auth/...`, `@app/...`), so the suite fails at its first import. Once
-      mapped, it also needs the same `transformIgnorePatterns` line as the unit tests, because
-      ccxt loads packages that ship only as ES modules.
+      mapped, it uses the same `transformIgnorePatterns` line as the unit tests, `/node_modules/`:
+      packages that ship only as ES modules load natively under `--experimental-vm-modules`.
 - [ ] **The cache interceptors have no tests.** `PVCacheInterceptor` builds the cache key that
       keeps one user's cached response apart from another's. Test: two users get two keys; a
       request with no user gets no user prefix.
@@ -42,7 +42,7 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 - [ ] **Try the RabbitMQ packages against a real broker.** `amqplib` 2 and
       `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
-- [ ] **Pin the Node version.** The project needs Node 22.12 or later and nothing enforces it.
+- [ ] **Pin the Node version.** The project needs Node 24.9 or later and nothing enforces it.
       Do it with the move to mise, so the same file serves the machine and CI.
 
 ## Upgrade
