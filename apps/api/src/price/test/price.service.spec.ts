@@ -75,7 +75,7 @@ describe('PriceService', () => {
           ...createPriceDto,
           base: 'BTC',
           quote: 'USDT',
-          datetime: expect.any(Date),
+          datetime: new Date(1700000000000),
         },
       });
     });

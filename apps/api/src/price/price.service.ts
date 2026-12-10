@@ -573,7 +573,7 @@ export class PriceService {
       base,
       quote,
       // Get the unix timestamp based on the input date
-      datetime: new Date(dto.timestamp.toString()),
+      datetime: new Date(Number(dto.timestamp)),
     };
   }
 
