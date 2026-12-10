@@ -43,6 +43,8 @@ The Prisma command-line tool (Prisma 7) no longer loads `.env` files. It reads t
 $ pnpm --filter api exec dotenv -e .env -- prisma migrate status
 ```
 
+With the pg driver adapter, `sslmode=require` in `DATABASE_URL` now verifies the server certificate and host name (Prisma 6 did not), so a server with a self-signed or otherwise untrusted certificate is refused; to keep such a connection working, use `sslmode=no-verify`, add `uselibpqcompat=true` to `sslmode=require` (no verification), or point `sslrootcert` at a file holding the server's root certificate (the host name is still checked).
+
 ## Running the app
 
 ```bash
