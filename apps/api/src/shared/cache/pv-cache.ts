@@ -11,17 +11,22 @@ export const PV_CACHE_INDEX_PREFIX = 'pv-cache-index';
  *
  * @param userId - The ID of the signed-in user, if any
  * @param url - The default cache key of the request (URL + query string)
- * @returns `user-<userId>:<url>` for a signed-in user, else the URL unchanged
+ * @returns `user-<userId>:<url>` for a signed-in user, else the URL unchanged; `undefined` when
+ * there is no URL (the request is not cached), with a user and without one
  */
 export function buildPVCacheKey(userId: UserId, url: string): string;
 export function buildPVCacheKey(
   userId: UserId,
   url: string | undefined | null,
-): string | undefined | null;
+): string | undefined;
 export function buildPVCacheKey(
   userId: UserId,
   url: string | undefined | null,
-): string | undefined | null {
+): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+
   return userId ? `user-${userId}:${url}` : url;
 }
 

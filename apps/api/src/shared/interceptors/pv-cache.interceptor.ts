@@ -6,7 +6,7 @@ import { buildPVCacheKey, trackPVUserCacheKey } from '@/shared/cache';
 export class PVCacheInterceptor extends CacheInterceptor {
   private readonly logger = new Logger(PVCacheInterceptor.name);
 
-  async trackBy(context: ExecutionContext): Promise<string | undefined | null> {
+  async trackBy(context: ExecutionContext): Promise<string | undefined> {
     const request = context.switchToHttp().getRequest();
 
     // Get the default cache key (URL + Query Params)
@@ -27,7 +27,8 @@ export class PVCacheInterceptor extends CacheInterceptor {
       }
     }
 
-    // If user ID exists, prepend it to the cache key
+    // If user ID exists, prepend it to the cache key. No default key (e.g. not a GET request)
+    // means the request is not cached: return undefined, with a user and without one.
     return buildPVCacheKey(userId, defaultCacheKey);
   }
 }
