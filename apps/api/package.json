@@ -84,7 +84,7 @@
     "@types/hbs": "^4.0.5",
     "@types/jest": "^30.0.0",
     "@types/morgan": "^1.9.10",
-    "@types/node": "^22.20.7",
+    "@types/node": "^24.19.4",
     "@types/passport-jwt": "^4.0.2",
     "@types/source-map-support": "^0.5.10",
     "@typescript-eslint/eslint-plugin": "^8.75.0",

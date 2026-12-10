@@ -64,7 +64,7 @@ New major versions, least risky first. One pull request each.
       folder.
 - [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
 
-Held on purpose: `@types/node` stays on 22 to match the Node version in use.
+`@types/node` is on 24, matching the Node 24 floor in `engines`.
 
 Advisories with no fix available yet: `hbs` (no fixed version published); `glob` and
 `minimatch` under the Nest command-line tool and Jest (fixed by their next majors).
