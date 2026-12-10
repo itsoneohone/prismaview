@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { bitstamp } from 'ccxt';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';

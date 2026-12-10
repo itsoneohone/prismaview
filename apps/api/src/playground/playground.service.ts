@@ -6,7 +6,7 @@ import { EMPTY, catchError, delay, expand, reduce, tap } from 'rxjs';
 import { HttpService } from '@nestjs/axios';
 import { AxiosError } from 'axios';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { ExchangeFactory } from 'src/lib/exchange/exchange.factory';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';

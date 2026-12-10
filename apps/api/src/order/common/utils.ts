@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import { DECIMAL_ROUNDING, Decimal } from 'src/shared/utils/amounts';
 
 /**

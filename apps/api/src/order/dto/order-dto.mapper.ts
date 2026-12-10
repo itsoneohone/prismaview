@@ -11,7 +11,7 @@ import {
   OrderTypeEnum,
   OrderSideEnum,
   OrderCreatedByEnum,
-} from '@prisma/client';
+} from '@/generated/prisma/client';
 
 /**
  * Converts a CreateOrderDto to CreateOrderDbDto by:

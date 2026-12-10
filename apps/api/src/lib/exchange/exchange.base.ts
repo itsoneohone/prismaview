@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { FetchDirection } from '@shared/constants/price';

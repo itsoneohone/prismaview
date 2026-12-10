@@ -1,4 +1,4 @@
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Question, QuestionSet } from 'nest-commander';
 
 export const QUESTIONS_EXCHANGE = 'questions-exchange';

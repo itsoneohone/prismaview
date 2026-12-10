@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ExchangeNameEnum } from '@prisma/client';
-import { Decimal } from '@prisma/client/runtime/library';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { Decimal } from '@prisma/client/runtime/client';
 import { TickerSymbol } from '@/shared/constants';
 import { FiatCurrency } from '@/shared/constants/currency';
 import { createPair, isFiat } from '@/shared/utils/trading';

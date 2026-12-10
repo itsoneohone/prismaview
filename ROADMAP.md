@@ -58,10 +58,11 @@ New major versions, least risky first. One pull request each.
 - [x] Redis and cache packages together: `redis` 6, `keyv` 6, `@keyv/redis` 6,
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
 - [x] NestJS 12, all `@nestjs/*` packages together.
-- [ ] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
+- [x] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
 - [ ] TypeScript 7.
 - [ ] PostgreSQL 16 to 19 in `docker-compose.yml`. Needs a dump and restore of the local data
       folder.
+- [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
 
 Held on purpose: `@types/node` stays on 22 to match the Node version in use.
 

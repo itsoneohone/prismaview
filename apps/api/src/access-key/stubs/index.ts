@@ -1,5 +1,5 @@
 import { faker } from '@faker-js/faker';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { CreateAccessKeyDto } from 'src/access-key/dto';
 import { userStubStatic } from 'src/user/stubs';
 

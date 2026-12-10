@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { kraken } from 'ccxt';
 import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
 import { GetExchangeDto } from 'src/lib/exchange/dto';

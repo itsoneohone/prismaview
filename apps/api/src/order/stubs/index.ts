@@ -4,7 +4,7 @@ import {
   OrderSideEnum,
   OrderStatusEnum,
   OrderTypeEnum,
-} from '@prisma/client';
+} from '@/generated/prisma/client';
 import { CreateOrderDto, UpdateOrderDto } from '@/order/dto';
 import { DECIMAL_ROUNDING, getRandomAmount } from '@/shared/utils/amounts';
 

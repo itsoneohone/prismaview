@@ -14,7 +14,7 @@ import {
 } from '@order/dto';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
-import { AccessKey, Order } from '@prisma/client';
+import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';

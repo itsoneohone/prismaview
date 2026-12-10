@@ -1,4 +1,4 @@
-import { UserSetting } from '@prisma/client';
+import { UserSetting } from '@/generated/prisma/client';
 import {
   SerializationLevel,
   UserWithSettings,

@@ -12,7 +12,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { AccessKey } from '@prisma/client';
+import { AccessKey } from '@/generated/prisma/client';
 import { GetAccessKeyFromReq } from 'src/access-key/decorators';
 import { AccessKeyOwnerGuard } from 'src/access-key/guards';
 import { GetUserFromJwt } from 'src/auth/decorators';

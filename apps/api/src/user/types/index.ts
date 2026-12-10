@@ -1,4 +1,4 @@
-import { User, UserSetting } from '@prisma/client';
+import { User, UserSetting } from '@/generated/prisma/client';
 
 export enum SerializationLevel {
   PUBLIC = 'public',

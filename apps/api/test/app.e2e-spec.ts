@@ -1,7 +1,7 @@
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
 import { HttpStatus } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import { INestApplication } from '@nestjs/common';
 import { AuthDto } from '@auth/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
@@ -100,6 +100,17 @@ describe('App e2e', () => {
           .post('/auth/signup')
           .withBody(dto)
           .expectStatus(201);
+      });
+
+      it('should name the field when the email is already taken', () => {
+        return pactum
+          .spec()
+          .post('/auth/signup')
+          .withBody(dto)
+          .expectStatus(HttpStatus.BAD_REQUEST)
+          .expectJsonLike({
+            message: [{ field: 'email', error: ['email already exists'] }],
+          });
       });
     });
 

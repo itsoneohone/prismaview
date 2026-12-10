@@ -30,6 +30,17 @@
 
 ```bash
 $ npm install
+
+# generate the Prisma client of apps/api (into apps/api/src/generated/prisma, ignored by git)
+$ pnpm --filter api exec prisma generate
+```
+
+The install does not generate the Prisma client. Run `prisma generate` after every install and after every change to `apps/api/prisma/schema.prisma`, before building, type-checking or testing `apps/api`.
+
+The Prisma command-line tool (Prisma 7) no longer loads `.env` files. It reads the database address from the `DATABASE_URL` environment variable, through `apps/api/prisma.config.ts`. The `db:*` scripts load it with dotenv-cli; to run another prisma command by hand, load it the same way, for example:
+
+```bash
+$ pnpm --filter api exec dotenv -e .env -- prisma migrate status
 ```
 
 ## Running the app
@@ -72,7 +83,8 @@ $ cp apps/api/.env.test.example apps/api/.env.test
 # start the test database service (test-db in apps/api/docker-compose.yml)
 $ pnpm --filter api run db:test:up
 
-# create the prismaview_db_test database if it does not exist and apply the migrations
+# create the prismaview_db_test database if it does not exist, apply the migrations
+# and generate the Prisma client
 $ pnpm --filter api run db:test:migrate
 
 # run the suite once
@@ -82,7 +94,7 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet. Redis must be running too (`REDIS_URL`).
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`).
 
 ### Test database user and password
 
@@ -111,7 +123,7 @@ The test container keeps its data in the folder `apps/api/data/pg-test`, and Pos
    $ pnpm --filter api run db:test:up
    ```
 
-5. Apply the migrations:
+5. Apply the migrations and generate the Prisma client:
 
    ```bash
    $ pnpm --filter api run db:test:migrate

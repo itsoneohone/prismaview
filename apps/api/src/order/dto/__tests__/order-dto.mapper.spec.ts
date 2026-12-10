@@ -17,7 +17,7 @@ import {
   OrderSideEnum,
   OrderStatusEnum,
   OrderTypeEnum,
-} from '@prisma/client';
+} from '@/generated/prisma/client';
 
 describe('toCreateOrderDbDto', () => {
   it('should convert a CreateOrderDto to CreateOrderDbDto', () => {

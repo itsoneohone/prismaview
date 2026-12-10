@@ -5,7 +5,8 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { LogDefinition } from 'src/prisma/types';
 import { parseBoolean } from '@shared/utils/parser';
 
@@ -25,12 +26,14 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
         ]
       : [];
 
+    // The pg driver has no connection timeout by default; Prisma 6 used 5 seconds.
+    const adapter = new PrismaPg({
+      connectionString: config.getOrThrow('DATABASE_URL'),
+      connectionTimeoutMillis: 5_000,
+    });
+
     super({
-      datasources: {
-        db: {
-          url: config.getOrThrow('DATABASE_URL'),
-        },
-      },
+      adapter,
       log: [...loggingConfig],
       // errorFormat: 'colorless',
     });

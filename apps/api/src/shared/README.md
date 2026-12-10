@@ -30,7 +30,10 @@ app.useGlobalFilters(new GlobalExceptionFilter());
 app.useGlobalFilters(
   new GlobalExceptionFilter((exception: any) => {
     if (exception.code === 'P2002') {
-      const field = exception.meta?.target?.[0] || 'unknown';
+      // With the pg driver adapter (Prisma 7) the field is not in meta.target:
+      // getUniqueViolationField reads meta.driverAdapterError.cause.constraint
+      // (index "<Model>_<field>_key" or fields[]), then falls back to meta.target
+      const field = getUniqueViolationField(exception);
       return new BadRequestException([
         {
           field,
@@ -91,7 +94,7 @@ export function setupPipes(app: NestExpressApplication) {
   app.useGlobalFilters(
     new GlobalExceptionFilter((exception: any) => {
       if (exception.code === 'P2002') {
-        const field = exception.meta?.target?.[0] || 'unknown';
+        const field = getUniqueViolationField(exception);
         return new BadRequestException([
           {
             field,
