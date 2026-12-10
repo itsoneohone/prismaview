@@ -73,6 +73,11 @@ jobs:
       - if: steps.changes.outputs.run != 'false'
         run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue
 
+      # Builds the application so a change that breaks the build fails here.
+      # A separate step after the tests: test:run removes dist/ first.
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api run app:build
+
   # Starts the whole application against a real PostgreSQL and Redis and calls
   # its routes. Every setting below is a plain test value: no secret is needed.
   # The suite stubs the only exchange call its routes would make, so the
