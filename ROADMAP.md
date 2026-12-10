@@ -38,6 +38,9 @@ Found while reviewing the dependency update of December 2026. None was caused by
       connection timeout on the pg adapter; everything else is the pg pool's default (at most
       10 connections, idle connections closed after 10 seconds, no maximum connection
       lifetime), which differs from Prisma 6. Choose the values and set them explicitly.
+- [ ] **The static folder `apps/api/public` does not exist.** `nest-cli.json` copies it as an
+      asset to `dist/public`, and `app.config.ts` serves static files from it with
+      `useStaticAssets`. Create the folder, or drop both settings.
 
 ## Check
 
