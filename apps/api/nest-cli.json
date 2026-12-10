@@ -7,12 +7,12 @@
     "assets": [
       {
         "include": "../public",
-        "outDir": "dist/public",
+        "outDir": "dist/src/public",
         "watchAssets": true
       },
       {
         "include": "../views",
-        "outDir": "dist/views",
+        "outDir": "dist/src/views",
         "watchAssets": true
       }
     ],

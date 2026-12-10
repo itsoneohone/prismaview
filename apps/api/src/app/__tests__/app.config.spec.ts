@@ -1,0 +1,82 @@
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
+import { getUniqueViolationField } from '../app.config';
+
+function uniqueViolation(meta: Record<string, unknown>) {
+  return new PrismaClientKnownRequestError('Unique constraint failed', {
+    code: 'P2002',
+    clientVersion: 'test',
+    meta,
+  });
+}
+
+function adapterError(cause: Record<string, unknown>, modelName?: string) {
+  return uniqueViolation({
+    modelName,
+    driverAdapterError: {
+      cause: { kind: 'UniqueConstraintViolation', ...cause },
+    },
+  });
+}
+
+describe('getUniqueViolationField', () => {
+  it('strips the table name from a "<table>_<column>_key" index', () => {
+    const error = adapterError(
+      { constraint: { index: 'user_email_key' }, table: 'user' },
+      'User',
+    );
+    expect(getUniqueViolationField(error)).toBe('email');
+  });
+
+  it('strips a table name that has an underscore in it', () => {
+    const error = adapterError(
+      { constraint: { index: 'user_setting_name_key' }, table: 'user_setting' },
+      'UserSetting',
+    );
+    expect(getUniqueViolationField(error)).toBe('name');
+  });
+
+  it('gives the joined column names for a unique index over several columns', () => {
+    const error = adapterError(
+      {
+        constraint: { index: 'price_symbol_datetime_exchange_key' },
+        table: 'price',
+      },
+      'Price',
+    );
+    expect(getUniqueViolationField(error)).toBe('symbol_datetime_exchange');
+  });
+
+  it('falls back to the model name, whatever its case, when the table is missing', () => {
+    const error = adapterError(
+      { constraint: { index: 'user_email_key' } },
+      'User',
+    );
+    expect(getUniqueViolationField(error)).toBe('email');
+  });
+
+  it('keeps the column name in its own case', () => {
+    const error = adapterError(
+      { constraint: { index: 'order_orderId_key' } },
+      'Order',
+    );
+    expect(getUniqueViolationField(error)).toBe('orderId');
+  });
+
+  it('returns the first field when the constraint lists fields', () => {
+    const error = adapterError({ constraint: { fields: ['email'] } }, 'User');
+    expect(getUniqueViolationField(error)).toBe('email');
+  });
+
+  it('falls back to meta.target', () => {
+    expect(
+      getUniqueViolationField(uniqueViolation({ target: ['email'] })),
+    ).toBe('email');
+    expect(getUniqueViolationField(uniqueViolation({ target: 'email' }))).toBe(
+      'email',
+    );
+  });
+
+  it("returns 'unknown' when nothing names the field", () => {
+    expect(getUniqueViolationField(uniqueViolation({}))).toBe('unknown');
+  });
+});

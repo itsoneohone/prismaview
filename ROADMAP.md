@@ -10,8 +10,8 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 - [x] **The end-to-end tests cannot load.** `apps/api/test/jest-e2e.json` does not map the
       path aliases (`@auth/...`, `@app/...`), so the suite fails at its first import. Once
-      mapped, it also needs the same `transformIgnorePatterns` line as the unit tests, because
-      ccxt loads packages that ship only as ES modules.
+      mapped, it uses the same `transformIgnorePatterns` line as the unit tests, `/node_modules/`:
+      packages that ship only as ES modules load natively under `--experimental-vm-modules`.
 - [ ] **The cache interceptors have no tests.** `PVCacheInterceptor` builds the cache key that
       keeps one user's cached response apart from another's. Test: two users get two keys; a
       request with no user gets no user prefix.
@@ -31,6 +31,13 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **The Bitstamp credentials test no longer talks to Bitstamp.** It now checks only our own
       handling of an authentication error. Decide whether a separate, opt-in test against the
       real API is worth having.
+- [ ] **`PriceService.createPrice` inserts nothing.** It builds `this.prisma.price.create(...)`
+      but neither awaits nor returns it, and a Prisma query only runs when awaited. Nothing
+      calls it today; await it (or remove it) before anything does.
+- [ ] **The database pool no longer has Prisma 6's defaults.** `PrismaService` sets only the
+      connection timeout on the pg adapter; everything else is the pg pool's default (at most
+      10 connections, idle connections closed after 10 seconds, no maximum connection
+      lifetime), which differs from Prisma 6. Choose the values and set them explicitly.
 
 ## Check
 
@@ -42,8 +49,11 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 - [ ] **Try the RabbitMQ packages against a real broker.** `amqplib` 2 and
       `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
-- [ ] **Pin the Node version.** The project needs Node 22.12 or later and nothing enforces it.
+- [ ] **Pin the Node version.** The project needs Node 24.9 or later and nothing enforces it.
       Do it with the move to mise, so the same file serves the machine and CI.
+- [ ] **Run the command-line entry.** `src/cli.ts` (nest-commander) is linted and type-checked
+      but no test or CI job runs it. `nest-commander` 3.21 accepts NestJS 12, but its own
+      dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
 
 ## Upgrade
 
@@ -59,12 +69,15 @@ New major versions, least risky first. One pull request each.
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
 - [x] NestJS 12, all `@nestjs/*` packages together.
 - [x] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
+- [ ] Move `apps/api/tsconfig.json` off `baseUrl`. TypeScript 6 deprecates it ("will stop
+      functioning in TypeScript 7.0"); `"ignoreDeprecations": "6.0"` silences that for now.
+      Needed before TypeScript 7.
 - [ ] TypeScript 7.
 - [ ] PostgreSQL 16 to 19 in `docker-compose.yml`. Needs a dump and restore of the local data
       folder.
 - [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
 
-Held on purpose: `@types/node` stays on 22 to match the Node version in use.
+`@types/node` is on 24, matching the Node 24 floor in `engines`.
 
 Advisories with no fix available yet: `hbs` (no fixed version published); `glob` and
 `minimatch` under the Nest command-line tool and Jest (fixed by their next majors).

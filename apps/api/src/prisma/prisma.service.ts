@@ -1,9 +1,4 @@
-import {
-  INestApplication,
-  Injectable,
-  Logger,
-  OnModuleInit,
-} from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '@/generated/prisma/client';
@@ -52,12 +47,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
         this.logger.debug('---');
       });
     }
-  }
-
-  async enableShutdownHooks(app: INestApplication): Promise<void> {
-    (this.$on as any)('beforeExit', async () => {
-      await app.close();
-    });
   }
 
   // Clean the test DB
