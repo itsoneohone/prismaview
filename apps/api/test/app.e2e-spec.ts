@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
 import { HttpStatus } from '@nestjs/common';
@@ -84,6 +86,31 @@ describe('App e2e', () => {
   describe('App module', () => {
     it('should be defined', () => {
       expect(app).toBeDefined();
+    });
+  });
+
+  describe('Status', () => {
+    it('should answer with the name and version from package.json', () => {
+      // Read apps/api/package.json from disk at run time, so the expected
+      // values do not depend on how the app itself resolves them
+      const packageJson = JSON.parse(
+        readFileSync(join(__dirname, '..', 'package.json'), 'utf8'),
+      );
+      const expectedName: unknown = packageJson.name;
+      const expectedVersion: unknown = packageJson.version;
+      expect(typeof expectedName).toBe('string');
+      expect(expectedName).not.toBe('');
+      expect(typeof expectedVersion).toBe('string');
+      expect(expectedVersion).not.toBe('');
+
+      return pactum
+        .spec()
+        .get('/status')
+        .expectStatus(HttpStatus.OK)
+        .expectJson({
+          name: expectedName,
+          version: expectedVersion,
+        });
     });
   });
 
