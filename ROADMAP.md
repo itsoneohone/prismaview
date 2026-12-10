@@ -31,6 +31,13 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **The Bitstamp credentials test no longer talks to Bitstamp.** It now checks only our own
       handling of an authentication error. Decide whether a separate, opt-in test against the
       real API is worth having.
+- [ ] **`PriceService.createPrice` inserts nothing.** It builds `this.prisma.price.create(...)`
+      but neither awaits nor returns it, and a Prisma query only runs when awaited. Nothing
+      calls it today; await it (or remove it) before anything does.
+- [ ] **The database pool no longer has Prisma 6's defaults.** `PrismaService` sets only the
+      connection timeout on the pg adapter; everything else is the pg pool's default (at most
+      10 connections, idle connections closed after 10 seconds, no maximum connection
+      lifetime), which differs from Prisma 6. Choose the values and set them explicitly.
 
 ## Check
 
@@ -44,6 +51,9 @@ Found while reviewing the dependency update of December 2026. None was caused by
       `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
 - [ ] **Pin the Node version.** The project needs Node 24.9 or later and nothing enforces it.
       Do it with the move to mise, so the same file serves the machine and CI.
+- [ ] **Run the command-line entry.** `src/cli.ts` (nest-commander) is linted and type-checked
+      but no test or CI job runs it. `nest-commander` 3.21 accepts NestJS 12, but its own
+      dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
 
 ## Upgrade
 
@@ -59,6 +69,9 @@ New major versions, least risky first. One pull request each.
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
 - [x] NestJS 12, all `@nestjs/*` packages together.
 - [x] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
+- [ ] Move `apps/api/tsconfig.json` off `baseUrl`. TypeScript 6 deprecates it ("will stop
+      functioning in TypeScript 7.0"); `"ignoreDeprecations": "6.0"` silences that for now.
+      Needed before TypeScript 7.
 - [ ] TypeScript 7.
 - [ ] PostgreSQL 16 to 19 in `docker-compose.yml`. Needs a dump and restore of the local data
       folder.
