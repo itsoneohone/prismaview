@@ -1,4 +1,5 @@
 import { ConfigModule } from '@nestjs/config';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { CreateAccessKeyDto } from '@access-key/dto';
@@ -18,10 +19,19 @@ describe('AccessKeyService', () => {
   let service: AccessKeyService;
   let prismaService: PrismaService;
   let validateApiCredentialsSpy;
+  // The service clears the user's cached access key lists after a change
+  const cacheManager = {
+    get: jest.fn().mockResolvedValue(undefined),
+    mdel: jest.fn().mockResolvedValue(true),
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      providers: [PrismaService, AccessKeyService],
+      providers: [
+        PrismaService,
+        AccessKeyService,
+        { provide: CACHE_MANAGER, useValue: cacheManager },
+      ],
       imports: [ConfigModule.forRoot()],
     }).compile();
 
@@ -40,6 +50,7 @@ describe('AccessKeyService', () => {
     let accessKey;
 
     beforeAll(async () => {
+      cacheManager.mdel.mockClear();
       validateApiCredentialsSpy = jest
         .spyOn(service, 'validateApiCredentials')
         .mockResolvedValue();
@@ -63,6 +74,12 @@ describe('AccessKeyService', () => {
     });
     it('should create an API key', () => {
       expect(accessKey).toMatchObject(accessKeyStub);
+    });
+    it("should clear the user's cached access key lists", () => {
+      expect(cacheManager.mdel).toHaveBeenCalledWith([
+        `user-${user.id}:/access-key`,
+        `pv-cache-index:user-${user.id}:/access-key`,
+      ]);
     });
   });
 
@@ -180,6 +197,7 @@ describe('AccessKeyService', () => {
     let deletedAccessKey;
 
     beforeAll(async () => {
+      cacheManager.mdel.mockClear();
       deletedAccessKey = await service.deleteApiKeyById(user.id, accessKeyId);
     });
 
@@ -216,6 +234,13 @@ describe('AccessKeyService', () => {
 
     it('should return the deleted Api key of the user', () => {
       expect(deletedAccessKey.isDeleted).toEqual(true);
+    });
+
+    it("should clear the user's cached access key lists", () => {
+      expect(cacheManager.mdel).toHaveBeenCalledWith([
+        `user-${user.id}:/access-key`,
+        `pv-cache-index:user-${user.id}:/access-key`,
+      ]);
     });
   });
 });

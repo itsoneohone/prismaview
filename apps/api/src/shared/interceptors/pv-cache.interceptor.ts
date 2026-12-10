@@ -1,8 +1,11 @@
 import { CacheInterceptor } from '@nestjs/cache-manager';
-import { ExecutionContext, Injectable } from '@nestjs/common';
+import { ExecutionContext, Injectable, Logger } from '@nestjs/common';
+import { buildPVCacheKey, trackPVUserCacheKey } from '@/shared/cache';
 
 @Injectable()
 export class PVCacheInterceptor extends CacheInterceptor {
+  private readonly logger = new Logger(PVCacheInterceptor.name);
+
   async trackBy(context: ExecutionContext): Promise<string | undefined | null> {
     const request = context.switchToHttp().getRequest();
 
@@ -12,7 +15,19 @@ export class PVCacheInterceptor extends CacheInterceptor {
     // Get the user ID from the request
     const userId = request.user?.id;
 
-    // If user ID exists, append it to the cache key
-    return userId ? `user-${userId}:${defaultCacheKey}` : defaultCacheKey;
+    // Record the user's key so it can be cleared when the user changes the resource
+    if (userId && defaultCacheKey) {
+      try {
+        await trackPVUserCacheKey(this.cacheManager, userId, defaultCacheKey);
+      } catch (err) {
+        this.logger.error(
+          `Could not record the cache key of "${defaultCacheKey}"`,
+          err instanceof Error ? err.stack : err,
+        );
+      }
+    }
+
+    // If user ID exists, prepend it to the cache key
+    return buildPVCacheKey(userId, defaultCacheKey);
   }
 }
