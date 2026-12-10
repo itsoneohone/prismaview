@@ -51,13 +51,13 @@ New major versions, least risky first. One pull request each.
 
 - [x] Small tools: `dotenv-cli` 11, `amqplib` 2 with `amqp-connection-manager` 5. `globals` and
       `yargs` were unused and removed.
-- [ ] `@faker-js/faker` 10. Closes a high-severity advisory. It ships only as ES modules, so
+- [x] `@faker-js/faker` 10. Closes a high-severity advisory. It ships only as ES modules, so
       the Jest settings need a change.
-- [ ] `eslint` 10 with `@eslint/js` 10.
-- [ ] `jest` 30 with `@types/jest` 30.
+- [x] `eslint` 10 with `@eslint/js` 10.
+- [x] `jest` 30 with `@types/jest` 30.
 - [x] Redis and cache packages together: `redis` 6, `keyv` 6, `@keyv/redis` 6,
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
-- [ ] NestJS 12, all `@nestjs/*` packages together.
+- [x] NestJS 12, all `@nestjs/*` packages together.
 - [ ] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
 - [ ] TypeScript 7.
 - [ ] PostgreSQL 16 to 19 in `docker-compose.yml`. Needs a dump and restore of the local data

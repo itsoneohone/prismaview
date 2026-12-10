@@ -1,12 +1,12 @@
 import { join } from 'path';
-import * as morgan from 'morgan';
+import morgan from 'morgan';
 import {
   BadRequestException,
   INestApplication,
   ValidationPipe,
 } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import * as hbs from 'hbs';
+import hbs from 'hbs';
 import { ValidationError } from 'class-validator';
 import type { Request } from 'express';
 import { GlobalExceptionFilter } from '@/shared/filters/global-exception.filter';
