@@ -101,6 +101,17 @@ describe('App e2e', () => {
           .withBody(dto)
           .expectStatus(201);
       });
+
+      it('should name the field when the email is already taken', () => {
+        return pactum
+          .spec()
+          .post('/auth/signup')
+          .withBody(dto)
+          .expectStatus(HttpStatus.BAD_REQUEST)
+          .expectJsonLike({
+            message: [{ field: 'email', error: ['email already exists'] }],
+          });
+      });
     });
 
     describe('sign in', () => {
