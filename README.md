@@ -28,6 +28,8 @@
 
 ## Installation
 
+The Node version is named in two places, `mise.toml` and `.github/workflows/ci.yml` (`node-version` in both jobs); change both together.
+
 ```bash
 $ npm install
 
