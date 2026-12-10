@@ -4,7 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { AccessKey, User } from '@prisma/client';
+import { AccessKey, User } from '@/generated/prisma/client';
 import { Request } from 'express';
 import { Observable, from, map } from 'rxjs';
 import { PrismaService } from 'src/prisma/prisma.service';

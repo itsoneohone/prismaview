@@ -1,5 +1,5 @@
 import { faker } from '@faker-js/faker';
-import { ExchangeNameEnum } from '@prisma/client';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { AuthenticationError } from 'ccxt';
 import { BitstampExchange } from 'src/lib/exchange/bitstamp-exchange';
 import { GetExchangeDto } from 'src/lib/exchange/dto';

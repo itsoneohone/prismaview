@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
-import { User } from '@prisma/client';
+import { User } from '@/generated/prisma/client';
 import { Request } from 'express';
 import { Observable, from, map } from 'rxjs';
 

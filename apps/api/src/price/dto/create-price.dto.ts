@@ -1,5 +1,5 @@
-import { ExchangeNameEnum } from '@prisma/client';
-import { Decimal } from '@prisma/client/runtime/library';
+import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { Decimal } from '@prisma/client/runtime/client';
 import {
   IsDateString,
   IsDecimal,

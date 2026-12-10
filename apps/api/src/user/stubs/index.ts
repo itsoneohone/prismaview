@@ -1,5 +1,5 @@
 import { faker } from '@faker-js/faker/locale/af_ZA';
-import { RoleEnum, UserSetting } from '@prisma/client';
+import { RoleEnum, UserSetting } from '@/generated/prisma/client';
 import { FiatCurrency } from '@shared/constants/currency';
 import { UserSettingName } from '@user/common/constants';
 import { CreateUserDto } from '@user/dto';

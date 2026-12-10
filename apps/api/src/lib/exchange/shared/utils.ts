@@ -1,4 +1,4 @@
-import { AccessKey, ExchangeNameEnum } from '@prisma/client';
+import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { ExchangeFactory } from 'src/lib/exchange/exchange.factory';
 import { CryptoExchange } from 'src/lib/exchange/types';

@@ -4,8 +4,8 @@ import {
   OrderSideEnum,
   OrderStatusEnum,
   OrderTypeEnum,
-} from '@prisma/client';
-import { Decimal } from '@prisma/client/runtime/library';
+} from '@/generated/prisma/client';
+import { Decimal } from '@prisma/client/runtime/client';
 import {
   IsDateString,
   IsDecimal,

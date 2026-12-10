@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 
 export const DECIMAL_ROUNDING = 8;
 export const Decimal = Prisma.Decimal.set({ rounding: DECIMAL_ROUNDING });

@@ -10,7 +10,7 @@ import hbs from 'hbs';
 import { ValidationError } from 'class-validator';
 import type { Request } from 'express';
 import { GlobalExceptionFilter } from '@/shared/filters/global-exception.filter';
-import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 /**
  * Set up Morgan HTTP request logging

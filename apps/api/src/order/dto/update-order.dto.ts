@@ -1,5 +1,9 @@
-import { OrderSideEnum, OrderStatusEnum, OrderTypeEnum } from '@prisma/client';
-import { Decimal } from '@prisma/client/runtime/library';
+import {
+  OrderSideEnum,
+  OrderStatusEnum,
+  OrderTypeEnum,
+} from '@/generated/prisma/client';
+import { Decimal } from '@prisma/client/runtime/client';
 import { OmitType } from '@nestjs/mapped-types';
 import {
   IsDateString,

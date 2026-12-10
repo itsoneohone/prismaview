@@ -1,7 +1,7 @@
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
 import { HttpStatus } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import { INestApplication } from '@nestjs/common';
 import { AuthDto } from '@auth/dto';
 import { PrismaService } from '@prismaModule/prisma.service';

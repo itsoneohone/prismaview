@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AccessKey, ExchangeNameEnum } from '@prisma/client';
+import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { CreateAccessKeyDto } from 'src/access-key/dto';
 import { PaginateDto, PaginateResultDto } from 'src/shared/dto';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
