@@ -73,6 +73,19 @@ $ pnpm --filter api run app:build
 $ pnpm --filter api run app:prod:start
 ```
 
+### Root scripts
+
+The root `package.json` also has scripts that run a task of `turbo.json` in every package that defines it (today only `apps/api`):
+
+| Root script        | Runs                         | In `apps/api`                  |
+| ------------------ | ---------------------------- | ------------------------------ |
+| `pnpm run build`     | `turbo run app:build`        | `nest build`                   |
+| `pnpm run start:dev` | `turbo run app:dev:start`    | `nest start` (no watch)        |
+| `pnpm run dev`       | `turbo run app:dev:start`    | `nest start` (no watch), same as `start:dev` |
+| `pnpm run lint`      | `turbo run lint:check`       | ESLint, without fixing         |
+| `pnpm run test`      | `turbo run test:run`         | the unit tests, once           |
+| `pnpm run format`    | `prettier --write` on all `.ts`, `.tsx` and `.md` files (no turbo) | |
+
 ## Test
 
 Run these from the repository root; they call the scripts of `apps/api/package.json`.

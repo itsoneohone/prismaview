@@ -2,12 +2,12 @@
   "name": "prismaview",
   "private": true,
   "scripts": {
-    "build": "turbo run build",
-    "start:dev": "turbo run start:dev",
-    "dev": "turbo run dev",
-    "lint": "turbo run lint",
+    "build": "turbo run app:build",
+    "start:dev": "turbo run app:dev:start",
+    "dev": "turbo run app:dev:start",
+    "lint": "turbo run lint:check",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
-    "test": "turbo run test"
+    "test": "turbo run test:run"
   },
   "devDependencies": {
     "prettier": "^3.10.2",
