@@ -25,12 +25,12 @@
     "lint:check": "eslint \"{src,apps,libs,test}/**/*.ts\"",
     "types:check": "tsc --noEmit --incremental false -p tsconfig.json",
     "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
-    "test:run": "rm -rf dist && jest",
-    "test:watch": "jest --watchAll",
-    "test:cov": "jest --coverage",
-    "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "dotenv -o -e .env.test -- jest --config ./test/jest-e2e.json --watch",
-    "test:e2e:run": "dotenv -o -e .env.test -- jest --config ./test/jest-e2e.json --runInBand"
+    "test:run": "rm -rf dist && node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watchAll",
+    "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
+    "test:debug": "node --experimental-vm-modules --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/jest/bin/jest.js --runInBand",
+    "test:e2e": "dotenv -o -e .env.test -- node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --watch",
+    "test:e2e:run": "dotenv -o -e .env.test -- node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --runInBand"
   },
   "dependencies": {
     "@keyv/redis": "^6.2.0",
