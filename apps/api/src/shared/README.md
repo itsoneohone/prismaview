@@ -22,6 +22,9 @@ A global exception filter that catches all unhandled exceptions across the appli
 ```typescript
 // In app.config.ts
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
+// getUniqueViolationField is defined and exported in src/app/app.config.ts;
+// from elsewhere in the app import it with
+// import { getUniqueViolationField } from '@app/app.config';
 
 // Basic usage
 app.useGlobalFilters(new GlobalExceptionFilter());
@@ -32,7 +35,9 @@ app.useGlobalFilters(
     if (exception.code === 'P2002') {
       // With the pg driver adapter (Prisma 7) the field is not in meta.target:
       // getUniqueViolationField reads meta.driverAdapterError.cause.constraint
-      // (index "<Model>_<field>_key" or fields[]), then falls back to meta.target
+      // (index "<table>_<column>_key" or fields[]), then falls back to meta.target.
+      // For a unique index over several columns it gives the joined column
+      // names, e.g. "symbol_datetime_exchange" for "price_symbol_datetime_exchange_key"
       const field = getUniqueViolationField(exception);
       return new BadRequestException([
         {
@@ -48,20 +53,28 @@ app.useGlobalFilters(
 
 #### Response Format
 
-The filter returns responses in the following format:
+The filter returns the body of the transformed exception. For a duplicate value
+(Prisma P2002) that is:
 
 ```json
 {
-  "statusCode": 400,
-  "message": "Bad Request",
-  "error": [
+  "message": [
     {
       "field": "email",
       "error": ["email already exists"]
     }
-  ]
+  ],
+  "error": "Bad Request",
+  "statusCode": 400
 }
 ```
+
+`field` comes from `getUniqueViolationField` (exported from `src/app/app.config.ts`).
+Postgres names a unique index `<table>_<column>_key` (for example `user_email_key`
+on table `user`); the helper strips the table name (or, when the error has no
+table, the model name compared without regard to case) and the `_key` suffix. For
+a unique index over several columns it returns the joined column names, for
+example `symbol_datetime_exchange` for `price_symbol_datetime_exchange_key`.
 
 #### Best Practices
 

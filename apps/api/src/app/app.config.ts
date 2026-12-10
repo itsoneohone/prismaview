@@ -30,9 +30,12 @@ export function setupMorgan(app: NestExpressApplication) {
  *
  * With a driver adapter (Prisma 7 + @prisma/adapter-pg), the error meta holds
  * `driverAdapterError.cause.constraint` instead of `target`. On PostgreSQL the
- * constraint is usually `{ index: "<Model>_<field>_key" }`, and only
- * `{ fields: [...] }` when Postgres does not name the constraint. `meta.target`
- * is kept as a fallback for errors that still carry it.
+ * constraint is usually `{ index: "<table>_<column>_key" }` (Postgres names
+ * the index after the table, e.g. "user_email_key"), and only
+ * `{ fields: [...] }` when Postgres does not name the constraint. For a unique
+ * index over several columns the result is the joined column names (e.g.
+ * "symbol_datetime_exchange"). `meta.target` is kept as a fallback for errors
+ * that still carry it.
  *
  * @param exception PrismaClientKnownRequestError with code P2002
  * @returns the field name, or 'unknown' when it cannot be found
@@ -51,9 +54,13 @@ export function getUniqueViolationField(
     let name: string = constraint.index;
     // The index is named after the database table (e.g. "user" for model User
     // with @@map("user")), so try the table name first, then the model name
+    // without regard to case (model User -> table "user")
     const prefixes = [meta?.driverAdapterError?.cause?.table, meta?.modelName];
     const prefix = prefixes.find(
-      (p) => typeof p === 'string' && p && name.startsWith(`${p}_`),
+      (p) =>
+        typeof p === 'string' &&
+        p &&
+        name.toLowerCase().startsWith(`${p.toLowerCase()}_`),
     );
     if (prefix) {
       name = name.slice(prefix.length + 1);
