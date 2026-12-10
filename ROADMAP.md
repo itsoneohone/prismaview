@@ -49,8 +49,8 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 - [ ] **Try the RabbitMQ packages against a real broker.** `amqplib` 2 and
       `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
-- [ ] **Pin the Node version.** The project needs Node 24.9 or later and nothing enforces it.
-      Do it with the move to mise, so the same file serves the machine and CI.
+- [x] **Pin the Node version.** `mise.toml` pins Node 26.15.0 and pnpm 10.12.1, and `engines`
+      asks for Node 26 or later. CI does not read `mise.toml`: the workflow names Node 26 itself.
 - [ ] **Run the command-line entry.** `src/cli.ts` (nest-commander) is linted and type-checked
       but no test or CI job runs it. `nest-commander` 3.21 accepts NestJS 12, but its own
       dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
@@ -77,7 +77,7 @@ New major versions, least risky first. One pull request each.
       folder.
 - [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
 
-`@types/node` is on 24, matching the Node 24 floor in `engines`.
+`@types/node` is on 26, matching the Node 26 floor in `engines`.
 
 Advisories with no fix available yet: `hbs` (no fixed version published); `glob` and
 `minimatch` under the Nest command-line tool and Jest (fixed by their next majors).

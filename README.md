@@ -26,9 +26,17 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
-## Installation
+## Tools
+
+The project pins its Node and pnpm versions in `mise.toml`. Install [mise](https://mise.jdx.dev), then run this in the repository to get them:
+
+```bash
+$ mise install
+```
 
 The Node version is named in two places, `mise.toml` and `.github/workflows/ci.yml` (`node-version` in both jobs); change both together.
+
+## Installation
 
 ```bash
 $ npm install
