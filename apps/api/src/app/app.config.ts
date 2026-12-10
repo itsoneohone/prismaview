@@ -1,13 +1,10 @@
 import { join } from 'path';
 import * as morgan from 'morgan';
-import * as session from 'express-session';
-import { createClient } from 'redis';
 import {
   BadRequestException,
   INestApplication,
   ValidationPipe,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as hbs from 'hbs';
 import { ValidationError } from 'class-validator';
@@ -26,44 +23,6 @@ export function setupMorgan(app: NestExpressApplication) {
       skip: (req: Request) => req.path === '/status',
     }),
   );
-}
-
-/**
- * Setup session middleware with persistent sessions in Redis
- * @param app NestExpressApplication
- */
-export async function setupSession(app: NestExpressApplication) {
-  const configService = app.get(ConfigService);
-
-  // connect-redis is ESM-only (v11+) and cannot be loaded with require().
-  // TypeScript compiles import() to require() under "module": "commonjs",
-  // so call the native dynamic import instead.
-  const importEsm = new Function('specifier', 'return import(specifier)') as (
-    specifier: string,
-  ) => Promise<typeof import('connect-redis')>;
-  const { RedisStore } = await importEsm('connect-redis');
-
-  // Redis connection logic
-  const redisClient = createClient({
-    url: configService.get('REDIS_URL'),
-  });
-
-  // Set up the session middleware
-  app.use(
-    session({
-      secret: configService.get('SESSION_SECRET'),
-      resave: false,
-      saveUninitialized: false,
-      store: new RedisStore({
-        client: redisClient,
-      }),
-    }),
-  );
-
-  // Connect to redis
-  await redisClient.connect().catch((error) => {
-    throw error;
-  });
 }
 
 /**

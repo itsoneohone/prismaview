@@ -22,7 +22,7 @@ Found while reviewing the dependency update of December 2026. None was caused by
       `super.trackBy()` as `PVCacheInterceptor` now does.
 - [ ] **The access-key list stays stale after a create or delete** until the cache entry
       expires. Clear the user's entry on create and delete.
-- [ ] **Remove the session sign-in.** The app signs users in with JWT; the cookie-session
+- [x] **Remove the session sign-in.** The app signs users in with JWT; the cookie-session
       path has been switched off in `main.ts` since that move, and nothing tests it. Remove
       its setup in `app.config.ts`, the session guard, the unused `signin-session` route and
       the session types, and the packages only it uses (`connect-redis`, `express-session`,

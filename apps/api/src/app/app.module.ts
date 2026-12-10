@@ -60,14 +60,6 @@ export const appMetadata: ModuleMetadata = {
       provide: APP_GUARD,
       useClass: JwtGuard,
     },
-    // {
-    //   provide: APP_GUARD,
-    //   useClass: SessionGuard,
-    // },
-    // {
-    //   provide: APP_GUARD,
-    //   useClass: AdminGuard,
-    // },
     OrderService,
   ],
 };
