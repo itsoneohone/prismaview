@@ -1,6 +1,14 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { Controller, Get, Render } from '@nestjs/common';
-import { name as appName, version as appVersion } from 'package.json';
 import { PublicRoute } from 'src/auth/decorators';
+
+// Read the name and version from apps/api/package.json once, when the module
+// loads. The file is two folders above this one both in src/app and in the
+// compiled dist/app, so it is not imported (which would put it in the build).
+const { name: appName, version: appVersion } = JSON.parse(
+  readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'),
+) as { name: string; version: string };
 
 @PublicRoute()
 @Controller()
