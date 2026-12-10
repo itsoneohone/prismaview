@@ -22,6 +22,12 @@ Found while reviewing the dependency update of December 2026. None was caused by
       `super.trackBy()` as `PVCacheInterceptor` now does.
 - [ ] **The access-key list stays stale after a create or delete** until the cache entry
       expires. Clear the user's entry on create and delete.
+- [ ] **Remove the session sign-in.** The app signs users in with JWT; the cookie-session
+      path has been switched off in `main.ts` since that move, and nothing tests it. Remove
+      its setup in `app.config.ts`, the session guard, the unused `signin-session` route and
+      the session types, and the packages only it uses (`connect-redis`, `express-session`,
+      `@types/express-session`, and `redis` if nothing else imports it). This also removes
+      the workaround that loads `connect-redis`, an ES-module-only package, from CommonJS.
 - [ ] **The Bitstamp credentials test no longer talks to Bitstamp.** It now checks only our own
       handling of an authentication error. Decide whether a separate, opt-in test against the
       real API is worth having.
