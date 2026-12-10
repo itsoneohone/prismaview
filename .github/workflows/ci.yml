@@ -58,7 +58,7 @@ jobs:
       - if: steps.changes.outputs.run != 'false'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "pnpm"
 
       # Fail instead of silently resolving new versions when the lockfile
@@ -72,6 +72,11 @@ jobs:
 
       - if: steps.changes.outputs.run != 'false'
         run: pnpm turbo run lint:check types:check test:run --filter=./apps/api --continue
+
+      # Builds the application so a change that breaks the build fails here.
+      # A separate step after the tests: test:run removes dist/ first.
+      - if: steps.changes.outputs.run != 'false'
+        run: pnpm --filter api run app:build
 
   # Starts the whole application against a real PostgreSQL and Redis and calls
   # its routes. Every setting below is a plain test value: no secret is needed.
@@ -156,7 +161,7 @@ jobs:
       - if: steps.changes.outputs.run != 'false'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "pnpm"
 
       - if: steps.changes.outputs.run != 'false'
