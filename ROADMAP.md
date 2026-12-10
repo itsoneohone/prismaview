@@ -79,8 +79,28 @@ New major versions, least risky first. One pull request each.
 
 `@types/node` is on 26, matching the Node 26 floor in `engines`.
 
-Advisories with no fix available yet: `hbs` (no fixed version published); `glob` and
-`minimatch` under the Nest command-line tool and Jest (fixed by their next majors).
+Advisories still open (`pnpm audit`, December 2026; all moderate). Every copy below is already
+the newest release of its major (for `glob` 13 through the root `pnpm.overrides`); each
+advisory is fixed only in a later major, or not at all.
+
+- `hbs` 4.4.0, GHSA-7f5c-rpf4-86p8. A direct dependency of `apps/api`, in code the server
+  runs. No fixed version is published: 4.4.0 is the latest. Closed only by a fixed `hbs`
+  release or by replacing `hbs`.
+- `glob`, GHSA-c6wh-w8c3-cv3g and GHSA-qxr8-q827-836c (fixed in 14.0.6). Copy 13.0.7 comes
+  from `jest` → `@jest/reporters` (`glob` `^13.0.6`); copy 10.5.0 (GHSA-c6wh only) from
+  `jest` → `@jest/transform` → `babel-plugin-istanbul` 8 → `test-exclude` 7 (`glob`
+  `^10.4.1`). Development tools only. 13.0.7 and 10.5.0 are the newest of their majors.
+- `glob` 10.5.0, GHSA-3g3m-2fjr-6pw4 (fixed in 13.0.7), the `test-exclude` copy above.
+  Even the newest `babel-plugin-istanbul` (8.0.2) asks for `test-exclude` `^7.0.1`.
+  Development tools only.
+- `minimatch`, GHSA-g3hv-75wg-m249 (fixed in 11.0.1) and GHSA-c859-jr93-m5j4 (fixed in
+  11.0.8). Copy 10.2.6 comes from `glob` 13 (`minimatch` `^10.2.2`), copy 9.0.9 from `glob` 10
+  (`^9.0.4`), both under `jest` as above. Development tools only. Both are the newest of their
+  majors.
+
+All the `glob` and `minimatch` advisories close only with a `jest` release whose
+`@jest/reporters` and `@jest/transform` accept `glob` 14 or later (`minimatch` 11 comes with
+it). `jest` 30.5.2, the version installed, is the latest published, so none exists yet.
 
 ## Build
 
