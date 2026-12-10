@@ -26,9 +26,6 @@ async function bootstrap() {
   const configService = app.get(ConfigService);
   const logger = new Logger('Main application');
 
-  // Set up the session middleware
-  // await setupSession(app);
-
   // Set up HTTP request logging
   setupMorgan(app);
 
