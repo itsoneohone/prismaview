@@ -36,10 +36,12 @@ $ mise install
 
 The Node version is named in two places, `mise.toml` and `.github/workflows/ci.yml` (`node-version` in both jobs); change both together.
 
+The pnpm version is named in two places too, `mise.toml` and `packageManager` in the root `package.json`; change both together.
+
 ## Installation
 
 ```bash
-$ npm install
+$ pnpm install
 
 # generate the Prisma client of apps/api (into apps/api/src/generated/prisma, ignored by git)
 $ pnpm --filter api exec prisma generate
@@ -57,28 +59,36 @@ With the pg driver adapter, `sslmode=require` in `DATABASE_URL` now verifies the
 
 ## Running the app
 
+Run these from the repository root; they call the scripts of `apps/api/package.json`.
+
 ```bash
 # development
-$ npm run start
+$ pnpm --filter api run app:dev:start
 
 # watch mode
-$ npm run start:dev
+$ pnpm --filter api run app:dev:watch
 
-# production mode
-$ npm run start:prod
+# production mode (build first, then start the built app)
+$ pnpm --filter api run app:build
+$ pnpm --filter api run app:prod:start
 ```
 
 ## Test
 
+Run these from the repository root; they call the scripts of `apps/api/package.json`.
+
 ```bash
 # unit tests
-$ npm run test
+$ pnpm --filter api run test:run
 
-# e2e tests
-$ npm run test:e2e
+# unit tests in watch mode
+$ pnpm --filter api run test:watch
 
 # test coverage
-$ npm run test:cov
+$ pnpm --filter api run test:cov
+
+# e2e tests (see "End-to-end tests (apps/api)" below for the database they need)
+$ pnpm --filter api run test:e2e:run
 ```
 
 ## End-to-end tests (apps/api)
