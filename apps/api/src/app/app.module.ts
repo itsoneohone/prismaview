@@ -19,6 +19,7 @@ import { PriceModule } from '@price/price.module';
 import { createKeyv } from '@keyv/redis';
 import { Keyv } from 'keyv';
 import { CacheableMemory } from 'cacheable';
+import { parsePVCacheTtl } from '@/shared/cache';
 
 export const appMetadata: ModuleMetadata = {
   imports: [
@@ -36,7 +37,7 @@ export const appMetadata: ModuleMetadata = {
       isGlobal: true,
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => {
-        const ttl = config.get('CACHE_TTL') || 30000;
+        const ttl = parsePVCacheTtl(config.get('CACHE_TTL'), 30000);
         return {
           ttl,
           stores: [
