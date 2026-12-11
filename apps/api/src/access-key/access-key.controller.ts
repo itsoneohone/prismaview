@@ -16,8 +16,9 @@ import { GetUserFromJwt } from '@/auth/decorators';
 import { PaginateDto } from '@shared/dto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { PVCacheInterceptor } from '@/shared/interceptors';
+import { ACCESS_KEY_ROUTE } from '@/access-key/access-key.constants';
 
-@Controller('access-key')
+@Controller(ACCESS_KEY_ROUTE)
 export class AccessKeyController {
   constructor(
     private service: AccessKeyService,

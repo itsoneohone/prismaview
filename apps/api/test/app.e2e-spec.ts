@@ -9,7 +9,7 @@ import { AuthDto } from '@auth/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { appMetadata } from '@app/app.module';
 import { setupPipes } from '@app/app.config';
-import { CreateAccessKeyDtoStub } from '@access-key/stubs';
+import { AccessKeyStub, CreateAccessKeyDtoStub } from '@access-key/stubs';
 import { CreateOrderDtoStub, OrderStub } from '@order/stubs';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
@@ -18,8 +18,6 @@ import {
   getTickerSymbols,
 } from 'src/order/common/utils';
 import { ConfigService } from '@nestjs/config';
-import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import { Cache } from 'cache-manager';
 
 // The suite empties the database it runs against (see cleanDB below). Refuse
 // to run unless DATABASE_URL names a test database, whatever env files are or
@@ -48,7 +46,6 @@ describe('App e2e', () => {
   let prisma: PrismaService;
   let accessKeyService: AccessKeyService;
   let config: ConfigService;
-  let cacheManager: Cache;
 
   beforeAll(async () => {
     const APP_PORT = process.env.APP_PORT;
@@ -60,7 +57,6 @@ describe('App e2e', () => {
     prisma = app.get(PrismaService);
     accessKeyService = app.get(AccessKeyService);
     config = app.get(ConfigService);
-    cacheManager = app.get<Cache>(CACHE_MANAGER);
 
     // Set up pipes
     setupPipes(app);
@@ -240,13 +236,6 @@ describe('App e2e', () => {
         .withBearerToken('$S{accessToken}')
         .expectStatus(HttpStatus.NO_CONTENT);
 
-      // GET /access-key is cached per user (PVCacheInterceptor, key
-      // "user-<id>:/access-key") and the app does not yet clear that entry on
-      // delete (open ROADMAP item). Drop it so the next GET reads the database.
-      await cacheManager.del(
-        `user-${pactum.stash.getDataStore()['userId']}:/access-key`,
-      );
-
       return pactum
         .spec()
         .get('/access-key')
@@ -257,6 +246,117 @@ describe('App e2e', () => {
           hasMore: false,
         })
         .expectBodyContains('$S{accessKeyId1}');
+    });
+
+    // GET /access-key is cached per user. Creating or deleting a key must clear
+    // the cached list of that user only. The test clears no cache itself: every
+    // list request goes through the app and its real cache.
+    describe('cached list', () => {
+      // Two fresh users, so the counts below do not depend on the tests above
+      const ownerDto: AuthDto = {
+        email: 'cache-owner@mailinator.com',
+        password: 'qwerty1!',
+      };
+      const otherDto: AuthDto = {
+        email: 'cache-other@mailinator.com',
+        password: 'qwerty1!',
+      };
+
+      async function signUpAndIn(dto: AuthDto, prefix: string) {
+        await pactum
+          .spec()
+          .post('/auth/signup')
+          .withBody(dto)
+          .expectStatus(HttpStatus.CREATED);
+        await pactum
+          .spec()
+          .post('/auth/signin')
+          .withBody(dto)
+          .expectStatus(HttpStatus.OK)
+          .stores(`${prefix}Token`, 'access_token');
+        return pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken(`$S{${prefix}Token}`)
+          .expectStatus(HttpStatus.OK)
+          .stores(`${prefix}UserId`, 'id')
+          .returns('id');
+      }
+
+      function getList(prefix: string, query?: Record<string, number>) {
+        const spec = pactum
+          .spec()
+          .get('/access-key')
+          .withBearerToken(`$S{${prefix}Token}`);
+        if (query) {
+          spec.withQueryParams(query);
+        }
+        return spec.expectStatus(HttpStatus.OK).returns('res.body');
+      }
+
+      const ids = (body: { data: { id: number }[] }) =>
+        body.data.map((accessKey) => accessKey.id);
+
+      it("shows the owner's new and deleted key at once and leaves another user's cached list alone", async () => {
+        await signUpAndIn(ownerDto, 'cacheOwner');
+        const otherUserId: number = await signUpAndIn(otherDto, 'cacheOther');
+
+        // Both users request their list: each list is now cached
+        const ownerBefore = await getList('cacheOwner');
+        expect(ownerBefore.count).toBe(0);
+        const otherBefore = await getList('cacheOther');
+        expect(otherBefore.count).toBe(0);
+
+        // Give the other user a key straight in the database. This bypasses the
+        // app, so nothing clears the other user's cached list: as long as that
+        // entry is cached, the app keeps answering with the empty list.
+        const otherKey = await prisma.accessKey.create({
+          data: AccessKeyStub(otherUserId),
+        });
+
+        // The owner creates a key: the owner's cached list must not be served
+        const created = await pactum
+          .spec()
+          .post('/access-key')
+          .withBearerToken('$S{cacheOwnerToken}')
+          .withBody(CreateAccessKeyDtoStub(krakenKey, krakenSecret))
+          .expectStatus(HttpStatus.CREATED)
+          .returns('res.body');
+
+        const ownerAfterCreate = await getList('cacheOwner');
+        expect(ownerAfterCreate.count).toBe(1);
+        expect(ids(ownerAfterCreate)).toEqual([created.id]);
+
+        // The owner deletes the key, with the list cached again just above
+        await pactum
+          .spec()
+          .delete('/access-key/{id}')
+          .withPathParams('id', created.id)
+          .withBearerToken('$S{cacheOwnerToken}')
+          .expectStatus(HttpStatus.NO_CONTENT);
+
+        const ownerAfterDelete = await getList('cacheOwner');
+        expect(ownerAfterDelete.count).toBe(0);
+        expect(ids(ownerAfterDelete)).not.toContain(created.id);
+
+        // The other user's list is still the cached one: it does not show the
+        // key that is in the database. Had the owner's create or delete cleared
+        // the other user's entry, the app would have read the key from the
+        // database here.
+        const otherAfter = await getList('cacheOther');
+        expect(otherAfter).toEqual(otherBefore);
+        expect(ids(otherAfter)).not.toContain(otherKey.id);
+
+        // Control: the same list under another cache key (a query string never
+        // requested before) is read from the database and does show the key.
+        // So the empty list above came from the cache, not from the database.
+        const otherUncached = await getList('cacheOther', {
+          limit: 20,
+          offset: 0,
+        });
+        expect(otherUncached.count).toBe(1);
+        expect(ids(otherUncached)).toEqual([otherKey.id]);
+      });
     });
   });
 

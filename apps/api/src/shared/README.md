@@ -127,86 +127,36 @@ export function setupPipes(app: NestExpressApplication) {
 
 **Location**: `interceptors/pv-cache.interceptor.ts`
 
-A cache interceptor that extends NestJS's `CacheInterceptor` to include user-specific caching by appending the user ID to cache keys.
+A cache interceptor that extends NestJS's `CacheInterceptor` and puts the user ID in front of the cache key, so one user's cached response is never served to another. It is the only cache interceptor in the app.
 
-#### Features
+#### Where It Is Applied
 
-- **User-Specific Caching**: Automatically includes the user ID in cache keys to prevent cache collisions between users
-- **Fallback Support**: Falls back to default caching behavior when no user ID is available
-- **Inherits Base Functionality**: Extends all standard cache interceptor features
-
-#### Usage
+Only on the access-key list, `GET /access-key` (`access-key/access-key.controller.ts`):
 
 ```typescript
-// Apply globally
-app.useGlobalInterceptors(new PVCacheInterceptor());
-
-// Apply to specific controllers or routes
 @UseInterceptors(PVCacheInterceptor)
-export class UserController {
-  // Controller methods
+@Get()
+getApiKeys(@GetUserFromJwt('id') userId: number, @Query() paginate: PaginateDto) {
+  return this.service.getApiKeys(userId, paginate);
 }
 ```
+
+It is not applied globally, and no other route is cached.
 
 #### Cache Key Format
 
-- **With User ID**: `user-123:/api/orders?limit=10`
-- **Without User ID**: `/api/orders?limit=10`
+The key is built by `buildPVCacheKey` in `cache/pv-cache.ts`, from the default key of `CacheInterceptor` (the request URL with its query string):
 
-### PVCacheKeyInterceptor
+- **With User ID**: `user-123:g<generation>:/access-key?limit=10&offset=0`
+- **Without User ID**: `/access-key?limit=10&offset=0`
+- **No default key** (the library declines the request, e.g. anything but a GET): no key, so the request is not cached, with a user and without one
 
-**Location**: `interceptors/pv-cache-key.interceptor.ts`
+`<generation>` is a random token kept per user and route path in the entry `pv-cache-gen:user-123:/access-key`. The path is that of the route that matched, not the URL as the client spelled it, so `/access-key/` and `/Access-Key` share the generation of `/access-key` and are cleared with it. The interceptor reads it (and starts one if there is none) before the route handler runs, so a response cached under a generation is never older than that generation. If the generation cannot be read, the request is not cached.
 
-A factory function that creates cache interceptors with resource-specific caching. This allows for more granular cache key management.
+### Clearing Cached Entries
 
-#### Features
+**Location**: `cache/pv-cache.ts`
 
-- **Resource-Specific Caching**: Creates cache keys that include both user ID and resource type
-- **Factory Pattern**: Returns a configured interceptor class for specific resource types
-- **Flexible Implementation**: Can be used to create different cache strategies for different resources
+`clearPVUserCache(cache, userId, path)` replaces the generation of one user's route path with a new random token. Every cached entry of that user for that path, whatever the query string, is then no longer read, and it expires with its TTL. A request that was in flight during the clear stores its response under the old generation, so that response is not served either. Entries of other users and of other routes are not touched.
 
-#### Usage
-
-```typescript
-// Create a cache interceptor for orders
-const OrdersCacheInterceptor = PVCacheKeyInterceptor('orders');
-
-// Apply to specific controllers
-@UseInterceptors(OrdersCacheInterceptor)
-export class OrderController {
-  // Controller methods
-}
-
-// Create different interceptors for different resources
-const UsersCacheInterceptor = PVCacheKeyInterceptor('users');
-const AccessKeysCacheInterceptor = PVCacheKeyInterceptor('access-keys');
-```
-
-#### Cache Key Format
-
-- **With User ID**: `user-123:orders:/api/orders?limit=10`
-- **Without User ID**: `orders:/api/orders?limit=10`
-
-#### Best Practices
-
-1. **User-Specific Caching**: Always use user-specific cache interceptors to prevent data leakage between users
-2. **Resource-Specific Keys**: Use `PVCacheKeyInterceptor` for different resource types to improve cache efficiency
-3. **Cache Invalidation**: Implement proper cache invalidation strategies when data is updated
-4. **Selective Caching**: Apply caching only to endpoints that benefit from it
-5. **Cache Duration**: Set appropriate cache TTL values based on data volatility
-6. **Memory Usage**: Monitor cache memory usage and adjust cache sizes accordingly
-
-#### Controller with Caching Example
-
-```typescript
-// order.controller.ts
-@Controller('orders')
-@UseInterceptors(PVCacheKeyInterceptor('orders'))
-export class OrderController {
-  @Get()
-  async getOrders(@Query() paginate: PaginateDto) {
-    // This will be cached with key: user-123:orders:/orders?limit=10
-    return this.orderService.getOrders(paginate);
-  }
-}
-```
+`AccessKeyService` calls it (through `clearCachedApiKeys`) after a user creates or deletes an access key, with the path `/access-key`: that user's cached access-key list, every page of it, is cleared at once, and other users' cached lists stay as they are. A cache error while clearing is logged and does not fail the create or delete, which the database has already done.

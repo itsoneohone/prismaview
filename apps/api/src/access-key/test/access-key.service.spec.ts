@@ -1,4 +1,5 @@
 import { ConfigModule } from '@nestjs/config';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { CreateAccessKeyDto } from '@access-key/dto';
@@ -18,10 +19,34 @@ describe('AccessKeyService', () => {
   let service: AccessKeyService;
   let prismaService: PrismaService;
   let validateApiCredentialsSpy;
+  // The service clears the user's cached access key lists after a change
+  const cacheManager = {
+    get: jest.fn().mockResolvedValue(undefined),
+    set: jest.fn().mockResolvedValue(undefined),
+    mdel: jest.fn().mockResolvedValue(true),
+  };
+  // What a failing cache does (e.g. Redis answers READONLY): every call rejects
+  const failCache = () => {
+    const error = new Error(
+      'READONLY You cannot write against a read only replica.',
+    );
+    cacheManager.get.mockRejectedValueOnce(error);
+    cacheManager.set.mockRejectedValueOnce(error);
+    cacheManager.mdel.mockRejectedValueOnce(error);
+  };
+  const resetCache = () => {
+    cacheManager.get.mockReset().mockResolvedValue(undefined);
+    cacheManager.set.mockReset().mockResolvedValue(undefined);
+    cacheManager.mdel.mockReset().mockResolvedValue(true);
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      providers: [PrismaService, AccessKeyService],
+      providers: [
+        PrismaService,
+        AccessKeyService,
+        { provide: CACHE_MANAGER, useValue: cacheManager },
+      ],
       imports: [ConfigModule.forRoot()],
     }).compile();
 
@@ -40,6 +65,7 @@ describe('AccessKeyService', () => {
     let accessKey;
 
     beforeAll(async () => {
+      resetCache();
       validateApiCredentialsSpy = jest
         .spyOn(service, 'validateApiCredentials')
         .mockResolvedValue();
@@ -63,6 +89,31 @@ describe('AccessKeyService', () => {
     });
     it('should create an API key', () => {
       expect(accessKey).toMatchObject(accessKeyStub);
+    });
+    it("should clear the user's cached access key lists", () => {
+      expect(cacheManager.set).toHaveBeenCalledWith(
+        `pv-cache-gen:user-${user.id}:/access-key`,
+        expect.any(String),
+      );
+    });
+
+    describe('when the cache fails', () => {
+      afterAll(() => {
+        resetCache();
+      });
+
+      it('should still return the created API key', async () => {
+        failCache();
+        const spy = jest
+          .spyOn(service, 'validateApiCredentials')
+          .mockResolvedValue();
+
+        await expect(
+          service.createApiKey(user.id, accessKeyDto),
+        ).resolves.toMatchObject(accessKeyStub);
+
+        spy.mockRestore();
+      });
     });
   });
 
@@ -180,6 +231,7 @@ describe('AccessKeyService', () => {
     let deletedAccessKey;
 
     beforeAll(async () => {
+      resetCache();
       deletedAccessKey = await service.deleteApiKeyById(user.id, accessKeyId);
     });
 
@@ -216,6 +268,27 @@ describe('AccessKeyService', () => {
 
     it('should return the deleted Api key of the user', () => {
       expect(deletedAccessKey.isDeleted).toEqual(true);
+    });
+
+    it("should clear the user's cached access key lists", () => {
+      expect(cacheManager.set).toHaveBeenCalledWith(
+        `pv-cache-gen:user-${user.id}:/access-key`,
+        expect.any(String),
+      );
+    });
+
+    describe('when the cache fails', () => {
+      afterAll(() => {
+        resetCache();
+      });
+
+      it('should still return the deleted API key', async () => {
+        failCache();
+
+        const result = await service.deleteApiKeyById(user.id, accessKeyId);
+
+        expect(result.isDeleted).toEqual(true);
+      });
     });
   });
 });

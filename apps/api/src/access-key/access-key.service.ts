@@ -1,8 +1,12 @@
 import {
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { Cache } from 'cache-manager';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { CreateAccessKeyDto } from 'src/access-key/dto';
 import { PaginateDto, PaginateResultDto } from 'src/shared/dto';
@@ -13,10 +17,34 @@ import {
   SEARCH_LIMIT,
 } from 'src/shared/utils/search';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { clearPVUserCache } from 'src/shared/cache';
+import { ACCESS_KEY_ROUTE } from 'src/access-key/access-key.constants';
 
 @Injectable()
 export class AccessKeyService {
-  constructor(private prisma: PrismaService) {}
+  private readonly logger = new Logger(AccessKeyService.name);
+
+  constructor(
+    private prisma: PrismaService,
+    @Inject(CACHE_MANAGER) private cacheManager: Cache,
+  ) {}
+
+  /**
+   * Clear the user's cached access key lists (GET /access-key, every page). A cache error is
+   * logged, not thrown: the change in the database has already been made.
+   *
+   * @param userId - The ID of the user
+   */
+  async clearCachedApiKeys(userId: number): Promise<void> {
+    try {
+      await clearPVUserCache(this.cacheManager, userId, `/${ACCESS_KEY_ROUTE}`);
+    } catch (err) {
+      this.logger.error(
+        `Could not clear the cached access key lists of user ${userId}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
+  }
 
   async getApiKeys(
     userId: number,
@@ -104,6 +132,8 @@ export class AccessKeyService {
     delete accessKey.secret;
     delete accessKey.isDeleted;
 
+    await this.clearCachedApiKeys(userId);
+
     return accessKey;
   }
 
@@ -120,7 +150,7 @@ export class AccessKeyService {
       throw new ForbiddenException('Access to resource unauthorized');
     }
 
-    return await this.prisma.accessKey.update({
+    const deletedAccessKey = await this.prisma.accessKey.update({
       where: {
         id: id,
         userId,
@@ -129,5 +159,9 @@ export class AccessKeyService {
         isDeleted: true,
       },
     });
+
+    await this.clearCachedApiKeys(userId);
+
+    return deletedAccessKey;
   }
 }
