@@ -151,7 +151,7 @@ The key is built by `buildPVCacheKey` in `cache/pv-cache.ts`, from the default k
 - **Without User ID**: `/access-key?limit=10&offset=0`
 - **No default key** (the library declines the request, e.g. anything but a GET): no key, so the request is not cached, with a user and without one
 
-`<generation>` is a random token kept per user and route path in the entry `pv-cache-gen:user-123:/access-key`. The interceptor reads it (and starts one if there is none) before the route handler runs, so a response cached under a generation is never older than that generation. If the generation cannot be read, the request is not cached.
+`<generation>` is a random token kept per user and route path in the entry `pv-cache-gen:user-123:/access-key`. The path is that of the route that matched, not the URL as the client spelled it, so `/access-key/` and `/Access-Key` share the generation of `/access-key` and are cleared with it. The interceptor reads it (and starts one if there is none) before the route handler runs, so a response cached under a generation is never older than that generation. If the generation cannot be read, the request is not cached.
 
 ### Clearing Cached Entries
 

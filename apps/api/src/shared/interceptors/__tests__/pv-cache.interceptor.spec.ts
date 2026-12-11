@@ -11,6 +11,8 @@ type FakeRequest = {
   method: string;
   url: string;
   user?: { id: number };
+  /** The route that matched, as Express sets it after routing */
+  route?: { path: string };
 };
 
 /**
@@ -127,7 +129,12 @@ describe('PVCacheInterceptor', () => {
       const next: CallHandler = { handle: () => defer(handle) };
       const body = await lastValueFrom(
         await interceptor.intercept(
-          createContext({ method: 'GET', url, user: { id: userId } }),
+          createContext({
+            method: 'GET',
+            url,
+            user: { id: userId },
+            route: { path },
+          }),
           next,
         ),
       );
@@ -181,6 +188,21 @@ describe('PVCacheInterceptor', () => {
       expect(await get(page1, async () => 'new page 1')).toBe('new page 1');
       expect(await get(page2, async () => 'new page 2')).toBe('new page 2');
     });
+
+    it.each(['/access-key/', '/Access-Key', '/Access-Key/?limit=10&offset=0'])(
+      'clears the route also for a GET spelled %s',
+      async (url) => {
+        await get(url, async () => 'old list');
+        expect(cacheManager.set).toHaveBeenCalledWith(
+          expect.any(String),
+          'old list',
+        );
+
+        await clear();
+
+        expect(await get(url, async () => 'new list')).toBe('new list');
+      },
+    );
 
     it("leaves another user's cached route alone", async () => {
       const otherContext = () =>

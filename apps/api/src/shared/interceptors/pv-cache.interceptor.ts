@@ -22,12 +22,18 @@ export class PVCacheInterceptor extends CacheInterceptor {
     }
 
     // Put the user ID and the generation of the user's cached route in the key, so clearing
-    // the route (a new generation) also leaves behind what requests in flight store later
+    // the route (a new generation) also leaves behind what requests in flight store later.
+    // The generation belongs to the route that matched (e.g. `/access-key`), not to the URL
+    // as the client spelled it (`/access-key/`, `/Access-Key`), so clearing the route clears
+    // every spelling. Without a matched route, the path of the URL is used.
+    const routePath: unknown = request.route?.path;
     try {
       const generation = await getPVUserCacheGeneration(
         this.cacheManager,
         userId,
-        defaultCacheKey,
+        typeof routePath === 'string' && routePath
+          ? routePath
+          : defaultCacheKey,
       );
       return buildPVCacheKey(userId, defaultCacheKey, generation);
     } catch (err) {

@@ -78,7 +78,8 @@ export function buildPVCacheGenerationKey(
  *
  * @param cache - The cache manager
  * @param userId - The ID of the user
- * @param url - The request URL (default cache key); only its path is used
+ * @param url - The path of the route that matched (e.g. `/access-key`), or else the request
+ * URL (default cache key); only its path is used
  */
 export async function getPVUserCacheGeneration(
   cache: Cache,
