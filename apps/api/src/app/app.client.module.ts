@@ -11,6 +11,7 @@ import { createKeyv } from '@keyv/redis';
 // import { Keyv } from '@keyv/redis';
 // import { CacheableMemory } from 'cacheable';
 import { CommandsModule } from '@commands/commands.module';
+import { parsePVCacheTtl } from '@/shared/cache';
 
 const appMetadata: ModuleMetadata = {
   imports: [
@@ -30,7 +31,7 @@ const appMetadata: ModuleMetadata = {
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => {
         return {
-          ttl: config.get('CACHE_TTL') || 8000,
+          ttl: parsePVCacheTtl(config.get('CACHE_TTL'), 8000),
           stores: [
             // new Keyv({
             //   store: new CacheableMemory({ ttl: 60000, lruSize: 5000 }),

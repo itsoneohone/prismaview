@@ -18,6 +18,22 @@ import {
   getTickerSymbols,
 } from 'src/order/common/utils';
 import { ConfigService } from '@nestjs/config';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { Cache } from 'cache-manager';
+import {
+  buildPVCacheGenerationKey,
+  buildPVCacheKey,
+  clearPVUserCache,
+} from '@shared/cache';
+
+// The part of the Redis client the cache TTL test uses
+interface RedisKeysClient {
+  scanIterator(options: {
+    MATCH: string;
+    COUNT?: number;
+  }): AsyncIterable<string | string[]>;
+  pTTL(key: string): Promise<number>;
+}
 
 // The suite empties the database it runs against (see cleanDB below). Refuse
 // to run unless DATABASE_URL names a test database, whatever env files are or
@@ -356,6 +372,47 @@ describe('App e2e', () => {
         });
         expect(otherUncached.count).toBe(1);
         expect(ids(otherUncached)).toEqual([otherKey.id]);
+      });
+
+      it('stores a cached list in Redis with an expiry', async () => {
+        const ttlDto: AuthDto = {
+          email: 'cache-ttl@mailinator.com',
+          password: 'qwerty1!',
+        };
+        const userId: number = await signUpAndIn(ttlDto, 'cacheTtl');
+        const cache = app.get<Cache>(CACHE_MANAGER);
+        const path = '/access-key';
+
+        // User ids repeat after the database is cleaned, and Redis may still hold
+        // entries of an earlier user with this id. Start a new generation, so the
+        // only list entry under it is the one the request below writes.
+        await clearPVUserCache(cache, userId, path);
+        await getList('cacheTtl');
+
+        const generation = await cache.get<string>(
+          buildPVCacheGenerationKey(userId, path),
+        );
+        expect(generation).toBeTruthy();
+        const cacheKey = buildPVCacheKey(userId, path, generation);
+
+        // The first store is the Redis one (see app.module.ts)
+        const redisStore = cache.stores[0].store as { client: RedisKeysClient };
+        const client = redisStore.client;
+        const redisKeys: string[] = [];
+        for await (const batch of client.scanIterator({
+          MATCH: `*${cacheKey}`,
+          COUNT: 1000,
+        })) {
+          redisKeys.push(...(Array.isArray(batch) ? batch : [batch]));
+        }
+        expect(redisKeys.length).toBeGreaterThan(0);
+
+        // PTTL is -1 for a key with no expiry and -2 for a missing key
+        for (const key of redisKeys) {
+          const ttl = await client.pTTL(key);
+          expect(Number.isFinite(ttl)).toBe(true);
+          expect(ttl).toBeGreaterThan(0);
+        }
       });
     });
   });
