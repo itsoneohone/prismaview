@@ -147,16 +147,16 @@ It is not applied globally, and no other route is cached.
 
 The key is built by `buildPVCacheKey` in `cache/pv-cache.ts`, from the default key of `CacheInterceptor` (the request URL with its query string):
 
-- **With User ID**: `user-123:/access-key?limit=10&offset=0`
+- **With User ID**: `user-123:g<generation>:/access-key?limit=10&offset=0`
 - **Without User ID**: `/access-key?limit=10&offset=0`
 - **No default key** (the library declines the request, e.g. anything but a GET): no key, so the request is not cached, with a user and without one
 
-For a signed-in user the interceptor also records the key in an index entry per route path, `pv-cache-index:user-123:/access-key`, so that every cached page of that route can be cleared later.
+`<generation>` is a random token kept per user and route path in the entry `pv-cache-gen:user-123:/access-key`. The interceptor reads it (and starts one if there is none) before the route handler runs, so a response cached under a generation is never older than that generation. If the generation cannot be read, the request is not cached.
 
 ### Clearing Cached Entries
 
 **Location**: `cache/pv-cache.ts`
 
-`clearPVUserCache(cache, userId, path)` deletes every cached entry of one user for one route path, whatever the query string, and that path's index entry. Entries of other users and of other routes are not touched.
+`clearPVUserCache(cache, userId, path)` replaces the generation of one user's route path with a new random token. Every cached entry of that user for that path, whatever the query string, is then no longer read, and it expires with its TTL. A request that was in flight during the clear stores its response under the old generation, so that response is not served either. Entries of other users and of other routes are not touched.
 
-`AccessKeyService` calls it (through `clearCachedApiKeys`) after a user creates or deletes an access key, with the path `/access-key`: that user's cached access-key list, every page of it, is cleared at once, and other users' cached lists stay as they are.
+`AccessKeyService` calls it (through `clearCachedApiKeys`) after a user creates or deletes an access key, with the path `/access-key`: that user's cached access-key list, every page of it, is cleared at once, and other users' cached lists stay as they are. A cache error while clearing is logged and does not fail the create or delete, which the database has already done.

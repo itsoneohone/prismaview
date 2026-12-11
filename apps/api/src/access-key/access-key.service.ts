@@ -2,6 +2,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -21,18 +22,28 @@ import { ACCESS_KEY_ROUTE } from 'src/access-key/access-key.constants';
 
 @Injectable()
 export class AccessKeyService {
+  private readonly logger = new Logger(AccessKeyService.name);
+
   constructor(
     private prisma: PrismaService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
   ) {}
 
   /**
-   * Clear the user's cached access key lists (GET /access-key, every page)
+   * Clear the user's cached access key lists (GET /access-key, every page). A cache error is
+   * logged, not thrown: the change in the database has already been made.
    *
    * @param userId - The ID of the user
    */
   async clearCachedApiKeys(userId: number): Promise<void> {
-    await clearPVUserCache(this.cacheManager, userId, `/${ACCESS_KEY_ROUTE}`);
+    try {
+      await clearPVUserCache(this.cacheManager, userId, `/${ACCESS_KEY_ROUTE}`);
+    } catch (err) {
+      this.logger.error(
+        `Could not clear the cached access key lists of user ${userId}`,
+        err instanceof Error ? err.stack : err,
+      );
+    }
   }
 
   async getApiKeys(

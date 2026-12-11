@@ -1,6 +1,6 @@
 import { CacheInterceptor } from '@nestjs/cache-manager';
 import { ExecutionContext, Injectable, Logger } from '@nestjs/common';
-import { buildPVCacheKey, trackPVUserCacheKey } from '@/shared/cache';
+import { buildPVCacheKey, getPVUserCacheGeneration } from '@/shared/cache';
 
 @Injectable()
 export class PVCacheInterceptor extends CacheInterceptor {
@@ -15,20 +15,28 @@ export class PVCacheInterceptor extends CacheInterceptor {
     // Get the user ID from the request
     const userId = request.user?.id;
 
-    // Record the user's key so it can be cleared when the user changes the resource
-    if (userId && defaultCacheKey) {
-      try {
-        await trackPVUserCacheKey(this.cacheManager, userId, defaultCacheKey);
-      } catch (err) {
-        this.logger.error(
-          `Could not record the cache key of "${defaultCacheKey}"`,
-          err instanceof Error ? err.stack : err,
-        );
-      }
+    // No default key (e.g. not a GET request) means the request is not cached: return
+    // undefined, with a user and without one.
+    if (!userId || !defaultCacheKey) {
+      return buildPVCacheKey(userId, defaultCacheKey);
     }
 
-    // If user ID exists, prepend it to the cache key. No default key (e.g. not a GET request)
-    // means the request is not cached: return undefined, with a user and without one.
-    return buildPVCacheKey(userId, defaultCacheKey);
+    // Put the user ID and the generation of the user's cached route in the key, so clearing
+    // the route (a new generation) also leaves behind what requests in flight store later
+    try {
+      const generation = await getPVUserCacheGeneration(
+        this.cacheManager,
+        userId,
+        defaultCacheKey,
+      );
+      return buildPVCacheKey(userId, defaultCacheKey, generation);
+    } catch (err) {
+      // Without the generation the request is not cached
+      this.logger.error(
+        `Could not read the cache generation of "${defaultCacheKey}"`,
+        err instanceof Error ? err.stack : err,
+      );
+      return undefined;
+    }
   }
 }

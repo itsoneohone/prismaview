@@ -1,9 +1,10 @@
+import { randomUUID } from 'crypto';
 import { Cache } from 'cache-manager';
 
 type UserId = number | string | undefined | null;
 
-/** Prefix of the cache entries that list a user's cached keys for one route */
-export const PV_CACHE_INDEX_PREFIX = 'pv-cache-index';
+/** Prefix of the cache entries that hold the generation of a user's cached route */
+export const PV_CACHE_GENERATION_PREFIX = 'pv-cache-gen';
 
 /**
  * Build the cache key PVCacheInterceptor uses for a request. This is the only place the key
@@ -11,23 +12,37 @@ export const PV_CACHE_INDEX_PREFIX = 'pv-cache-index';
  *
  * @param userId - The ID of the signed-in user, if any
  * @param url - The default cache key of the request (URL + query string)
- * @returns `user-<userId>:<url>` for a signed-in user, else the URL unchanged; `undefined` when
- * there is no URL (the request is not cached), with a user and without one
+ * @param generation - The generation of the user's cached route (see getPVUserCacheGeneration)
+ * @returns `user-<userId>:g<generation>:<url>` for a signed-in user (`user-<userId>:<url>` when
+ * no generation is given), else the URL unchanged; `undefined` when there is no URL (the request
+ * is not cached), with a user and without one
  */
-export function buildPVCacheKey(userId: UserId, url: string): string;
+export function buildPVCacheKey(
+  userId: UserId,
+  url: string,
+  generation?: string,
+): string;
 export function buildPVCacheKey(
   userId: UserId,
   url: string | undefined | null,
+  generation?: string,
 ): string | undefined;
 export function buildPVCacheKey(
   userId: UserId,
   url: string | undefined | null,
+  generation?: string,
 ): string | undefined {
   if (!url) {
     return undefined;
   }
 
-  return userId ? `user-${userId}:${url}` : url;
+  if (!userId) {
+    return url;
+  }
+
+  return generation
+    ? `user-${userId}:g${generation}:${url}`
+    : `user-${userId}:${url}`;
 }
 
 /**
@@ -41,55 +56,50 @@ export function getPVCachePath(url: string): string {
 }
 
 /**
- * Build the key of the entry that lists every cache key of a user for one route path. A route
- * may be cached under several keys (one per query string, e.g. one per page).
+ * Build the key of the entry that holds the generation of a user's cached route path. Every
+ * cached page of that path (one per query string) has the generation in its key.
  *
  * @param userId - The ID of the user
  * @param path - The route path, without query string, e.g. `/access-key`
  */
-export function buildPVCacheIndexKey(userId: UserId, path: string): string {
-  return `${PV_CACHE_INDEX_PREFIX}:${buildPVCacheKey(userId, path)}`;
+export function buildPVCacheGenerationKey(
+  userId: UserId,
+  path: string,
+): string {
+  return `${PV_CACHE_GENERATION_PREFIX}:${buildPVCacheKey(userId, path)}`;
 }
 
 /**
- * Whether a cache key belongs to the given user and route path (any query string)
- */
-function isUserPathCacheKey(userId: UserId, path: string, key: unknown) {
-  const base = buildPVCacheKey(userId, path);
-  return (
-    typeof key === 'string' && (key === base || key.startsWith(`${base}?`))
-  );
-}
-
-/**
- * Record a user's cache key in the index of its route path, so it can be cleared later
+ * Get the current generation of a user's cached route path, and start one if there is none.
+ *
+ * A request reads the generation before its handler reads the database, so whatever it stores
+ * under that generation is at least as new as the generation. Clearing replaces the generation:
+ * a request that was in flight then stores its response under the old one, which nobody reads.
  *
  * @param cache - The cache manager
  * @param userId - The ID of the user
- * @param url - The request URL (default cache key)
+ * @param url - The request URL (default cache key); only its path is used
  */
-export async function trackPVUserCacheKey(
+export async function getPVUserCacheGeneration(
   cache: Cache,
   userId: UserId,
   url: string,
-): Promise<void> {
-  if (!userId) {
-    return;
+): Promise<string> {
+  const generationKey = buildPVCacheGenerationKey(userId, getPVCachePath(url));
+  const generation = await cache.get<string>(generationKey);
+  if (generation) {
+    return generation;
   }
 
-  const path = getPVCachePath(url);
-  const key = buildPVCacheKey(userId, url);
-  const indexKey = buildPVCacheIndexKey(userId, path);
-  const keys = (await cache.get<string[]>(indexKey)) ?? [];
-
-  if (!keys.includes(key)) {
-    await cache.set(indexKey, [...keys, key]);
-  }
+  const newGeneration = randomUUID();
+  await cache.set(generationKey, newGeneration);
+  return newGeneration;
 }
 
 /**
- * Clear every cached entry of one user for one route path, whatever the query string, and the
- * index of those entries. Entries of other users and other routes are not touched.
+ * Clear every cached entry of one user for one route path, whatever the query string, by
+ * replacing the generation of that path. Entries under the old generation are no longer read
+ * and expire with their TTL. Entries of other users and other routes are not touched.
  *
  * @param cache - The cache manager
  * @param userId - The ID of the user
@@ -104,15 +114,5 @@ export async function clearPVUserCache(
     return;
   }
 
-  const indexKey = buildPVCacheIndexKey(userId, path);
-  const trackedKeys = (await cache.get<string[]>(indexKey)) ?? [];
-  const keys = new Set<string>([buildPVCacheKey(userId, path)]);
-
-  for (const key of trackedKeys) {
-    if (isUserPathCacheKey(userId, path, key)) {
-      keys.add(key);
-    }
-  }
-
-  await cache.mdel([...keys, indexKey]);
+  await cache.set(buildPVCacheGenerationKey(userId, path), randomUUID());
 }
