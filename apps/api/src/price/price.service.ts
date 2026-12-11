@@ -573,16 +573,17 @@ export class PriceService {
       base,
       quote,
       // Get the unix timestamp based on the input date
-      datetime: new Date(dto.timestamp.toString()),
+      datetime: new Date(Number(dto.timestamp)),
     };
   }
 
   /**
    * Create a historical price entry (ohlcv)
    * @param dto
+   * @returns the created price row
    */
   async createPrice(dto: CreatePriceDto) {
-    this.prisma.price.create({
+    return await this.prisma.price.create({
       data: {
         ...this._prepareCreatePriceDto(dto),
       },
