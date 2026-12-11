@@ -57,6 +57,51 @@ $ pnpm --filter api exec dotenv -e .env -- prisma migrate status
 
 With the pg driver adapter, `sslmode=require` in `DATABASE_URL` now verifies the server certificate and host name (Prisma 6 did not), so a server with a self-signed or otherwise untrusted certificate is refused; to keep such a connection working, use `sslmode=no-verify`, add `uselibpqcompat=true` to `sslmode=require` (no verification), or point `sslrootcert` at a file holding the server's root certificate (the host name is still checked).
 
+## Databases (PostgreSQL 19)
+
+`apps/api/docker-compose.yml` runs two PostgreSQL 19 databases (image `postgres:19`): `dev-db` for development, which keeps its data in `apps/api/data/pg`, and `test-db` for the end-to-end tests, which keeps its data in `apps/api/data/pg-test`. CI runs its end-to-end job on `postgres:19` too, so developers and CI use the same version.
+
+```bash
+# start the development database and apply the migrations
+$ pnpm --filter api run db:dev:up
+$ pnpm --filter api run db:dev:migrate
+```
+
+### Moving from PostgreSQL 16 to 19
+
+The project used PostgreSQL 16 before. **A data folder made by PostgreSQL 16 does not work with PostgreSQL 19**: the 19 server refuses to start on it. The data is not moved across: nothing is dumped or restored. Instead both databases are recreated empty and the migrations build the tables again, so anything you had in your local databases is lost. If you have pulled this change and still have folders from version 16, do the following once, in this order, from the repository root:
+
+1. Stop and remove both database containers, so that nothing is writing to their data folders:
+
+   ```bash
+   $ pnpm --filter api run db:dev:rm
+   $ pnpm --filter api run db:test:rm
+   ```
+
+2. Delete both data folders. On Linux the folders may belong to `root` or to the container's `postgres` user rather than to you (Docker creates them), so the command may need `sudo`:
+
+   ```bash
+   $ rm -rf apps/api/data/pg apps/api/data/pg-test
+   # on Linux, if the above fails with "Permission denied"
+   $ sudo rm -rf apps/api/data/pg apps/api/data/pg-test
+   ```
+
+3. Start both containers again. PostgreSQL 19 finds the folders empty and sets up the users, passwords and databases from `apps/api/.env`:
+
+   ```bash
+   $ pnpm --filter api run db:dev:up
+   $ pnpm --filter api run db:test:up
+   ```
+
+4. Apply the migrations (this also generates the Prisma client):
+
+   ```bash
+   $ pnpm --filter api run db:dev:migrate
+   $ pnpm --filter api run db:test:migrate
+   ```
+
+From version 18 on, the official `postgres` image keeps its data under `/var/lib/postgresql` instead of `/var/lib/postgresql/data`, so the compose file now mounts `apps/api/data/pg` and `apps/api/data/pg-test` at `/var/lib/postgresql`.
+
 ## Running the app
 
 Run these from the repository root; they call the scripts of `apps/api/package.json`.
@@ -106,7 +151,7 @@ $ pnpm --filter api run test:e2e:run
 
 ## End-to-end tests (apps/api)
 
-The end-to-end suite of `apps/api` runs the API against a real PostgreSQL database and Redis.
+The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
 **The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key and order. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
@@ -164,7 +209,7 @@ The test container keeps its data in the folder `apps/api/data/pg-test`, and Pos
    $ pnpm --filter api run db:test:migrate
    ```
 
-This wipes the test database only; the development database is not touched. Do not delete `apps/api/data/pg`, which holds the development database.
+This wipes the test database only; these steps leave the development database in `apps/api/data/pg` alone.
 
 ## Support
 

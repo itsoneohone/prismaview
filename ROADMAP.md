@@ -76,8 +76,10 @@ New major versions, least risky first. One pull request each.
       functioning in TypeScript 7.0"); `"ignoreDeprecations": "6.0"` silences that for now.
       Needed before TypeScript 7.
 - [ ] TypeScript 7.
-- [ ] PostgreSQL 16 to 19 in `docker-compose.yml`. Needs a dump and restore of the local data
-      folder.
+- [x] PostgreSQL 16 to 19, in `docker-compose.yml` (both databases) and in the CI end-to-end
+      job. The image keeps its data under `/var/lib/postgresql` from 18 on, so the volume
+      mounts moved there. Local data folders are recreated, not dumped and restored: see
+      "Moving from PostgreSQL 16 to 19" in `README.md`.
 - [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
 
 `@types/node` is on 26, matching the Node 26 floor in `engines`.
