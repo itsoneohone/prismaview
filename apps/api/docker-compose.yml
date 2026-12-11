@@ -1,6 +1,6 @@
 services:
   dev-db:
-    image: postgres:16
+    image: postgres:19
     restart: always
     env_file:
       - .env
@@ -15,14 +15,14 @@ services:
     ports:
       - "${POSTGRES_APP_PORT_HOST}:5432"
     volumes:
-      - ./data/pg:/var/lib/postgresql/data
+      - ./data/pg:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
   test-db:
-    image: postgres:16
+    image: postgres:19
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_TEST_USER}
@@ -35,7 +35,7 @@ services:
     ports:
       - "${POSTGRES_TEST_PORT_HOST}:5432"
     volumes:
-      - ./data/pg-test:/var/lib/postgresql/data
+      - ./data/pg-test:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_TEST_USER} -d ${POSTGRES_TEST_DB}"]
       interval: 10s
