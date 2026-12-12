@@ -57,6 +57,15 @@ $ pnpm --filter api exec dotenv -e .env -- prisma migrate status
 
 With the pg driver adapter, `sslmode=require` in `DATABASE_URL` now verifies the server certificate and host name (Prisma 6 did not), so a server with a self-signed or otherwise untrusted certificate is refused; to keep such a connection working, use `sslmode=no-verify`, add `uselibpqcompat=true` to `sslmode=require` (no verification), or point `sslrootcert` at a file holding the server's root certificate (the host name is still checked).
 
+## TypeScript (7 for the type check, 6 for the tools)
+
+`apps/api` installs two TypeScript packages side by side:
+
+- **TypeScript 7** (`typescript7` in `apps/api/package.json`, an alias of `typescript@7`) does the type check. It provides the `tsc` command, so `pnpm --filter api run types:check` (and CI, which calls that script) runs TypeScript 7; `pnpm --filter api exec tsc -v` prints its version.
+- **TypeScript 6** (`typescript` in `apps/api/package.json`, an alias of Microsoft's `@typescript/typescript6`, which re-exports the TypeScript 6 compiler API) is what the tools load: typescript-eslint, ts-jest, the Nest CLI (`nest build`, `nest start`), ts-loader and ts-node all `require("typescript")`. Its own command is `tsc6`.
+
+Why: TypeScript 7.0 ships the `tsc` executable only, without the JavaScript compiler API those tools call. typescript-eslint supports TypeScript up to 6.0 only (its TypeScript 7 backend is experimental and needs 7.1 prereleases), ts-jest refuses TypeScript 7 and documents this side-by-side setup as the supported one, and the Nest CLI asks for TypeScript 6 until the API returns. The TypeScript 7 alias is deliberately not named `@typescript/native`: typescript-eslint declares an optional peer under that name that only 7.1 prereleases satisfy, so that name would print a peer warning on install. When the tools support TypeScript 7, drop the aliases and install `typescript@7` directly.
+
 ## Databases (PostgreSQL 19)
 
 `apps/api/docker-compose.yml` runs two PostgreSQL 19 databases (image `postgres:19`): `dev-db` for development, which keeps its data in `apps/api/data/pg`, and `test-db` for the end-to-end tests, which keeps its data in `apps/api/data/pg-test`. CI runs its end-to-end job on `postgres:19` too, so developers and CI use the same version.
