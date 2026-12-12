@@ -95,8 +95,9 @@ Found by reading the code, not by running it. Most important first.
       `{symbol}/BTC`, and `fetchOhlcv` and `_fetchAndSaveOhlcvData` default `params` to `{}`.
 - [x] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
       Use the helper in `src/shared/utils/time.ts`. Now uses that helper.
-- [ ] **Three services are provided twice,** which makes second instances: `OrderService` in
+- [x] **Three services are provided twice,** which makes second instances: `OrderService` in
       `AppModule`, `PriceService` in `CommandsModule`, `UserService` in `AuthModule`.
+      Now each is provided by its own module only; `UserModule` exports `UserService`.
 - [ ] **RabbitMQ is connected but unused.** The app starts the microservice and
       `EventsService` builds a client, but nothing sends or receives a message. Decide whether
       to keep it; if handlers are added, `connectMicroservice` needs `inheritAppConfig: true`

@@ -18,6 +18,7 @@ import { AccessKeyService } from '@access-key/access-key.service';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { OrderService } from '@order/order.service';
 import { UserService } from '@user/user.service';
+import { PriceService } from '@price/price.service';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { of } from 'rxjs';
 import {
@@ -111,6 +112,16 @@ describe('App e2e', () => {
   describe('App module', () => {
     it('should be defined', () => {
       expect(app).toBeDefined();
+    });
+
+    // Each service is provided by its own module only, so the app holds one
+    // instance of it
+    it.each([
+      ['OrderService', OrderService],
+      ['UserService', UserService],
+      ['PriceService', PriceService],
+    ])('should hold a single %s', (_name, service) => {
+      expect(app.get(service, { strict: false, each: true })).toHaveLength(1);
     });
   });
 

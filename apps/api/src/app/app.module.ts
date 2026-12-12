@@ -9,7 +9,6 @@ import { SchedulerModule } from '@scheduler/scheduler.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from '@app//app.controller';
 import { OrderModule } from '@order/order.module';
-import { OrderService } from '@order/order.service';
 import { EventsModule } from '@events/events.module';
 import { JwtGuard } from '@auth/guards/jwt.guard';
 import { HttpModule } from '@nestjs/axios';
@@ -59,7 +58,6 @@ export const appMetadata: ModuleMetadata = {
       provide: APP_GUARD,
       useClass: JwtGuard,
     },
-    OrderService,
   ],
 };
 
