@@ -143,8 +143,10 @@ Found by reading the code, not by running it. Most important first.
 
 - [ ] **Does the `-tp` option parse?** Run `cli:start -tp 2`: a two-letter option after one
       dash may be read as `-t -p`.
-- [ ] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
+- [x] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
       `tsconfig-paths`. Build, then look for `require("@app/` in `dist/main.js`.
+      Yes (2026-12-12): after `app:build`, no file in `dist` requires a path alias or `src/...`;
+      the Nest build rewrites them to relative paths (74 files with relative requires, 0 with aliases).
 - [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
 - [ ] **Which port does the app use when `APP_PORT` is unset?**
 - [ ] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
@@ -152,8 +154,9 @@ Found by reading the code, not by running it. Most important first.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
-- [ ] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
+- [x] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
       `deleteApiKeyById` off the wire.
+      No longer matters: since pull request 72, `deleteApiKeyById` returns nothing.
 
 ## Upgrade
 
