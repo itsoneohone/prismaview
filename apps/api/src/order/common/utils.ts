@@ -1,4 +1,4 @@
-import { Prisma } from '@/generated/prisma/client';
+import { OrderStatusEnum, Prisma } from '@/generated/prisma/client';
 import { DECIMAL_ROUNDING, Decimal } from 'src/shared/utils/amounts';
 
 /**
@@ -39,4 +39,25 @@ export function calculateOrderAmounts(
     price: priceDecimal,
     cost: amountDecimal.mul(priceDecimal).toDecimalPlaces(DECIMAL_ROUNDING),
   };
+}
+
+/**
+ * Map the status of a ccxt order to an `OrderStatusEnum` value.
+ *
+ * Rule for unknown statuses: a ccxt status with no matching `OrderStatusEnum` value
+ * (for example `rejected`, or no status at all) maps to `null`. Such an order is not
+ * saved: the order sync leaves it out and logs it, and `ccxtToCreateOrderDbDto` refuses
+ * it, so no invalid or guessed status is ever written.
+ *
+ * @param ccxtStatus The `status` of a ccxt order (`open`, `closed`, `canceled`, ...)
+ * @returns the matching OrderStatusEnum value, or null when there is none
+ */
+export function toOrderStatus(ccxtStatus: unknown): OrderStatusEnum | null {
+  if (typeof ccxtStatus !== 'string') {
+    return null;
+  }
+  const status = ccxtStatus.toUpperCase();
+  return Object.values(OrderStatusEnum).includes(status as OrderStatusEnum)
+    ? (status as OrderStatusEnum)
+    : null;
 }

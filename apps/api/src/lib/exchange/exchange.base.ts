@@ -37,8 +37,10 @@ export class BaseExchange {
   }
 
   async loadMarkets() {
-    if (this.exchange.markets?.length) {
-      return this.exchange.markets;
+    // ccxt types `markets` as `Dictionary<any> | undefined` (an object keyed by symbol).
+    const loadedMarkets = this.exchange.markets;
+    if (loadedMarkets && Object.keys(loadedMarkets).length > 0) {
+      return loadedMarkets;
     }
     try {
       const markets = await this.exchange.loadMarkets();

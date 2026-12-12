@@ -47,7 +47,8 @@ model AccessKey {
   id        Int              @id @default(autoincrement())
   name      String           @db.VarChar(128)
   key       String           @db.VarChar(256)
-  secret    String           @db.VarChar(256)
+  // Encrypted (AES-256-GCM, see src/access-key/secret-cipher.ts), never the plain secret
+  secret    String           @db.Text
   exchange  ExchangeNameEnum @default(KRAKEN)
   isDeleted Boolean          @default(false)
   createdAt DateTime         @default(now()) @db.Timestamptz()
@@ -82,7 +83,8 @@ model Order {
   filled    Decimal            @db.Decimal(20, 8)
   // filled * price
   cost      Decimal            @db.Decimal(20, 8)
-  fee       Decimal            @db.Decimal(16, 8)
+  // null when the exchange gives no fee for the order
+  fee       Decimal?           @db.Decimal(16, 8)
   currency  String             @db.VarChar(8)
   createdBy OrderCreatedByEnum @default(USER)
   rawData   Json?
