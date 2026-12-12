@@ -50,7 +50,7 @@ Found by reading the code, not by running it. Most important first.
       text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
 - [x] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
       without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
-- [ ] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
+- [x] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
       `orderId IN (...)` lookup) is not filtered by user, and `Order.orderId` is unique across
       all users. An order another user already stored is reported as "skipped" and never saved.
 - [ ] **The error filter may fail on errors that are not HTTP errors.**

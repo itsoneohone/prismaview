@@ -68,7 +68,7 @@ enum ExchangeNameEnum {
 
 model Order {
   id        Int                @id @default(autoincrement())
-  orderId   String?            @unique() @db.VarChar(256)
+  orderId   String?            @db.VarChar(256)
   timestamp BigInt
   datetime  DateTime           @db.Timestamptz()
   status    OrderStatusEnum    @default(CLOSED)
@@ -95,6 +95,8 @@ model Order {
   accessKeyId Int?
   accessKey   AccessKey? @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
 
+  // An exchange order id is unique per user, not across users
+  @@unique([userId, orderId])
   @@index([datetime])
   @@index([timestamp])
   @@map("order")

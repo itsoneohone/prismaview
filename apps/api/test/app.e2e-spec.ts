@@ -10,7 +10,9 @@ import { PrismaService } from '@prismaModule/prisma.service';
 import { appMetadata } from '@app/app.module';
 import { setupPipes } from '@app/app.config';
 import { AccessKeyStub, CreateAccessKeyDtoStub } from '@access-key/stubs';
-import { CreateOrderDtoStub, OrderStub } from '@order/stubs';
+import { CreateOrderDtoStub, OrderStub, ccxtOrderStatic } from '@order/stubs';
+import { OrderDtoMappers } from '@order/dto';
+import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { OrderService } from '@order/order.service';
@@ -628,6 +630,156 @@ describe('App e2e', () => {
         expect(syncOrdersSpy.mock.calls[0][1]).toMatchObject({
           id: liveKey.id,
         });
+      });
+    });
+
+    // An exchange order id is unique per user, not across users: the sync of
+    // one user must save orders another user already stored with the same ids.
+    describe('sync orders shared with another user', () => {
+      let exchangeSyncSpy: jest.SpyInstance;
+      // Exchange orders as ccxt returns them, with what the mapper needs
+      const exchangeOrders = ['A', 'B'].map((suffix, i) => ({
+        ...ccxtOrderStatic,
+        id: `E2E-SHARED-${suffix}-${Date.now()}`,
+        timestamp: ccxtOrderStatic.timestamp + i * 1000,
+        datetime: new Date(ccxtOrderStatic.timestamp + i * 1000).toISOString(),
+      }));
+      const exchangeOrderIds = exchangeOrders.map((o) => o.id);
+
+      beforeEach(() => {
+        // Only the exchange client is stubbed: no network call, the real
+        // OrderService runs against the database
+        exchangeSyncSpy = jest
+          .spyOn(KrakenExchange.prototype, 'syncOrders')
+          .mockImplementation(() => of(exchangeOrders));
+      });
+      afterEach(() => {
+        exchangeSyncSpy.mockRestore();
+      });
+
+      async function signUpAndIn(dto: AuthDto, prefix: string) {
+        await pactum
+          .spec()
+          .post('/auth/signup')
+          .withBody(dto)
+          .expectStatus(HttpStatus.CREATED);
+        await pactum
+          .spec()
+          .post('/auth/signin')
+          .withBody(dto)
+          .expectStatus(HttpStatus.OK)
+          .stores(`${prefix}Token`, 'access_token');
+        return pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken(`$S{${prefix}Token}`)
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+      }
+
+      const sync = (prefix: string, accessKeyId: number) =>
+        pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken(`$S{${prefix}Token}`)
+          .withBody({ accessKeyId, syncMode: SyncMode.ALL })
+          .expectStatus(HttpStatus.CREATED)
+          .returns('res.body');
+
+      const storedOrderIds = async (userId: number) =>
+        (
+          await prisma.order.findMany({
+            where: { userId, orderId: { in: exchangeOrderIds } },
+            select: { orderId: true },
+          })
+        )
+          .map((o) => o.orderId)
+          .sort();
+
+      it("saves the user's orders when another user holds the same exchange order ids, and only once", async () => {
+        const otherUserId: number = await signUpAndIn(
+          { email: 'sync-shared-other@mailinator.com', password: 'qwerty1!' },
+          'syncSharedOther',
+        );
+        const userId: number = await signUpAndIn(
+          { email: 'sync-shared-user@mailinator.com', password: 'qwerty1!' },
+          'syncSharedUser',
+        );
+
+        // The other user already stored the same exchange orders
+        const otherKey = await prisma.accessKey.create({
+          data: AccessKeyStub(otherUserId),
+        });
+        await prisma.order.createMany({
+          data: exchangeOrders.map((o) =>
+            OrderDtoMappers.ccxtToCreateOrderDbDto(otherUserId, otherKey.id, o),
+          ),
+        });
+        expect(await storedOrderIds(otherUserId)).toEqual(
+          [...exchangeOrderIds].sort(),
+        );
+
+        const key = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        // First sync: both orders are saved for this user
+        const first = await sync('syncSharedUser', key.id);
+        expect(exchangeSyncSpy).toHaveBeenCalledTimes(1);
+        expect(first.skipped.count).toBe(0);
+        expect(first.saved.count).toBe(exchangeOrders.length);
+        expect(await storedOrderIds(userId)).toEqual(
+          [...exchangeOrderIds].sort(),
+        );
+        const listed = await pactum
+          .spec()
+          .get('/order')
+          .withBearerToken('$S{syncSharedUserToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('res.body');
+        expect(listed.count).toBe(exchangeOrders.length);
+        expect(
+          listed.data.map((o: { orderId: string }) => o.orderId).sort(),
+        ).toEqual([...exchangeOrderIds].sort());
+
+        // Second sync: the orders are reported skipped and stored once each
+        const second = await sync('syncSharedUser', key.id);
+        expect(second.saved.count).toBe(0);
+        expect(second.skipped.count).toBe(exchangeOrders.length);
+        expect([...second.skipped.orders].sort()).toEqual(
+          [...exchangeOrderIds].sort(),
+        );
+        expect(await storedOrderIds(userId)).toEqual(
+          [...exchangeOrderIds].sort(),
+        );
+
+        // The other user's orders are untouched
+        expect(await storedOrderIds(otherUserId)).toEqual(
+          [...exchangeOrderIds].sort(),
+        );
+      });
+
+      it('still refuses a manual order with an exchange order id the user already has', async () => {
+        await signUpAndIn(
+          { email: 'sync-shared-manual@mailinator.com', password: 'qwerty1!' },
+          'syncSharedManual',
+        );
+        const dto = CreateOrderDtoStub();
+        await pactum
+          .spec()
+          .post('/order')
+          .withBearerToken('$S{syncSharedManualToken}')
+          .withBody(dto)
+          .expectStatus(HttpStatus.CREATED);
+        await pactum
+          .spec()
+          .post('/order')
+          .withBearerToken('$S{syncSharedManualToken}')
+          .withBody(dto)
+          .expectStatus(HttpStatus.BAD_REQUEST)
+          .expectJsonLike({
+            message: [{ field: 'orderId', error: ['orderId already exists'] }],
+          });
       });
     });
   });
