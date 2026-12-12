@@ -48,7 +48,7 @@ Found by reading the code, not by running it. Most important first.
 
 - [ ] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
       text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
-- [ ] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
+- [x] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
       without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
 - [ ] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
       `orderId IN (...)` lookup) is not filtered by user, and `Order.orderId` is unique across

@@ -33,6 +33,8 @@ export class AccessKeyOwnerGuard implements CanActivate {
         where: {
           userId: user.id,
           id: accessKeyId,
+          // A deleted key is refused like a key that does not exist
+          isDeleted: false,
         },
       });
 
