@@ -1,30 +1,23 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="200" alt="Nest Logo" /></a>
-</p>
+# PrismaView
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+PrismaView collects your crypto trades and price history from exchanges and keeps them in one
+database, so you can analyse them in one place.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://coveralls.io/github/nestjs/nest?branch=master" target="_blank"><img src="https://coveralls.io/repos/github/nestjs/nest/badge.svg?branch=master#9" alt="Coverage" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and RabbitMQ, and it
+talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
-## Description
+- **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders
+  into the database. Kraken works today; Binance and Bitstamp are listed but their order sync
+  is not built. You can also add, change and delete orders by hand.
+- **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
+  example `BTC/USD`) from Binance, Bitstamp or Kraken and saves them.
+- **Accounts:** sign up and sign in with an email and a password. Apart from those and
+  `GET /status`, every route needs the token sign-in returns, and each account sees only its
+  own orders and keys.
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+How the code is put together, and the rules a change must respect, are in
+`.claude/docs/architecture.md` and `.claude/docs/conventions.md`. Open work is in
+[`ROADMAP.md`](ROADMAP.md).
 
 ## Tools
 
@@ -111,6 +104,26 @@ The project used PostgreSQL 16 before. **A data folder made by PostgreSQL 16 doe
 
 From version 18 on, the official `postgres` image keeps its data under `/var/lib/postgresql` instead of `/var/lib/postgresql/data`, so the compose file now mounts `apps/api/data/pg` and `apps/api/data/pg-test` at `/var/lib/postgresql`.
 
+## Configuration
+
+Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. The app reads it at start, and
+`docker-compose.yml` takes the database, Redis and RabbitMQ settings from it.
+
+The app does not start unless these are set: `DATABASE_URL`, `REDIS_URL`, and the exchange keys
+`KRAKEN_API_KEY`, `KRAKEN_SECRET`, `BINANCE_API_KEY`, `BINANCE_SECRET`, `BITSTAMP_API_KEY` and
+`BITSTAMP_SECRET`. The price command and the playground routes use these exchange keys; a
+user's own keys, for the order sync, are stored in the database when they add them through
+`POST /access-key`.
+
+Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
+`CACHE_TTL` how long cached responses live, in milliseconds.
+
+Start the local services (both databases, Redis, a Redis web view and RabbitMQ) from `apps/api`:
+
+```bash
+$ cd apps/api && docker-compose up -d
+```
+
 ## Running the app
 
 Run these from the repository root; they call the scripts of `apps/api/package.json`.
@@ -139,6 +152,22 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
 | `pnpm run lint`      | `turbo run lint:check`       | ESLint, without fixing         |
 | `pnpm run test`      | `turbo run test:run`         | the unit tests, once           |
 | `pnpm run format`    | `prettier --write` on all `.ts`, `.tsx` and `.md` files (no turbo) | |
+
+## Fetching prices
+
+```bash
+# asks for the task, the exchange and the start date; give the market with -m
+$ pnpm --filter api run cli:start prices-handler -m BTC/USD
+
+# or give them as options
+$ pnpm --filter api run cli:start prices-handler fetch-prices -m BTC/USD -e KRAKEN -s 2026-01-01 -d ASC
+```
+
+Options: `-m` the market (needed; the command does not ask for it), `-e` the exchange
+(`BINANCE`, `BITSTAMP` or `KRAKEN`), `-s` the start date (any date JavaScript can read, such as
+`2026-01-01`), `-d` the direction (`ASC` or `DESC`, the default), `-l` how many candles per page
+and `-tp` how many pages. It asks for a missing or unknown exchange or start date. Running it
+again over the same dates saves nothing twice.
 
 ## Test
 
@@ -220,16 +249,6 @@ The test container keeps its data in the folder `apps/api/data/pg-test`, and Pos
 
 This wipes the test database only; these steps leave the development database in `apps/api/data/pg` alone.
 
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://kamilmysliwiec.com)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
 ## License
 
-Nest is [MIT licensed](LICENSE).
+PrismaView is licensed under the GNU General Public License, version 3: see [LICENSE](LICENSE).

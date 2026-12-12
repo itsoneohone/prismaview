@@ -135,10 +135,11 @@ symbol. Every read and write of these routes is filtered by the signed-in user.
 
 **Prices** (command line only). The `prices-handler` command, run with the `cli:start` script
 (options `-m` market such as `BTC/USD`, `-s` start date, `-e` exchange, `-d` direction ASC or
-DESC, `-l` limit, `-tp` pages; it asks for a missing task, exchange or start date), calls
-`PriceService.cmdFetchPricesOfMarket`:
-1. Pick the first exchange, in the order Binance, Bitstamp, Kraken, that lists the market
-   (or the one given with `-e`).
+DESC, `-l` limit, `-tp` pages; it asks for a missing task, exchange or start date, but not for
+the market), calls `PriceService.cmdFetchPricesOfMarket`:
+1. Use the exchange given with `-e` (or chosen when asked); it must list the market. Without
+   an exchange name, `PriceService` would take the first of Binance, Bitstamp, Kraken that
+   lists it, but the command always passes one.
 2. Fetch 1-minute candles page by page from the start date, in the chosen direction, until
    no more come back or `--targetPages` is reached.
 3. Save them as `Price` rows with `createMany({ skipDuplicates: true })`; the unique key
