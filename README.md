@@ -109,11 +109,9 @@ From version 18 on, the official `postgres` image keeps its data under `/var/lib
 Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. The app reads it at start, and
 `docker-compose.yml` takes the database, Redis and RabbitMQ settings from it.
 
-The app does not start unless these are set: `DATABASE_URL`, `REDIS_URL`, and the exchange keys
-`KRAKEN_API_KEY`, `KRAKEN_SECRET`, `BINANCE_API_KEY`, `BINANCE_SECRET`, `BITSTAMP_API_KEY` and
-`BITSTAMP_SECRET`. The price command and the playground routes use these exchange keys; a
-user's own keys, for the order sync, are stored in the database when they add them through
-`POST /access-key`.
+The app does not start unless `DATABASE_URL` and `REDIS_URL` are set. It needs no exchange
+keys of its own: markets and price candles are public. A user's own keys, for the order sync,
+are stored in the database when they add them through `POST /access-key`.
 
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.

@@ -125,14 +125,6 @@ jobs:
       REDIS_URL: redis://localhost:6379
       RABBITMQ_URL: amqp://guest:guest@localhost:5672
       RABBITMQ_EVENTS_QUEUE: events_queue
-      # Made-up values: the application requires them at start-up, and the
-      # suite never sends them to an exchange.
-      BINANCE_API_KEY: e2e-fake-binance-key
-      BINANCE_SECRET: e2e-fake-binance-secret
-      BITSTAMP_API_KEY: e2e-fake-bitstamp-key
-      BITSTAMP_SECRET: e2e-fake-bitstamp-secret
-      KRAKEN_API_KEY: e2e-fake-kraken-key
-      KRAKEN_SECRET: e2e-fake-kraken-secret
 
     steps:
       # Depth 2 reaches the pull request's base, the first parent of the

@@ -66,7 +66,6 @@ describe('App e2e', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let accessKeyService: AccessKeyService;
-  let config: ConfigService;
 
   beforeAll(async () => {
     const APP_PORT = process.env.APP_PORT;
@@ -77,7 +76,6 @@ describe('App e2e', () => {
 
     prisma = app.get(PrismaService);
     accessKeyService = app.get(AccessKeyService);
-    config = app.get(ConfigService);
 
     // Set up pipes
     setupPipes(app);
@@ -191,8 +189,9 @@ describe('App e2e', () => {
     let validateApiCredentialsSpy;
 
     beforeAll(() => {
-      krakenKey = config.get('KRAKEN_API_KEY');
-      krakenSecret = config.get('KRAKEN_SECRET');
+      // Fake credentials: validateCredentials() is mocked in these tests.
+      krakenKey = 'e2e-fake-kraken-key';
+      krakenSecret = 'e2e-fake-kraken-secret';
       akDto1 = CreateAccessKeyDtoStub(krakenKey, krakenSecret);
       akDto2 = CreateAccessKeyDtoStub(krakenKey, krakenSecret);
     });
