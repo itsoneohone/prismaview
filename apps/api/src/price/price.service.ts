@@ -1,5 +1,4 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Decimal } from '@prisma/client/runtime/client';
 import { TickerSymbol } from '@/shared/constants';
@@ -28,15 +27,14 @@ export class PriceService {
   private binanceExchange;
   private krakenExchange;
 
-  constructor(
-    private config: ConfigService,
-    private prisma: PrismaService,
-  ) {
+  constructor(private prisma: PrismaService) {
+    // Markets and price candles are public, so these clients carry no
+    // exchange credentials.
     const binanceDto: GetExchangeDto = {
       userId: 1,
       accessKeyId: 1,
-      key: this.config.getOrThrow('BINANCE_API_KEY'),
-      secret: this.config.getOrThrow('BINANCE_SECRET'),
+      key: undefined,
+      secret: undefined,
       exchange: ExchangeNameEnum.BINANCE,
     };
     this.binanceExchange = ExchangeFactory.create(
@@ -46,8 +44,8 @@ export class PriceService {
     const bitstampDto: GetExchangeDto = {
       userId: 1,
       accessKeyId: 1,
-      key: this.config.getOrThrow('BITSTAMP_API_KEY'),
-      secret: this.config.getOrThrow('BITSTAMP_SECRET'),
+      key: undefined,
+      secret: undefined,
       exchange: ExchangeNameEnum.BITSTAMP,
     };
     this.bitstampExchange = ExchangeFactory.create(
@@ -57,8 +55,8 @@ export class PriceService {
     const krakenDto: GetExchangeDto = {
       userId: 1,
       accessKeyId: 1,
-      key: this.config.getOrThrow('KRAKEN_API_KEY'),
-      secret: this.config.getOrThrow('KRAKEN_SECRET'),
+      key: undefined,
+      secret: undefined,
       exchange: ExchangeNameEnum.KRAKEN,
     };
     this.krakenExchange = ExchangeFactory.create(krakenDto) as KrakenExchange;

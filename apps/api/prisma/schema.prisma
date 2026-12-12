@@ -47,7 +47,8 @@ model AccessKey {
   id        Int              @id @default(autoincrement())
   name      String           @db.VarChar(128)
   key       String           @db.VarChar(256)
-  secret    String           @db.VarChar(256)
+  // Encrypted (AES-256-GCM, see src/access-key/secret-cipher.ts), never the plain secret
+  secret    String           @db.Text
   exchange  ExchangeNameEnum @default(KRAKEN)
   isDeleted Boolean          @default(false)
   createdAt DateTime         @default(now()) @db.Timestamptz()

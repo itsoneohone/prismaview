@@ -6,15 +6,21 @@ import { CryptoExchange } from 'src/lib/exchange/types';
 /**
  * Use an access key credentials to instantiate the right CryptoExchange class
  *
- * @param accessKey AccessKey
+ * The stored secret is encrypted, so the caller decrypts it and passes the plain secret.
+ *
+ * @param accessKey AccessKey (its stored `secret` is not used)
+ * @param secret The decrypted secret of the access key
  * @returns
  */
-export function getCryptoExchange(accessKey: AccessKey): CryptoExchange {
+export function getCryptoExchange(
+  accessKey: Pick<AccessKey, 'id' | 'userId' | 'key' | 'exchange'>,
+  secret: string,
+): CryptoExchange {
   const dto: GetExchangeDto = {
     accessKeyId: accessKey.id,
     userId: accessKey.userId,
     key: accessKey.key,
-    secret: accessKey.secret,
+    secret,
     exchange: ExchangeNameEnum[accessKey.exchange],
   };
   return ExchangeFactory.create(dto);
