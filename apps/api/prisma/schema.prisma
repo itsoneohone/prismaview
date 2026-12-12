@@ -83,7 +83,8 @@ model Order {
   filled    Decimal            @db.Decimal(20, 8)
   // filled * price
   cost      Decimal            @db.Decimal(20, 8)
-  fee       Decimal            @db.Decimal(16, 8)
+  // null when the exchange gives no fee for the order
+  fee       Decimal?           @db.Decimal(16, 8)
   currency  String             @db.VarChar(8)
   createdBy OrderCreatedByEnum @default(USER)
   rawData   Json?

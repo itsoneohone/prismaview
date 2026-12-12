@@ -66,10 +66,12 @@ Found by reading the code, not by running it. Most important first.
 - [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
 - [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
-- [ ] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
-      counts months from 0. Use the epoch.
-- [ ] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
+- [x] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
+      counts months from 0. Use the epoch. Now `new Date(0)`.
+- [x] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
       fee, and a ccxt status with no match (for example "rejected") becomes `undefined`.
+      An order with no fee is now saved with a `null` fee; an order whose status has no match
+      is left out of the sync and logged.
 - [ ] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
       was tried; the count is what `createMany` inserted.
 - [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one

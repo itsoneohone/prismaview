@@ -859,6 +859,40 @@ describe('App e2e', () => {
         expect(JSON.stringify(body)).not.toContain(stored.secret);
       });
 
+      it('saves an order without a fee and leaves out an order whose status has no match', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-odd-user@mailinator.com', password: 'qwerty1!' },
+          'syncOddUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const noFeeOrder = {
+          ...ccxtOrderStatic,
+          id: `E2E-NO-FEE-${Date.now()}`,
+          fee: undefined,
+        };
+        const rejectedOrder = {
+          ...ccxtOrderStatic,
+          id: `E2E-REJECTED-${Date.now()}`,
+          status: 'rejected',
+        };
+        exchangeSyncSpy.mockImplementation(() =>
+          of([noFeeOrder, rejectedOrder]),
+        );
+
+        const body = await sync('syncOddUser', key.id);
+
+        expect(body.saved.count).toBe(1);
+        const stored = await prisma.order.findMany({
+          where: { userId },
+          select: { orderId: true, fee: true, status: true },
+        });
+        expect(stored).toEqual([
+          { orderId: noFeeOrder.id, fee: null, status: 'CLOSED' },
+        ]);
+      });
+
       it('answers a key whose stored secret cannot be read with an HTTP error that does not carry it', async () => {
         const userId: number = await signUpAndIn(
           { email: 'sync-plain-user@mailinator.com', password: 'qwerty1!' },

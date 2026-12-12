@@ -8,6 +8,7 @@ import { CreateOrderDto, UpdateOrderDto, OrderDtoMappers } from '@order/dto';
 import { OrderService } from '@order/order.service';
 import {
   createOrderDtoStubStatic,
+  ccxtOrderStatic,
   orderStubs,
   orderStubStatic,
   updateOrderDtoStubStatic,
@@ -17,7 +18,7 @@ import {
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
-import { of } from 'rxjs';
+import { lastValueFrom, of } from 'rxjs';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
@@ -43,7 +44,7 @@ describe('OrderService', () => {
     order: DeepMockProxy<
       Pick<
         PrismaClient['order'],
-        'create' | 'update' | 'findMany' | 'findFirst' | 'count'
+        'create' | 'createMany' | 'update' | 'findMany' | 'findFirst' | 'count'
       >
     >;
   };
@@ -302,5 +303,69 @@ describe('OrderService', () => {
         expect(createSpy).not.toHaveBeenCalled();
       },
     );
+
+    describe('date range', () => {
+      let exchangeSyncOrders: jest.Mock;
+
+      beforeEach(() => {
+        exchangeSyncOrders = jest.fn(() => of([]));
+        createSpy.mockReturnValue({
+          syncOrders: exchangeSyncOrders,
+        } as unknown as CryptoExchange);
+      });
+
+      it.each([SyncMode.ALL, SyncMode.RECENT])(
+        'starts a %s sync with no stored orders at the Unix epoch',
+        async (syncMode) => {
+          const stored = secretCipher.encrypt(plainSecret);
+
+          await service.syncOrders(userId, accessKey(stored), syncMode);
+
+          expect(exchangeSyncOrders).toHaveBeenCalledTimes(1);
+          const [startDate] = exchangeSyncOrders.mock.calls[0];
+          expect(startDate).toBeInstanceOf(Date);
+          expect(startDate.getTime()).toBe(0);
+          expect(startDate.toISOString()).toBe('1970-01-01T00:00:00.000Z');
+        },
+      );
+    });
+
+    describe('odd ccxt orders', () => {
+      const noFeeOrder = { ...ccxtOrderStatic, id: 'NO-FEE', fee: undefined };
+      const rejectedOrder = {
+        ...ccxtOrderStatic,
+        id: 'REJECTED',
+        status: 'rejected',
+      };
+      const noStatusOrder = {
+        ...ccxtOrderStatic,
+        id: 'NO-STATUS',
+        status: undefined,
+      };
+
+      beforeEach(() => {
+        createSpy.mockReturnValue({
+          syncOrders: () => of([noFeeOrder, rejectedOrder, noStatusOrder]),
+        } as unknown as CryptoExchange);
+        prisma.order.findMany.mockResolvedValue([]);
+        prisma.order.createMany.mockResolvedValue({ count: 1 });
+      });
+
+      it('saves an order without a fee and leaves out orders whose status has no match', async () => {
+        const stored = secretCipher.encrypt(plainSecret);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        expect(prisma.order.createMany).toHaveBeenCalledTimes(1);
+        const { data } = prisma.order.createMany.mock.calls[0][0];
+        const saved = data as { orderId: string; fee: unknown }[];
+        expect(saved.map((o) => o.orderId)).toEqual(['NO-FEE']);
+        expect(saved[0].fee).toBeNull();
+        expect(response.saved.orders).not.toContain('REJECTED');
+        expect(response.saved.orders).not.toContain('NO-STATUS');
+      });
+    });
   });
 });
