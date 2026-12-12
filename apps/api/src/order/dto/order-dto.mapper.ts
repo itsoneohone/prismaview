@@ -4,10 +4,13 @@ import {
   UpdateOrderDto,
   UpdateOrderDbDto,
 } from '@order/dto';
-import { calculateOrderAmounts, getTickerSymbols } from '@order/common/utils';
+import {
+  calculateOrderAmounts,
+  getTickerSymbols,
+  toOrderStatus,
+} from '@order/common/utils';
 import {
   Order,
-  OrderStatusEnum,
   OrderTypeEnum,
   OrderSideEnum,
   OrderCreatedByEnum,
@@ -90,6 +93,10 @@ export function toUpdateOrderDbDto(
 /**
  * Prepare an Order DTO using a ccxt order object
  *
+ * - An order with no fee (no `fee`, or a `fee` without a `cost`) gets a `null` fee.
+ * - An order whose ccxt status has no matching OrderStatusEnum value is refused with an
+ *   error (see `toOrderStatus`); the order sync leaves such orders out before mapping.
+ *
  * @param userId
  * @param accessKey
  * @param ccxtOrder
@@ -101,12 +108,18 @@ export const ccxtToCreateOrderDbDto = (
   ccxtOrder,
 ): CreateOrderDbDto => {
   const { base, quote, currency } = getTickerSymbols(ccxtOrder.symbol);
+  const status = toOrderStatus(ccxtOrder.status);
+  if (!status) {
+    throw new Error(
+      `Order "${ccxtOrder.id}" has the ccxt status "${ccxtOrder.status}", which has no match`,
+    );
+  }
 
   return {
     orderId: ccxtOrder.id,
     timestamp: ccxtOrder.timestamp,
     datetime: ccxtOrder.datetime,
-    status: OrderStatusEnum[ccxtOrder.status.toUpperCase()],
+    status,
     symbol: ccxtOrder.symbol,
     base,
     quote,
@@ -116,7 +129,7 @@ export const ccxtToCreateOrderDbDto = (
     price: ccxtOrder.price,
     filled: ccxtOrder.filled || ccxtOrder.amount,
     cost: ccxtOrder.cost,
-    fee: ccxtOrder.fee.cost,
+    fee: ccxtOrder.fee?.cost ?? null,
     accessKeyId: accessKeyId,
     userId,
     createdBy: OrderCreatedByEnum.SCRIPT,

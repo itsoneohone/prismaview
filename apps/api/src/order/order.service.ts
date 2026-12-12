@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -12,17 +13,43 @@ import {
   UpdateOrderDto,
   OrderDtoMappers,
 } from '@order/dto';
+import { toOrderStatus } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
 
 @Injectable()
 export class OrderService {
   private logger = new Logger(OrderService.name);
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private cipher: SecretCipherService,
+  ) {}
+
+  /**
+   * Decrypt the stored secret of an access key. A secret that cannot be read (stored as plain
+   * text before encryption, or under another key) is answered with an HTTP error that does not
+   * include the stored value.
+   *
+   * @param accessKey
+   * @returns the plain secret
+   */
+  private _decryptAccessKeySecret(accessKey: AccessKey): string {
+    try {
+      return this.cipher.decrypt(accessKey.secret);
+    } catch {
+      this.logger.error(
+        `The secret of access key "#${accessKey.id}" cannot be decrypted`,
+      );
+      throw new InternalServerErrorException(
+        'The secret of this access key cannot be read. Delete the access key and add it again.',
+      );
+    }
+  }
 
   /**
    * Get the order of the user using its Id or throw an error
@@ -179,7 +206,8 @@ export class OrderService {
         },
       });
 
-      startDateObj = new Date(1970, 1, 1);
+      // The Unix epoch: fetch from the start of time
+      startDateObj = new Date(0);
       endDateObj = firstOrder ? new Date(firstOrder.datetime) : new Date();
     } else if (syncMode === SyncMode.RECENT) {
       // Find the most recent and start syncing any order after this one.
@@ -194,7 +222,8 @@ export class OrderService {
 
       startDateObj = lastOrder
         ? new Date(lastOrder.datetime)
-        : new Date(1970, 1, 1);
+        : // The Unix epoch: fetch from the start of time
+          new Date(0);
       endDateObj = new Date();
     } else if (syncMode === SyncMode.RANGE) {
       startDateObj = new Date(startDate);
@@ -254,7 +283,10 @@ export class OrderService {
     startDate?: Date,
     endDate?: Date,
   ) {
-    const exchange = getCryptoExchange(accessKey);
+    const exchange = getCryptoExchange(
+      accessKey,
+      this._decryptAccessKeySecret(accessKey),
+    );
     const { startDateObj, endDateObj } = await this._getSyncDateRange(
       userId,
       accessKey,
@@ -308,6 +340,18 @@ export class OrderService {
             delete allOrdersDict[order.orderId];
           });
 
+          // Leave out the orders whose ccxt status has no match (for example
+          // `rejected`): they are not saved, so no invalid status is written
+          // (see toOrderStatus).
+          Object.values(allOrdersDict).forEach((curr: any) => {
+            if (!toOrderStatus(curr.status)) {
+              this.logger.warn(
+                `Order "${curr.id}" is not saved: its ccxt status "${curr.status}" has no match`,
+              );
+              delete allOrdersDict[curr.id];
+            }
+          });
+
           // Prepare the order DTOs;
           const dtos: CreateOrderDbDto[] = Object.values(allOrdersDict).map(
             (curr: any) => {
@@ -319,30 +363,40 @@ export class OrderService {
             },
           );
 
-          const response = {
+          return zip(
+            of(skippedOrders),
+            from(
+              // Insert the orders and get back the ones really inserted: an
+              // order stored since the check above (by a sync running at the
+              // same time) is skipped as a duplicate, not saved
+              this.prisma.order.createManyAndReturn({
+                data: dtos,
+                skipDuplicates: true,
+                select: { orderId: true },
+              }),
+            ),
+            of(dtos.map((dto) => dto.orderId)),
+          );
+        }),
+        map(([skippedOrders, createdOrders, triedOrderIds]) => {
+          // The saved list and count describe the same orders: those inserted
+          const savedOrders = createdOrders.map((o) => o.orderId);
+          const saved = new Set(savedOrders);
+          // The orders tried but not inserted were already stored: skipped
+          triedOrderIds
+            .filter((orderId) => !saved.has(orderId))
+            .forEach((orderId) => skippedOrders.push(orderId));
+
+          return {
             saved: {
-              orders: Object.keys(allOrdersDict),
-              count: Object.keys(allOrdersDict).length,
+              orders: savedOrders,
+              count: savedOrders.length,
             },
             skipped: {
               orders: skippedOrders,
               count: skippedOrders.length,
             },
           };
-
-          return zip(
-            of(response),
-            from(
-              this.prisma.order.createMany({
-                data: dtos,
-                skipDuplicates: true,
-              }),
-            ),
-          );
-        }),
-        map(([response, createdOrders]) => {
-          response.saved.count = createdOrders.count;
-          return response;
         }),
         tap(() =>
           this.logger.log(

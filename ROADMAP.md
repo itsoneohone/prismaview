@@ -46,8 +46,9 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 Found by reading the code, not by running it. Most important first.
 
-- [ ] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
+- [x] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
       text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
+      Now encrypted with AES-256-GCM under `ACCESS_KEY_ENCRYPTION_KEY`.
 - [x] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
       without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
 - [x] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
@@ -57,23 +58,26 @@ Found by reading the code, not by running it. Most important first.
       `GlobalExceptionFilter` calls `getStatus()` on everything it catches; a plain `Error`
       (the Kraken sync and the Binance credential check throw them) has none. Confirm with a
       request, then answer such errors with a 500.
-- [ ] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
+- [x] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
       the whole row; only the route's 204 status keeps the secret off the wire. Return nothing,
-      or strip the secret.
-- [ ] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
-      exchange client is built with `userId: undefined`.
-- [ ] **Decide whether the playground stays in the running app.** `/playground/*` calls live
+      or strip the secret. Now returns nothing.
+- [x] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
+      exchange client is built with `userId: undefined`. Now selects `userId`.
+- [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
 - [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
-- [ ] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
-      counts months from 0. Use the epoch.
-- [ ] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
+- [x] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
+      counts months from 0. Use the epoch. Now `new Date(0)`.
+- [x] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
       fee, and a ccxt status with no match (for example "rejected") becomes `undefined`.
-- [ ] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
-      was tried; the count is what `createMany` inserted.
-- [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
-      with `@Body('field')`; give `POST /order/sync` a DTO.
-- [ ] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
+      An order with no fee is now saved with a `null` fee; an order whose status has no match
+      is left out of the sync and logged.
+- [x] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
+      was tried; the count is what `createMany` inserted. Both now describe the orders really
+      inserted (`createManyAndReturn`); an order skipped as a duplicate is reported as skipped.
+- [x] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
+      with `@Body('field')`; give `POST /order/sync` a DTO. Now `SyncOrdersDto`.
+- [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
       `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
       60; `fetchOrders` passes seconds where milliseconds are expected.
 - [ ] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in

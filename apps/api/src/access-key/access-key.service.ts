@@ -19,6 +19,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { clearPVUserCache } from 'src/shared/cache';
 import { ACCESS_KEY_ROUTE } from 'src/access-key/access-key.constants';
+import { SecretCipherService } from 'src/access-key/secret-cipher.service';
 
 @Injectable()
 export class AccessKeyService {
@@ -27,6 +28,7 @@ export class AccessKeyService {
   constructor(
     private prisma: PrismaService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private cipher: SecretCipherService,
   ) {}
 
   /**
@@ -121,11 +123,13 @@ export class AccessKeyService {
     userId: number,
     dto: CreateAccessKeyDto,
   ): Promise<AccessKey> {
+    // The credential check uses the secret from the request; only the encrypted form is stored
     await this.validateApiCredentials(userId, dto);
 
     const accessKey = await this.prisma.accessKey.create({
       data: {
         ...dto,
+        secret: this.cipher.encrypt(dto.secret),
         userId,
       },
     });
@@ -137,7 +141,13 @@ export class AccessKeyService {
     return accessKey;
   }
 
-  async deleteApiKeyById(userId: number, id: number) {
+  /**
+   * Soft-delete one of the user's access keys. Returns nothing: the row holds the secret.
+   *
+   * @param userId - The ID of the user
+   * @param id - The ID of the access key
+   */
+  async deleteApiKeyById(userId: number, id: number): Promise<void> {
     const accessKey = await this.prisma.accessKey.findFirst({
       where: { userId, id, isDeleted: false },
     });
@@ -150,7 +160,7 @@ export class AccessKeyService {
       throw new ForbiddenException('Access to resource unauthorized');
     }
 
-    const deletedAccessKey = await this.prisma.accessKey.update({
+    await this.prisma.accessKey.update({
       where: {
         id: id,
         userId,
@@ -161,7 +171,5 @@ export class AccessKeyService {
     });
 
     await this.clearCachedApiKeys(userId);
-
-    return deletedAccessKey;
   }
 }
