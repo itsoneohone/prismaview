@@ -104,9 +104,11 @@ Found by reading the code, not by running it. Most important first.
       for the global pipe and filter to apply to them.
 - [ ] **Nothing is scheduled.** Both `@Cron` jobs are commented out, and `SchedulerService` and
       `PriceSchedulerService` inject services they never use. Remove them or switch them on.
-- [ ] **The page layout hardcodes `http://localhost:3333`** for socket.io
+- [x] **The page layout hardcodes `http://localhost:3333`** for socket.io
       (`views/layouts/index.hbs`), whatever `APP_PORT` says.
-- [ ] **`src/shared/README.md` gives a wrong import path** for the exception filter.
+      Now calls `io()` with no URL, which connects to the page's own origin.
+- [x] **`src/shared/README.md` gives a wrong import path** for the exception filter.
+      Now names `@/shared/filters/global-exception.filter`, as `app.config.ts` imports it.
 
 ### Tests that cannot fail
 

@@ -21,7 +21,7 @@ A global exception filter that catches all unhandled exceptions across the appli
 
 ```typescript
 // In app.config.ts
-import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
+import { GlobalExceptionFilter } from '@/shared/filters/global-exception.filter';
 // getUniqueViolationField is defined and exported in src/app/app.config.ts;
 // from elsewhere in the app import it with
 // import { getUniqueViolationField } from '@app/app.config';
