@@ -94,8 +94,8 @@ describe('OrderService', () => {
         });
       });
 
-      it('should create a new order', () => {
-        expect(
+      it('should create a new order', async () => {
+        await expect(
           service.createOrder(userId, createOrderDtoStub),
         ).resolves.toEqual(orderStub);
       });
@@ -162,7 +162,7 @@ describe('OrderService', () => {
       });
 
       it('should update an order', async () => {
-        expect(
+        await expect(
           service.updateOrderById(userId, order.id, updateOrderDtoStub),
         ).resolves.toEqual(updatedOrderStub);
       });
@@ -205,7 +205,7 @@ describe('OrderService', () => {
     });
 
     it('should return the first page of the orders of the user when no PaginateDto is provided', async () => {
-      expect(service.getOrders(userId)).resolves.toStrictEqual({
+      await expect(service.getOrders(userId)).resolves.toStrictEqual({
         data: orderStubs,
         count: orderStubs.length,
         hasMore: false,
@@ -217,7 +217,9 @@ describe('OrderService', () => {
         limit: SEARCH_LIMIT,
         offset: 0,
       };
-      expect(service.getOrders(userId, paginateDto)).resolves.toStrictEqual({
+      await expect(
+        service.getOrders(userId, paginateDto),
+      ).resolves.toStrictEqual({
         data: orderStubs,
         count: orderStubs.length,
         hasMore: false,
@@ -233,7 +235,9 @@ describe('OrderService', () => {
         offset: 0,
       };
 
-      expect(service.getOrders(userId, paginateDto)).resolves.toStrictEqual({
+      await expect(
+        service.getOrders(userId, paginateDto),
+      ).resolves.toStrictEqual({
         data: orderStubs.slice(0, 1),
         count: orderStubs.length,
         hasMore: true,

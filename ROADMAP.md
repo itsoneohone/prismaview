@@ -112,7 +112,7 @@ Found by reading the code, not by running it. Most important first.
 
 ### Tests that cannot fail
 
-- [ ] **`order.service.spec.ts` has assertions that never run.** Several
+- [x] **`order.service.spec.ts` has assertions that never run.** Several
       `expect(promise).resolves...` lines have no `await` or `return`.
 - [ ] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
       for a method `SchedulerService` does not have.
