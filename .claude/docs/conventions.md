@@ -69,9 +69,17 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 
 - Jest 30 with ts-jest. Unit specs (`*.spec.ts`) sit beside the code in a `test/` or
   `__tests__/` folder; run them with `test:run` (the Jest settings are in `package.json`).
-- Unit tests mock Prisma one of two ways: `mockDeep<PrismaClient>()` from jest-mock-extended
-  given with `useValue`, or `jest.mock('.../prisma/prisma.service.ts')`, which picks up
-  `src/prisma/__mocks__/prisma.service.ts`. Test data comes from `stubs/` folders (faker).
+- Every `test:*` script runs Jest through `node --experimental-vm-modules`. Keep the flag: Jest
+  needs it to load the ES-module NestJS 12 packages. There is no global setup file.
+- Unit tests mock their dependencies, never the method under test. Prisma is mocked one of two
+  ways: `mockDeep<PrismaClient>()` from jest-mock-extended given with `useValue`, or
+  `jest.mock('.../prisma/prisma.service.ts')`, which picks up
+  `src/prisma/__mocks__/prisma.service.ts`. Other services and the cache are `jest.fn()`
+  objects given with `useValue`; an exchange call is stubbed at the ccxt method. Test data comes
+  from `stubs/` folders (faker).
+- Always `await` (or return) `expect(promise).resolves` and `.rejects`; without it the assertion
+  never runs. Never commit `describe.only` or `it.only`, or a test that only asserts `true`. A
+  test's name says what it checks.
 - End-to-end: `test/app.e2e-spec.ts` (and `test/access-key-encryption-key.e2e-spec.ts`, the
   start-time check of the encryption key), run with `test:e2e:run` against a real PostgreSQL and
   Redis. It boots the HTTP app from `appMetadata`, calls it over HTTP with pactum, and empties
@@ -108,7 +116,7 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 
 <!-- How to organize new files, naming patterns -->
 
-- One folder per feature under `src/` with its module, controller, service, `dto/`, and a
-  `test/` or `__tests__/` folder.
+- One folder per feature under `src/` with its module, controller, service, `dto/`; its tests
+  go in a `test/` or `__tests__/` folder (`src/commands` has none yet).
 - Code shared by features goes in `src/shared` (Nest-independent helpers, DTOs, cache,
   filters) or `src/lib` (exchange clients).
