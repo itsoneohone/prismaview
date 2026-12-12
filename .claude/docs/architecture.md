@@ -117,13 +117,14 @@ call live exchanges with the keys from `KRAKEN_*`, `BINANCE_*` and `BITSTAMP_*`.
 <!-- How data moves through the system -->
 
 **Orders: sync from an exchange** (`POST /order/sync`, the only automatic route in).
-1. `AccessKeyOwnerGuard` loads the access key `accessKeyId` for the signed-in user (401 if none).
+1. `AccessKeyOwnerGuard` loads the access key `accessKeyId` for the signed-in user; a key that
+   does not exist, belongs to someone else or was deleted gives 401.
 2. `getCryptoExchange` builds the exchange for that key.
 3. The sync mode sets the date range: `ALL` (from 1970 to the oldest stored order of this
    key), `RECENT` (from the newest stored order to now) or `RANGE` (`startDate`, `endDate`).
 4. Kraken pages through `fetchClosedOrders` 50 at a time, waiting its rate limit between pages.
-5. Orders whose exchange `orderId` is already stored, by any user (this check is not
-   filtered by user, and `orderId` is unique across all users), are reported as skipped; the rest are
+5. Orders whose exchange `orderId` this user has already stored are reported as skipped (the
+   same exchange order id may be stored once per user); the rest are
    mapped to `Order` rows (`createdBy = SCRIPT`, the full ccxt object in `rawData`; amounts
    are ccxt's numbers, stored into the Decimal columns) and saved
    with `createMany({ skipDuplicates: true })`.
@@ -161,7 +162,7 @@ a body whose `message` is a list `[{ field, error: [...] }]`, for example
 | `User` (`user`) | an account | unique `email`, argon2 `hash`, `role` USER or ADMIN |
 | `UserSetting` (`user_setting`) | name/value settings per user | deleted with the user |
 | `AccessKey` (`access_key`) | a user's exchange key and secret | `exchange` defaults to KRAKEN; soft delete with `isDeleted` |
-| `Order` (`order`) | one trade | `orderId` (the exchange's id) unique when set; `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8); `timestamp` BigInt; `rawData` Json |
+| `Order` (`order`) | one trade | `orderId` (the exchange's id) unique per user (`@@unique([userId, orderId])`); `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8); `timestamp` BigInt; `rawData` Json |
 | `Price` (`price`) | one 1-minute candle | open/high/low/close/volume Decimal(20,8); unique `(symbol, datetime, exchange)`; no relations |
 
 Enums: `RoleEnum`, `ExchangeNameEnum` (BINANCE, BITSTAMP, KRAKEN), `OrderCreatedByEnum`
