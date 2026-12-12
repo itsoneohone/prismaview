@@ -45,17 +45,18 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - **Scope every query to the signed-in user.** Order and access-key reads and writes filter by
   `userId` (`@GetUserFromJwt('id')`), the order sync's duplicate check included.
 - **Money and quantities are `Decimal`**, never JavaScript numbers: the columns are
-  `Decimal(20,8)` (`fee` `Decimal(16,8)`), and new code builds amounts with Prisma's `Decimal`
+  `Decimal(20,8)` (`fee` a nullable `Decimal(16,8)`, `null` when the exchange gives no fee),
+  and new code builds amounts with Prisma's `Decimal`
   (the order sync still passes ccxt's numbers straight to the columns).
   Timestamps are `BigInt`.
 - **Never return an access key's secret** from the API, and store it only encrypted: it is
   encrypted only in `AccessKeyService` create and decrypted only in the order sync, through
-  `SecretCipherService`. (`deleteApiKeyById` returns the row, with the encrypted secret, to its
-  caller; the route answers 204.)
+  `SecretCipherService`.
 - **New routes are protected by default** (global `JwtGuard`); mark a route `@PublicRoute()`
   only when it must be open, and use `@AdminRoute()` for admin-only routes.
-- **Validate input with DTOs** (class-validator, class-transformer `@Type` for query numbers);
-  the global pipe strips unknown fields. Paginated lists take `PaginateDto` (limit at most 20)
+- **Validate input with DTOs** (class-validator, with class-transformer `@Type(() => Number)` for
+  numbers in a query or a body, as `PaginateDto` and `SyncOrdersDto` do); never read body fields
+  one by one with `@Body('field')`. The global pipe strips unknown fields. Paginated lists take `PaginateDto` (limit at most 20)
   and return `PaginateResultDto` `{data, count, hasMore}`.
 - **Clear a cached list when its data changes**: a service that changes what a cached route
   returns calls `clearPVUserCache` for that user and route, as `AccessKeyService` does.
