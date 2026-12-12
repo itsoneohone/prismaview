@@ -88,11 +88,13 @@ Found by reading the code, not by running it. Most important first.
 - [x] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
       `markets?.length`, and ccxt's `markets` is likely an object, which has no length.
       Confirmed: ccxt types it `Dictionary<any> | undefined`. Now checks the object's keys.
-- [ ] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
+- [x] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
       (`unsupportedBtcMarkets` instead of `failedMarkets`), a `true` is pushed where a market
       name belongs, and an optional `params` is destructured, which throws when it is missing.
-- [ ] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
-      Use the helper in `src/shared/utils/time.ts`.
+      Fixed: the log names `failedMarkets`, an unsupported BTC market is listed as
+      `{symbol}/BTC`, and `fetchOhlcv` and `_fetchAndSaveOhlcvData` default `params` to `{}`.
+- [x] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
+      Use the helper in `src/shared/utils/time.ts`. Now uses that helper.
 - [ ] **Three services are provided twice,** which makes second instances: `OrderService` in
       `AppModule`, `PriceService` in `CommandsModule`, `UserService` in `AuthModule`.
 - [ ] **RabbitMQ is connected but unused.** The app starts the microservice and
