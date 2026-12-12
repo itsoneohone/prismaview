@@ -46,70 +46,84 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 Found by reading the code, not by running it. Most important first.
 
-- [ ] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
+- [x] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
       text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
+      Now encrypted with AES-256-GCM under `ACCESS_KEY_ENCRYPTION_KEY`.
 - [x] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
       without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
 - [x] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
       `orderId IN (...)` lookup) is not filtered by user, and `Order.orderId` is unique across
       all users. An order another user already stored is reported as "skipped" and never saved.
-- [ ] **The error filter may fail on errors that are not HTTP errors.**
+- [x] **The error filter may fail on errors that are not HTTP errors.**
       `GlobalExceptionFilter` calls `getStatus()` on everything it catches; a plain `Error`
       (the Kraken sync and the Binance credential check throw them) has none. Confirm with a
       request, then answer such errors with a 500.
-- [ ] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
+      Confirmed (the filter threw a `TypeError`); such errors are now logged and answered
+      with a generic 500.
+- [x] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
       the whole row; only the route's 204 status keeps the secret off the wire. Return nothing,
-      or strip the secret.
-- [ ] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
-      exchange client is built with `userId: undefined`.
-- [ ] **Decide whether the playground stays in the running app.** `/playground/*` calls live
+      or strip the secret. Now returns nothing.
+- [x] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
+      exchange client is built with `userId: undefined`. Now selects `userId`.
+- [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
-- [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
-- [ ] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
-      counts months from 0. Use the epoch.
-- [ ] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
+- [x] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`). Now 403.
+- [x] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
+      counts months from 0. Use the epoch. Now `new Date(0)`.
+- [x] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
       fee, and a ccxt status with no match (for example "rejected") becomes `undefined`.
-- [ ] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
-      was tried; the count is what `createMany` inserted.
-- [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
-      with `@Body('field')`; give `POST /order/sync` a DTO.
-- [ ] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
+      An order with no fee is now saved with a `null` fee; an order whose status has no match
+      is left out of the sync and logged.
+- [x] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
+      was tried; the count is what `createMany` inserted. Both now describe the orders really
+      inserted (`createManyAndReturn`); an order skipped as a duplicate is reported as skipped.
+- [x] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
+      with `@Body('field')`; give `POST /order/sync` a DTO. Now `SyncOrdersDto`.
+- [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
       `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
       60; `fetchOrders` passes seconds where milliseconds are expected.
-- [ ] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in
-      `new undefined(...)`; throw a clear error instead.
-- [ ] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
+- [x] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in
+      `new undefined(...)`; throw a clear error instead. Now throws
+      `Unsupported exchange: <name>`.
+- [x] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
       `markets?.length`, and ccxt's `markets` is likely an object, which has no length.
-- [ ] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
+      Confirmed: ccxt types it `Dictionary<any> | undefined`. Now checks the object's keys.
+- [x] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
       (`unsupportedBtcMarkets` instead of `failedMarkets`), a `true` is pushed where a market
       name belongs, and an optional `params` is destructured, which throws when it is missing.
-- [ ] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
-      Use the helper in `src/shared/utils/time.ts`.
-- [ ] **Three services are provided twice,** which makes second instances: `OrderService` in
+      Fixed: the log names `failedMarkets`, an unsupported BTC market is listed as
+      `{symbol}/BTC`, and `fetchOhlcv` and `_fetchAndSaveOhlcvData` default `params` to `{}`.
+- [x] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
+      Use the helper in `src/shared/utils/time.ts`. Now uses that helper.
+- [x] **Three services are provided twice,** which makes second instances: `OrderService` in
       `AppModule`, `PriceService` in `CommandsModule`, `UserService` in `AuthModule`.
+      Now each is provided by its own module only; `UserModule` exports `UserService`.
 - [ ] **RabbitMQ is connected but unused.** The app starts the microservice and
       `EventsService` builds a client, but nothing sends or receives a message. Decide whether
       to keep it; if handlers are added, `connectMicroservice` needs `inheritAppConfig: true`
       for the global pipe and filter to apply to them.
 - [ ] **Nothing is scheduled.** Both `@Cron` jobs are commented out, and `SchedulerService` and
       `PriceSchedulerService` inject services they never use. Remove them or switch them on.
-- [ ] **The page layout hardcodes `http://localhost:3333`** for socket.io
+- [x] **The page layout hardcodes `http://localhost:3333`** for socket.io
       (`views/layouts/index.hbs`), whatever `APP_PORT` says.
-- [ ] **`src/shared/README.md` gives a wrong import path** for the exception filter.
+      Now calls `io()` with no URL, which connects to the page's own origin.
+- [x] **`src/shared/README.md` gives a wrong import path** for the exception filter.
+      Now names `@/shared/filters/global-exception.filter`, as `app.config.ts` imports it.
 
 ### Tests that cannot fail
 
-- [ ] **`order.service.spec.ts` has assertions that never run.** Several
+- [x] **`order.service.spec.ts` has assertions that never run.** Several
       `expect(promise).resolves...` lines have no `await` or `return`.
-- [ ] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
+- [x] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
       for a method `SchedulerService` does not have.
-- [ ] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
+- [x] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
       their assertions, and one mocks the method it then asserts on.
-- [ ] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
-- [ ] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
+- [x] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
+- [x] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
       the order sync and the price fetch, and one that checks no response carries a secret.
-- [ ] **`test/setup.ts` is empty**, and the unit tests pass `--experimental-vm-modules` with no
-      ES-module settings in the Jest config. Remove both or use them.
+- [x] **`test/setup.ts` is empty.** Removed, with its `globalSetup` setting. The Jest scripts
+      keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
+      require(esm), which needs `vm.SourceTextModule` and so needs the flag.
 
 ## Check
 
@@ -129,8 +143,10 @@ Found by reading the code, not by running it. Most important first.
 
 - [ ] **Does the `-tp` option parse?** Run `cli:start -tp 2`: a two-letter option after one
       dash may be read as `-t -p`.
-- [ ] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
+- [x] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
       `tsconfig-paths`. Build, then look for `require("@app/` in `dist/main.js`.
+      Yes (2026-12-12): after `app:build`, no file in `dist` requires a path alias or `src/...`;
+      the Nest build rewrites them to relative paths (74 files with relative requires, 0 with aliases).
 - [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
 - [ ] **Which port does the app use when `APP_PORT` is unset?**
 - [ ] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
@@ -138,8 +154,9 @@ Found by reading the code, not by running it. Most important first.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
-- [ ] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
+- [x] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
       `deleteApiKeyById` off the wire.
+      No longer matters: since pull request 72, `deleteApiKeyById` returns nothing.
 
 ## Upgrade
 

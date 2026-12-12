@@ -125,7 +125,6 @@
       "@events/(.*)": "<rootDir>/src/events/$1",
       "@lib/(.*)": "<rootDir>/src/lib/$1",
       "@order/(.*)": "<rootDir>/src/order/$1",
-      "@playground/(.*)": "<rootDir>/src/playground/$1",
       "@price/(.*)": "<rootDir>/src/price/$1",
       "@prismaModule/(.*)": "<rootDir>/src/prisma/$1",
       "@scheduler/(.*)": "<rootDir>/src/scheduler/$1",
@@ -144,7 +143,6 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node",
-    "globalSetup": "<rootDir>/test/setup.ts",
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/dist/"

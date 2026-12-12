@@ -1,12 +1,19 @@
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { CreateAccessKeyDto } from '@access-key/dto';
 import {
+  TEST_ACCESS_KEY_ENCRYPTION_KEY,
   accessKeyStubStatic,
   createAccessKeyDtoStubStatic,
 } from '@access-key/stubs';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
+import {
+  ACCESS_KEY_ENCRYPTION_KEY,
+  decryptSecret,
+  parseEncryptionKey,
+} from '@access-key/secret-cipher';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { userStubStatic } from '@user/stubs';
@@ -46,6 +53,16 @@ describe('AccessKeyService', () => {
         PrismaService,
         AccessKeyService,
         { provide: CACHE_MANAGER, useValue: cacheManager },
+        // Built with the test key, whatever the environment holds
+        {
+          provide: SecretCipherService,
+          useValue: new SecretCipherService({
+            get: (name: string) =>
+              name === ACCESS_KEY_ENCRYPTION_KEY
+                ? TEST_ACCESS_KEY_ENCRYPTION_KEY
+                : undefined,
+          } as unknown as ConfigService),
+        },
       ],
       imports: [ConfigModule.forRoot()],
     }).compile();
@@ -64,8 +81,13 @@ describe('AccessKeyService', () => {
     const accessKeyStub = accessKeyStubStatic;
     let accessKey;
 
+    // The secret of the request, kept before the call so a change to the DTO would show
+    const plainSecret = accessKeyDto.secret;
+    const dtoBefore = { ...accessKeyDto };
+
     beforeAll(async () => {
       resetCache();
+      (prismaService.accessKey.create as jest.Mock).mockClear();
       validateApiCredentialsSpy = jest
         .spyOn(service, 'validateApiCredentials')
         .mockResolvedValue();
@@ -82,10 +104,35 @@ describe('AccessKeyService', () => {
       expect(prismaService.accessKey.create).toHaveBeenCalledWith({
         data: {
           ...accessKeyDto,
+          // Encrypted with a random IV: checked below
+          secret: expect.any(String),
           userId: user.id,
         },
       });
       expect(prismaService.accessKey.create).toHaveReturnedWith(accessKeyStub);
+    });
+    it('should store the secret encrypted, not as given', () => {
+      const stored: string = (prismaService.accessKey.create as jest.Mock).mock
+        .calls[0][0].data.secret;
+
+      expect(stored).not.toEqual(plainSecret);
+      expect(stored).not.toContain(plainSecret);
+      expect(
+        decryptSecret(
+          stored,
+          parseEncryptionKey(TEST_ACCESS_KEY_ENCRYPTION_KEY),
+        ),
+      ).toEqual(plainSecret);
+    });
+    it('should check the credentials with the plain secret and leave the DTO as it was', () => {
+      expect(validateApiCredentialsSpy).toHaveBeenCalledWith(
+        user.id,
+        expect.objectContaining({ secret: plainSecret }),
+      );
+      expect(accessKeyDto).toEqual(dtoBefore);
+    });
+    it('should not return the secret', () => {
+      expect(accessKey).not.toHaveProperty('secret');
     });
     it('should create an API key', () => {
       expect(accessKey).toMatchObject(accessKeyStub);
@@ -263,11 +310,13 @@ describe('AccessKeyService', () => {
           isDeleted: true,
         },
       });
-      expect(prismaFn).toHaveReturnedWith(deletedAccessKey);
+      expect(prismaFn).toHaveReturnedWith(
+        expect.objectContaining({ isDeleted: true }),
+      );
     });
 
-    it('should return the deleted Api key of the user', () => {
-      expect(deletedAccessKey.isDeleted).toEqual(true);
+    it('should return nothing, so not the secret', () => {
+      expect(deletedAccessKey).toBeUndefined();
     });
 
     it("should clear the user's cached access key lists", () => {
@@ -282,12 +331,16 @@ describe('AccessKeyService', () => {
         resetCache();
       });
 
-      it('should still return the deleted API key', async () => {
+      it('should still delete the API key', async () => {
         failCache();
+        (prismaService.accessKey.update as jest.Mock).mockClear();
 
-        const result = await service.deleteApiKeyById(user.id, accessKeyId);
-
-        expect(result.isDeleted).toEqual(true);
+        await expect(
+          service.deleteApiKeyById(user.id, accessKeyId),
+        ).resolves.toBeUndefined();
+        expect(prismaService.accessKey.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { isDeleted: true } }),
+        );
       });
     });
   });

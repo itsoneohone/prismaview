@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
-import { HttpStatus } from '@nestjs/common';
+import { HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@/generated/prisma/client';
 import { INestApplication } from '@nestjs/common';
 import { AuthDto } from '@auth/dto';
@@ -15,7 +15,10 @@ import { OrderDtoMappers } from '@order/dto';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { OrderService } from '@order/order.service';
+import { UserService } from '@user/user.service';
+import { PriceService } from '@price/price.service';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { of } from 'rxjs';
 import {
@@ -66,7 +69,13 @@ describe('App e2e', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let accessKeyService: AccessKeyService;
-  let config: ConfigService;
+  let secretCipher: SecretCipherService;
+
+  // An access key row as the app stores it: with its secret encrypted
+  const encryptedAccessKeyStub = (userId: number) => {
+    const stub = AccessKeyStub(userId);
+    return { ...stub, secret: secretCipher.encrypt(stub.secret) };
+  };
 
   beforeAll(async () => {
     const APP_PORT = process.env.APP_PORT;
@@ -77,7 +86,7 @@ describe('App e2e', () => {
 
     prisma = app.get(PrismaService);
     accessKeyService = app.get(AccessKeyService);
-    config = app.get(ConfigService);
+    secretCipher = app.get(SecretCipherService);
 
     // Set up pipes
     setupPipes(app);
@@ -103,6 +112,16 @@ describe('App e2e', () => {
   describe('App module', () => {
     it('should be defined', () => {
       expect(app).toBeDefined();
+    });
+
+    // Each service is provided by its own module only, so the app holds one
+    // instance of it
+    it.each([
+      ['OrderService', OrderService],
+      ['UserService', UserService],
+      ['PriceService', PriceService],
+    ])('should hold a single %s', (_name, service) => {
+      expect(app.get(service, { strict: false, each: true })).toHaveLength(1);
     });
   });
 
@@ -180,7 +199,71 @@ describe('App e2e', () => {
           .expectBodyContains(dto.email)
           .stores('userId', 'id');
       });
+
+      it('answers 403 to a signed-in user who is not an admin on an admin route', () => {
+        return pactum
+          .spec()
+          .get('/user/all')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.FORBIDDEN);
+      });
+
+      it('still answers 401 to a request with no token on an admin route', () => {
+        return pactum
+          .spec()
+          .get('/user/all')
+          .expectStatus(HttpStatus.UNAUTHORIZED);
+      });
     });
+  });
+
+  describe('Error filter', () => {
+    let errorLogSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      errorLogSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['a plain Error', () => new Error('internal detail: db at 10.0.0.1')],
+      [
+        'a Prisma error other than P2002',
+        () =>
+          new Prisma.PrismaClientKnownRequestError(
+            'internal detail: record to update not found',
+            { code: 'P2025', clientVersion: 'test' },
+          ),
+      ],
+    ])(
+      'answers %s with a generic 500 and logs it',
+      async (_name, makeError) => {
+        const error = makeError();
+        jest.spyOn(UserService.prototype, 'getMe').mockRejectedValue(error);
+
+        const res = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+          .returns(({ res }) => res);
+
+        expect(res.body).toEqual({
+          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+          message: 'Internal server error',
+        });
+        expect(JSON.stringify(res.body)).not.toContain('internal detail');
+        expect(errorLogSpy).toHaveBeenCalledWith(
+          expect.stringContaining('internal detail'),
+          expect.anything(),
+        );
+      },
+    );
   });
 
   describe('AccessKey', () => {
@@ -191,8 +274,9 @@ describe('App e2e', () => {
     let validateApiCredentialsSpy;
 
     beforeAll(() => {
-      krakenKey = config.get('KRAKEN_API_KEY');
-      krakenSecret = config.get('KRAKEN_SECRET');
+      // Fake credentials: validateCredentials() is mocked in these tests.
+      krakenKey = 'e2e-fake-kraken-key';
+      krakenSecret = 'e2e-fake-kraken-secret';
       akDto1 = CreateAccessKeyDtoStub(krakenKey, krakenSecret);
       akDto2 = CreateAccessKeyDtoStub(krakenKey, krakenSecret);
     });
@@ -235,6 +319,54 @@ describe('App e2e', () => {
           })
           .stores('accessKeyId2', 'id'),
       ]);
+    });
+    it('stores the secret encrypted and returns it in no response', async () => {
+      const dto = CreateAccessKeyDtoStub(krakenKey, 'e2e-secret-to-hide');
+      const created = await pactum
+        .spec()
+        .post('/access-key')
+        .withBearerToken('$S{accessToken}')
+        .withBody(dto)
+        .expectStatus(HttpStatus.CREATED)
+        .returns('res.body');
+      expect(created).not.toHaveProperty('secret');
+
+      const stored = await prisma.accessKey.findUnique({
+        where: { id: created.id },
+      });
+      expect(stored.secret).not.toEqual(dto.secret);
+      expect(stored.secret).not.toContain(dto.secret);
+      expect(secretCipher.decrypt(stored.secret)).toEqual(dto.secret);
+
+      const listed = await pactum
+        .spec()
+        .get('/access-key')
+        .withBearerToken('$S{accessToken}')
+        .expectStatus(HttpStatus.OK)
+        .returns('res.body');
+      expect(listed.data.map((k: { id: number }) => k.id)).toContain(
+        created.id,
+      );
+      for (const k of listed.data) {
+        expect(k).not.toHaveProperty('secret');
+      }
+
+      const deleted = await pactum
+        .spec()
+        .delete('/access-key/{id}')
+        .withPathParams('id', created.id)
+        .withBearerToken('$S{accessToken}')
+        .expectStatus(HttpStatus.NO_CONTENT)
+        .returns(({ res }) => res);
+
+      for (const body of [
+        JSON.stringify(created),
+        JSON.stringify(listed),
+        deleted.text ?? '',
+      ]) {
+        expect(body).not.toContain(dto.secret);
+        expect(body).not.toContain(stored.secret);
+      }
     });
     it('get all access keys', () => {
       return pactum
@@ -629,7 +761,80 @@ describe('App e2e', () => {
         expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
         expect(syncOrdersSpy.mock.calls[0][1]).toMatchObject({
           id: liveKey.id,
+          // The exchange client is built with the key's real user id
+          userId,
         });
+      });
+
+      // The body is validated by SyncOrdersDto: a bad value answers 400 with
+      // the usual validation error body, and the sync is not called
+      it.each([
+        ['syncMode', { syncMode: 'SOMETIMES' }],
+        ['syncMode', { syncMode: undefined }],
+        ['startDate', { syncMode: SyncMode.RECENT, startDate: 'not-a-date' }],
+        ['endDate', { syncMode: SyncMode.RECENT, endDate: 'not-a-date' }],
+        ['startDate', { syncMode: SyncMode.RANGE, endDate: '2024-01-01' }],
+        ['endDate', { syncMode: SyncMode.RANGE, startDate: '2024-01-01' }],
+      ])(
+        'answers 400 naming %s for the body %j',
+        async (field, body: Record<string, unknown>) => {
+          const userId: number = await pactum
+            .spec()
+            .get('/user/me')
+            .withBearerToken('$S{accessToken}')
+            .expectStatus(HttpStatus.OK)
+            .returns('id');
+          const key = await prisma.accessKey.create({
+            data: AccessKeyStub(userId),
+          });
+
+          const res = await pactum
+            .spec()
+            .post('/order/sync')
+            .withBearerToken('$S{accessToken}')
+            .withBody({ accessKeyId: key.id, ...body })
+            .expectStatus(HttpStatus.BAD_REQUEST)
+            .returns('res.body');
+
+          expect(res.message).toEqual([
+            { field, error: expect.arrayContaining([expect.any(String)]) },
+          ]);
+          expect(syncOrdersSpy).not.toHaveBeenCalled();
+        },
+      );
+
+      it('passes a valid RANGE body to the sync as dates', async () => {
+        const userId: number = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+        const key = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{accessToken}')
+          .withBody({
+            accessKeyId: String(key.id),
+            syncMode: SyncMode.RANGE,
+            startDate: '2024-01-01',
+            endDate: '2024-02-01T12:00:00.000Z',
+          })
+          .expectStatus(HttpStatus.CREATED)
+          .expectJson(syncResponse);
+
+        expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
+        const [calledUserId, calledKey, syncMode, startDate, endDate] =
+          syncOrdersSpy.mock.calls[0];
+        expect(calledUserId).toBe(userId);
+        expect(calledKey).toMatchObject({ id: key.id });
+        expect(syncMode).toBe(SyncMode.RANGE);
+        expect(startDate).toEqual(new Date('2024-01-01'));
+        expect(endDate).toEqual(new Date('2024-02-01T12:00:00.000Z'));
       });
     });
 
@@ -708,7 +913,7 @@ describe('App e2e', () => {
 
         // The other user already stored the same exchange orders
         const otherKey = await prisma.accessKey.create({
-          data: AccessKeyStub(otherUserId),
+          data: encryptedAccessKeyStub(otherUserId),
         });
         await prisma.order.createMany({
           data: exchangeOrders.map((o) =>
@@ -720,7 +925,7 @@ describe('App e2e', () => {
         );
 
         const key = await prisma.accessKey.create({
-          data: AccessKeyStub(userId),
+          data: encryptedAccessKeyStub(userId),
         });
 
         // First sync: both orders are saved for this user
@@ -756,6 +961,106 @@ describe('App e2e', () => {
         // The other user's orders are untouched
         expect(await storedOrderIds(otherUserId)).toEqual(
           [...exchangeOrderIds].sort(),
+        );
+      });
+
+      it('builds the exchange client with the original secret of a key created through the API', async () => {
+        await signUpAndIn(
+          { email: 'sync-secret-user@mailinator.com', password: 'qwerty1!' },
+          'syncSecretUser',
+        );
+        const secret = 'e2e-original-kraken-secret';
+        const validateSpy = jest
+          .spyOn(accessKeyService, 'validateApiCredentials')
+          .mockResolvedValue();
+        let created: { id: number };
+        try {
+          created = await pactum
+            .spec()
+            .post('/access-key')
+            .withBearerToken('$S{syncSecretUserToken}')
+            .withBody(CreateAccessKeyDtoStub('e2e-kraken-key', secret))
+            .expectStatus(HttpStatus.CREATED)
+            .returns('res.body');
+        } finally {
+          validateSpy.mockRestore();
+        }
+
+        const stored = await prisma.accessKey.findUnique({
+          where: { id: created.id },
+        });
+        expect(stored.secret).not.toEqual(secret);
+
+        // The exchange client the sync builds: read the secret it was given
+        const secretsSeen: string[] = [];
+        exchangeSyncSpy.mockImplementation(function (this: KrakenExchange) {
+          secretsSeen.push(
+            (this as unknown as { apiSecret: string }).apiSecret,
+          );
+          return of([]);
+        });
+
+        const body = await sync('syncSecretUser', created.id);
+        expect(secretsSeen).toEqual([secret]);
+        expect(JSON.stringify(body)).not.toContain(secret);
+        expect(JSON.stringify(body)).not.toContain(stored.secret);
+      });
+
+      it('saves an order without a fee and leaves out an order whose status has no match', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-odd-user@mailinator.com', password: 'qwerty1!' },
+          'syncOddUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const noFeeOrder = {
+          ...ccxtOrderStatic,
+          id: `E2E-NO-FEE-${Date.now()}`,
+          fee: undefined,
+        };
+        const rejectedOrder = {
+          ...ccxtOrderStatic,
+          id: `E2E-REJECTED-${Date.now()}`,
+          status: 'rejected',
+        };
+        exchangeSyncSpy.mockImplementation(() =>
+          of([noFeeOrder, rejectedOrder]),
+        );
+
+        const body = await sync('syncOddUser', key.id);
+
+        expect(body.saved.count).toBe(1);
+        const stored = await prisma.order.findMany({
+          where: { userId },
+          select: { orderId: true, fee: true, status: true },
+        });
+        expect(stored).toEqual([
+          { orderId: noFeeOrder.id, fee: null, status: 'CLOSED' },
+        ]);
+      });
+
+      it('answers a key whose stored secret cannot be read with an HTTP error that does not carry it', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-plain-user@mailinator.com', password: 'qwerty1!' },
+          'syncPlainUser',
+        );
+        // A secret stored as plain text, as before encryption
+        const plainKey = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        const res = await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{syncPlainUserToken}')
+          .withBody({ accessKeyId: plainKey.id, syncMode: SyncMode.ALL })
+          .expectStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+          .returns(({ res }) => res);
+        expect(exchangeSyncSpy).not.toHaveBeenCalled();
+        expect(res.body.message).toMatch(/cannot be read/);
+        expect(res.text ?? JSON.stringify(res.body)).not.toContain(
+          plainKey.secret,
         );
       });
 

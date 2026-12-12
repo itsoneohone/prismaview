@@ -1,5 +1,6 @@
 import { HttpModule } from '@nestjs/axios';
-import { ConfigModule } from '@nestjs/config';
+import { HttpException } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PaginateDto } from '@shared/dto';
 import { SEARCH_LIMIT } from '@shared/utils/search';
@@ -7,6 +8,7 @@ import { CreateOrderDto, UpdateOrderDto, OrderDtoMappers } from '@order/dto';
 import { OrderService } from '@order/order.service';
 import {
   createOrderDtoStubStatic,
+  ccxtOrderStatic,
   orderStubs,
   orderStubStatic,
   updateOrderDtoStubStatic,
@@ -16,6 +18,22 @@ import {
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
+import { lastValueFrom, of } from 'rxjs';
+import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
+import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
+import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
+import { ExchangeFactory } from '@lib/exchange/exchange.factory';
+import { SyncMode } from '@lib/exchange/exchange.base';
+import { CryptoExchange } from '@lib/exchange/types';
+
+// The cipher with the test key, whatever the environment holds
+const secretCipher = new SecretCipherService({
+  get: (name: string) =>
+    name === ACCESS_KEY_ENCRYPTION_KEY
+      ? TEST_ACCESS_KEY_ENCRYPTION_KEY
+      : undefined,
+} as unknown as ConfigService);
 
 describe('OrderService', () => {
   let service: OrderService;
@@ -24,13 +42,26 @@ describe('OrderService', () => {
   // Prisma's groupBy types (jest-mock-extended >= 4.0.2).
   let prisma: {
     order: DeepMockProxy<
-      Pick<PrismaClient['order'], 'create' | 'update' | 'findMany' | 'count'>
+      Pick<
+        PrismaClient['order'],
+        | 'create'
+        | 'createMany'
+        | 'createManyAndReturn'
+        | 'update'
+        | 'findMany'
+        | 'findFirst'
+        | 'count'
+      >
     >;
   };
 
   beforeEach(async () => {
     const module = await Test.createTestingModule({
-      providers: [OrderService, PrismaService],
+      providers: [
+        OrderService,
+        PrismaService,
+        { provide: SecretCipherService, useValue: secretCipher },
+      ],
       imports: [ConfigModule.forRoot(), HttpModule],
     })
       .overrideProvider(PrismaService)
@@ -63,8 +94,8 @@ describe('OrderService', () => {
         });
       });
 
-      it('should create a new order', () => {
-        expect(
+      it('should create a new order', async () => {
+        await expect(
           service.createOrder(userId, createOrderDtoStub),
         ).resolves.toEqual(orderStub);
       });
@@ -131,7 +162,7 @@ describe('OrderService', () => {
       });
 
       it('should update an order', async () => {
-        expect(
+        await expect(
           service.updateOrderById(userId, order.id, updateOrderDtoStub),
         ).resolves.toEqual(updatedOrderStub);
       });
@@ -174,7 +205,7 @@ describe('OrderService', () => {
     });
 
     it('should return the first page of the orders of the user when no PaginateDto is provided', async () => {
-      expect(service.getOrders(userId)).resolves.toStrictEqual({
+      await expect(service.getOrders(userId)).resolves.toStrictEqual({
         data: orderStubs,
         count: orderStubs.length,
         hasMore: false,
@@ -186,7 +217,9 @@ describe('OrderService', () => {
         limit: SEARCH_LIMIT,
         offset: 0,
       };
-      expect(service.getOrders(userId, paginateDto)).resolves.toStrictEqual({
+      await expect(
+        service.getOrders(userId, paginateDto),
+      ).resolves.toStrictEqual({
         data: orderStubs,
         count: orderStubs.length,
         hasMore: false,
@@ -202,10 +235,190 @@ describe('OrderService', () => {
         offset: 0,
       };
 
-      expect(service.getOrders(userId, paginateDto)).resolves.toStrictEqual({
+      await expect(
+        service.getOrders(userId, paginateDto),
+      ).resolves.toStrictEqual({
         data: orderStubs.slice(0, 1),
         count: orderStubs.length,
         hasMore: true,
+      });
+    });
+  });
+
+  describe('syncOrders()', () => {
+    const plainSecret = 'the-exchange-secret';
+    const accessKey = (secret: string): AccessKey => ({
+      id: 7,
+      name: 'my key',
+      key: 'the-exchange-key',
+      secret,
+      exchange: ExchangeNameEnum.KRAKEN,
+      isDeleted: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      userId,
+    });
+    let createSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      prisma.order.findFirst.mockResolvedValue(null);
+      // No exchange is reached: the factory returns a stub client
+      createSpy = jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
+        syncOrders: () => of([]),
+      } as unknown as CryptoExchange);
+    });
+
+    afterEach(() => {
+      createSpy.mockRestore();
+    });
+
+    it('builds the exchange client with the decrypted secret', async () => {
+      const stored = secretCipher.encrypt(plainSecret);
+
+      await service.syncOrders(userId, accessKey(stored), SyncMode.RECENT);
+
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accessKeyId: 7,
+          userId,
+          key: 'the-exchange-key',
+          secret: plainSecret,
+        }),
+      );
+    });
+
+    it.each([
+      ['plain text', plainSecret],
+      [
+        'encrypted with another key',
+        new SecretCipherService({
+          get: () => Buffer.alloc(32, 9).toString('base64'),
+        } as unknown as ConfigService).encrypt(plainSecret),
+      ],
+    ])(
+      'answers with an HTTP error, without the stored value, when the secret is %s',
+      async (_, stored) => {
+        const error = await service
+          .syncOrders(userId, accessKey(stored), SyncMode.RECENT)
+          .then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+
+        expect(error).toBeInstanceOf(HttpException);
+        expect(
+          JSON.stringify((error as HttpException).getResponse()),
+        ).not.toContain(stored);
+        expect(createSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    describe('date range', () => {
+      let exchangeSyncOrders: jest.Mock;
+
+      beforeEach(() => {
+        exchangeSyncOrders = jest.fn(() => of([]));
+        createSpy.mockReturnValue({
+          syncOrders: exchangeSyncOrders,
+        } as unknown as CryptoExchange);
+      });
+
+      it.each([SyncMode.ALL, SyncMode.RECENT])(
+        'starts a %s sync with no stored orders at the Unix epoch',
+        async (syncMode) => {
+          const stored = secretCipher.encrypt(plainSecret);
+
+          await service.syncOrders(userId, accessKey(stored), syncMode);
+
+          expect(exchangeSyncOrders).toHaveBeenCalledTimes(1);
+          const [startDate] = exchangeSyncOrders.mock.calls[0];
+          expect(startDate).toBeInstanceOf(Date);
+          expect(startDate.getTime()).toBe(0);
+          expect(startDate.toISOString()).toBe('1970-01-01T00:00:00.000Z');
+        },
+      );
+    });
+
+    describe('odd ccxt orders', () => {
+      const noFeeOrder = { ...ccxtOrderStatic, id: 'NO-FEE', fee: undefined };
+      const rejectedOrder = {
+        ...ccxtOrderStatic,
+        id: 'REJECTED',
+        status: 'rejected',
+      };
+      const noStatusOrder = {
+        ...ccxtOrderStatic,
+        id: 'NO-STATUS',
+        status: undefined,
+      };
+
+      beforeEach(() => {
+        createSpy.mockReturnValue({
+          syncOrders: () => of([noFeeOrder, rejectedOrder, noStatusOrder]),
+        } as unknown as CryptoExchange);
+        prisma.order.findMany.mockResolvedValue([]);
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'NO-FEE' },
+        ] as never);
+      });
+
+      it('saves an order without a fee and leaves out orders whose status has no match', async () => {
+        const stored = secretCipher.encrypt(plainSecret);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        expect(prisma.order.createManyAndReturn).toHaveBeenCalledTimes(1);
+        const { data } = prisma.order.createManyAndReturn.mock.calls[0][0];
+        const saved = data as { orderId: string; fee: unknown }[];
+        expect(saved.map((o) => o.orderId)).toEqual(['NO-FEE']);
+        expect(saved[0].fee).toBeNull();
+        expect(response.saved.orders).not.toContain('REJECTED');
+        expect(response.saved.orders).not.toContain('NO-STATUS');
+      });
+    });
+
+    describe('response', () => {
+      const orders = ['A', 'B', 'C', 'D'].map((id) => ({
+        ...ccxtOrderStatic,
+        id,
+      }));
+
+      beforeEach(() => {
+        createSpy.mockReturnValue({
+          syncOrders: () => of(orders),
+        } as unknown as CryptoExchange);
+        // "A" was already stored before the sync
+        prisma.order.findMany.mockResolvedValue([
+          { id: 1, orderId: 'A' },
+        ] as never);
+        // "C" was stored by someone else between the check and the insert:
+        // the insert skips it as a duplicate
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'B' },
+          { orderId: 'D' },
+        ] as never);
+      });
+
+      it('lists and counts only the orders really saved, and reports the duplicates as skipped', async () => {
+        const stored = secretCipher.encrypt(plainSecret);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        const { data, skipDuplicates } =
+          prisma.order.createManyAndReturn.mock.calls[0][0];
+        expect(skipDuplicates).toBe(true);
+        expect((data as { orderId: string }[]).map((o) => o.orderId)).toEqual([
+          'B',
+          'C',
+          'D',
+        ]);
+        expect(response.saved).toEqual({ orders: ['B', 'D'], count: 2 });
+        expect(response.skipped).toEqual({ orders: ['A', 'C'], count: 2 });
       });
     });
   });

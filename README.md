@@ -109,14 +109,29 @@ From version 18 on, the official `postgres` image keeps its data under `/var/lib
 Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. The app reads it at start, and
 `docker-compose.yml` takes the database, Redis and RabbitMQ settings from it.
 
-The app does not start unless these are set: `DATABASE_URL`, `REDIS_URL`, and the exchange keys
-`KRAKEN_API_KEY`, `KRAKEN_SECRET`, `BINANCE_API_KEY`, `BINANCE_SECRET`, `BITSTAMP_API_KEY` and
-`BITSTAMP_SECRET`. The price command and the playground routes use these exchange keys; a
-user's own keys, for the order sync, are stored in the database when they add them through
-`POST /access-key`.
+The app does not start unless `DATABASE_URL` and `REDIS_URL` are set. It needs no exchange
+keys of its own: markets and price candles are public. A user's own keys, for the order sync,
+are stored in the database when they add them through `POST /access-key`.
 
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
+
+`ACCESS_KEY_ENCRYPTION_KEY` encrypts the exchange secrets users store with their access keys
+(AES-256-GCM): the database holds only the encrypted form, and no response returns the secret.
+It must be the base64 of 32 random bytes. Make one with:
+
+```bash
+$ openssl rand -base64 32
+```
+
+The app and the command-line entry (`cli:start`) refuse to start when it is missing or is not
+32 bytes. Keep the key: secrets stored under one key cannot be read with another. For the
+end-to-end tests, `apps/api/.env.test.example` has a made-up key.
+
+Secrets stored as plain text before this change are not converted, and a key whose secret
+cannot be read is refused when it syncs orders. Rebuild your local databases (remove the
+container and its data folder, `apps/api/data/pg` or `apps/api/data/pg-test`, as in "Test
+database user and password" below, then apply the migrations) and add your access keys again.
 
 Start the local services (both databases, Redis, a Redis web view and RabbitMQ) from `apps/api`:
 

@@ -9,12 +9,10 @@ import { SchedulerModule } from '@scheduler/scheduler.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from '@app//app.controller';
 import { OrderModule } from '@order/order.module';
-import { OrderService } from '@order/order.service';
 import { EventsModule } from '@events/events.module';
 import { JwtGuard } from '@auth/guards/jwt.guard';
 import { HttpModule } from '@nestjs/axios';
 import { AccessKeyModule } from '@access-key/access-key.module';
-import { PlaygroundModule } from '@playground/playground.module';
 import { PriceModule } from '@price/price.module';
 import { createKeyv } from '@keyv/redis';
 import { Keyv } from 'keyv';
@@ -49,7 +47,6 @@ export const appMetadata: ModuleMetadata = {
         };
       },
     }),
-    PlaygroundModule,
     OrderModule,
     EventsModule,
     AccessKeyModule,
@@ -61,7 +58,6 @@ export const appMetadata: ModuleMetadata = {
       provide: APP_GUARD,
       useClass: JwtGuard,
     },
-    OrderService,
   ],
 };
 
