@@ -120,6 +120,8 @@ jobs:
       CACHE_TTL: "30000"
       JWT_SECRET: e2e-test-jwt-secret
       JWT_EXPIRES_IN: 1h
+      # A made-up test key: the base64 of 32 bytes
+      ACCESS_KEY_ENCRYPTION_KEY: "ZTJlLXRlc3QtYWNjZXNzLWtleS1lbmNyeXB0aW9uLTE="
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/prismaview_db_test
       ENABLE_DB_LOGGING: "false"
       REDIS_URL: redis://localhost:6379
