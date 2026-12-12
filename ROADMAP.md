@@ -58,11 +58,11 @@ Found by reading the code, not by running it. Most important first.
       `GlobalExceptionFilter` calls `getStatus()` on everything it catches; a plain `Error`
       (the Kraken sync and the Binance credential check throw them) has none. Confirm with a
       request, then answer such errors with a 500.
-- [ ] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
+- [x] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
       the whole row; only the route's 204 status keeps the secret off the wire. Return nothing,
-      or strip the secret.
-- [ ] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
-      exchange client is built with `userId: undefined`.
+      or strip the secret. Now returns nothing.
+- [x] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
+      exchange client is built with `userId: undefined`. Now selects `userId`.
 - [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
 - [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).

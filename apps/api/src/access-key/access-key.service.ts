@@ -141,7 +141,13 @@ export class AccessKeyService {
     return accessKey;
   }
 
-  async deleteApiKeyById(userId: number, id: number) {
+  /**
+   * Soft-delete one of the user's access keys. Returns nothing: the row holds the secret.
+   *
+   * @param userId - The ID of the user
+   * @param id - The ID of the access key
+   */
+  async deleteApiKeyById(userId: number, id: number): Promise<void> {
     const accessKey = await this.prisma.accessKey.findFirst({
       where: { userId, id, isDeleted: false },
     });
@@ -154,7 +160,7 @@ export class AccessKeyService {
       throw new ForbiddenException('Access to resource unauthorized');
     }
 
-    const deletedAccessKey = await this.prisma.accessKey.update({
+    await this.prisma.accessKey.update({
       where: {
         id: id,
         userId,
@@ -165,7 +171,5 @@ export class AccessKeyService {
     });
 
     await this.clearCachedApiKeys(userId);
-
-    return deletedAccessKey;
   }
 }

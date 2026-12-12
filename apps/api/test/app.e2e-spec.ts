@@ -685,6 +685,8 @@ describe('App e2e', () => {
         expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
         expect(syncOrdersSpy.mock.calls[0][1]).toMatchObject({
           id: liveKey.id,
+          // The exchange client is built with the key's real user id
+          userId,
         });
       });
     });
