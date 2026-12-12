@@ -82,10 +82,12 @@ Found by reading the code, not by running it. Most important first.
 - [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
       `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
       60; `fetchOrders` passes seconds where milliseconds are expected.
-- [ ] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in
-      `new undefined(...)`; throw a clear error instead.
-- [ ] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
+- [x] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in
+      `new undefined(...)`; throw a clear error instead. Now throws
+      `Unsupported exchange: <name>`.
+- [x] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
       `markets?.length`, and ccxt's `markets` is likely an object, which has no length.
+      Confirmed: ccxt types it `Dictionary<any> | undefined`. Now checks the object's keys.
 - [ ] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
       (`unsupportedBtcMarkets` instead of `failedMarkets`), a `true` is pushed where a market
       name belongs, and an optional `params` is destructured, which throws when it is missing.
