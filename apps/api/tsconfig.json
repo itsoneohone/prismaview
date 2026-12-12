@@ -9,8 +9,6 @@
     "target": "ES2022",
     "sourceMap": true,
     "outDir": "./dist",
-    "baseUrl": "./",
-    "ignoreDeprecations": "6.0",
     "incremental": true,
     "skipLibCheck": true,
     "strict": false,
@@ -22,20 +20,21 @@
     "noFallthroughCasesInSwitch": false,
     "resolveJsonModule": true,
     "paths": {
+      "src/*": ["./src/*"],
       "@/*": ["./src/*"],
-      "@access-key/*": ["src/access-key/*"],
-      "@app/*": ["src/app/*"],
-      "@auth/*": ["src/auth/*"],
-      "@commands/*": ["src/commands/*"],
-      "@events/*": ["src/events/*"],
-      "@lib/*": ["src/lib/*"],
-      "@order/*": ["src/order/*"],
-      "@playground/*": ["src/playground/*"],
-      "@price/*": ["src/price/*"],
-      "@prismaModule/*": ["src/prisma/*"],
-      "@scheduler/*": ["src/scheduler/*"],
-      "@shared/*": ["src/shared/*"],
-      "@user/*": ["src/user/*"]
+      "@access-key/*": ["./src/access-key/*"],
+      "@app/*": ["./src/app/*"],
+      "@auth/*": ["./src/auth/*"],
+      "@commands/*": ["./src/commands/*"],
+      "@events/*": ["./src/events/*"],
+      "@lib/*": ["./src/lib/*"],
+      "@order/*": ["./src/order/*"],
+      "@playground/*": ["./src/playground/*"],
+      "@price/*": ["./src/price/*"],
+      "@prismaModule/*": ["./src/prisma/*"],
+      "@scheduler/*": ["./src/scheduler/*"],
+      "@shared/*": ["./src/shared/*"],
+      "@user/*": ["./src/user/*"]
     }
   }
 }

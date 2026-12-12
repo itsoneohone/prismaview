@@ -72,10 +72,12 @@ New major versions, least risky first. One pull request each.
       `cache-manager` 7, `cacheable` 2, `connect-redis` 11.
 - [x] NestJS 12, all `@nestjs/*` packages together.
 - [x] Prisma 7. Closes the high-severity advisory in `deepmerge-ts`.
-- [ ] Move `apps/api/tsconfig.json` off `baseUrl`. TypeScript 6 deprecates it ("will stop
+- [x] Move `apps/api/tsconfig.json` off `baseUrl`. TypeScript 6 deprecates it ("will stop
       functioning in TypeScript 7.0"); `"ignoreDeprecations": "6.0"` silences that for now.
       Needed before TypeScript 7.
-- [ ] TypeScript 7.
+- [x] TypeScript 7. TypeScript 7.0 does the type check (`types:check`); the tools that need the
+      compiler API (typescript-eslint, ts-jest, Nest CLI, ts-node) load TypeScript 6 through
+      `@typescript/typescript6` installed as `typescript`. See "TypeScript" in `README.md`.
 - [x] PostgreSQL 16 to 19, in `docker-compose.yml` (both databases) and in the CI end-to-end
       job. The image keeps its data under `/var/lib/postgresql` from 18 on, so the volume
       mounts moved there. Local data folders are recreated, not dumped and restored: see
