@@ -62,6 +62,23 @@ describe('getUniqueViolationField', () => {
     expect(getUniqueViolationField(error)).toBe('orderId');
   });
 
+  it('names the column, not the user, for a unique index scoped by user', () => {
+    // Order.orderId is unique per user: @@unique([userId, orderId])
+    const error = adapterError(
+      { constraint: { index: 'order_userId_orderId_key' }, table: 'order' },
+      'Order',
+    );
+    expect(getUniqueViolationField(error)).toBe('orderId');
+  });
+
+  it('names the column, not the user, when the constraint lists the fields of a user-scoped index', () => {
+    const error = adapterError(
+      { constraint: { fields: ['userId', 'orderId'] } },
+      'Order',
+    );
+    expect(getUniqueViolationField(error)).toBe('orderId');
+  });
+
   it('returns the first field when the constraint lists fields', () => {
     const error = adapterError({ constraint: { fields: ['email'] } }, 'User');
     expect(getUniqueViolationField(error)).toBe('email');

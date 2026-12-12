@@ -25,6 +25,9 @@ export function setupMorgan(app: NestExpressApplication) {
   );
 }
 
+// Column that scopes a unique index to its owner (e.g. @@unique([userId, orderId]))
+const OWNER_COLUMN = 'userId';
+
 /**
  * Get the name of the field behind a Prisma unique constraint violation (P2002).
  *
@@ -34,8 +37,11 @@ export function setupMorgan(app: NestExpressApplication) {
  * the index after the table, e.g. "user_email_key"), and only
  * `{ fields: [...] }` when Postgres does not name the constraint. For a unique
  * index over several columns the result is the joined column names (e.g.
- * "symbol_datetime_exchange"). `meta.target` is kept as a fallback for errors
- * that still carry it.
+ * "symbol_datetime_exchange"), except that a leading owner column (`userId`)
+ * is left out: an index such as `@@unique([userId, orderId])` only scopes the
+ * column by user, and the client sent the column, not the user, so the answer
+ * names "orderId". `meta.target` is kept as a fallback for errors that still
+ * carry it.
  *
  * @param exception PrismaClientKnownRequestError with code P2002
  * @returns the field name, or 'unknown' when it cannot be found
@@ -47,7 +53,10 @@ export function getUniqueViolationField(
   const constraint = meta?.driverAdapterError?.cause?.constraint;
 
   if (Array.isArray(constraint?.fields) && constraint.fields.length > 0) {
-    return String(constraint.fields[0]);
+    const fields: unknown[] = constraint.fields;
+    const field =
+      fields.length > 1 && fields[0] === OWNER_COLUMN ? fields[1] : fields[0];
+    return String(field);
   }
 
   if (typeof constraint?.index === 'string' && constraint.index) {
@@ -67,6 +76,9 @@ export function getUniqueViolationField(
     }
     if (name.endsWith('_key')) {
       name = name.slice(0, -'_key'.length);
+    }
+    if (name.startsWith(`${OWNER_COLUMN}_`)) {
+      name = name.slice(OWNER_COLUMN.length + 1);
     }
     if (name) {
       return name;

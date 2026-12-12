@@ -283,10 +283,12 @@ export class OrderService {
           return zip(
             of(allOrdersDict),
             from(
-              // Find the existing orders
+              // Find the orders this user already stored. An exchange order
+              // id is unique per user, so orders of other users do not count.
               this.prisma.order.findMany({
                 select: { id: true, orderId: true },
                 where: {
+                  userId,
                   orderId: {
                     in: allOrderIds,
                   },

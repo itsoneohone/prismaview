@@ -43,8 +43,7 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 ## Rules a change must respect
 
 - **Scope every query to the signed-in user.** Order and access-key reads and writes filter by
-  `userId` (`@GetUserFromJwt('id')`). One exception exists today: the order sync's duplicate
-  check (`order.service.ts`) looks up exchange order ids across all users.
+  `userId` (`@GetUserFromJwt('id')`), the order sync's duplicate check included.
 - **Money and quantities are `Decimal`**, never JavaScript numbers: the columns are
   `Decimal(20,8)` (`fee` `Decimal(16,8)`), and new code builds amounts with Prisma's `Decimal`
   (the order sync still passes ccxt's numbers straight to the columns).
