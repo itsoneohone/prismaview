@@ -31,7 +31,7 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **The Bitstamp credentials test no longer talks to Bitstamp.** It now checks only our own
       handling of an authentication error. Decide whether a separate, opt-in test against the
       real API is worth having.
-- [ ] **`PriceService.createPrice` inserts nothing.** It builds `this.prisma.price.create(...)`
+- [x] **`PriceService.createPrice` inserts nothing.** It builds `this.prisma.price.create(...)`
       but neither awaits nor returns it, and a Prisma query only runs when awaited. Nothing
       calls it today; await it (or remove it) before anything does.
 - [ ] **The database pool no longer has Prisma 6's defaults.** `PrismaService` sets only the
@@ -41,6 +41,75 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **The static folder `apps/api/public` does not exist.** `nest-cli.json` copies it as an
       asset to `dist/public`, and `app.config.ts` serves static files from it with
       `useStaticAssets`. Create the folder, or drop both settings.
+
+### Found while documenting the code (December 2026)
+
+Found by reading the code, not by running it. Most important first.
+
+- [ ] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
+      text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
+- [ ] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
+      without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
+- [ ] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
+      `orderId IN (...)` lookup) is not filtered by user, and `Order.orderId` is unique across
+      all users. An order another user already stored is reported as "skipped" and never saved.
+- [ ] **The error filter may fail on errors that are not HTTP errors.**
+      `GlobalExceptionFilter` calls `getStatus()` on everything it catches; a plain `Error`
+      (the Kraken sync and the Binance credential check throw them) has none. Confirm with a
+      request, then answer such errors with a 500.
+- [ ] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
+      the whole row; only the route's 204 status keeps the secret off the wire. Return nothing,
+      or strip the secret.
+- [ ] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
+      exchange client is built with `userId: undefined`.
+- [ ] **Decide whether the playground stays in the running app.** `/playground/*` calls live
+      exchanges with the environment's keys, from GET routes that read a request body.
+- [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
+- [ ] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
+      counts months from 0. Use the epoch.
+- [ ] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
+      fee, and a ccxt status with no match (for example "rejected") becomes `undefined`.
+- [ ] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
+      was tried; the count is what `createMany` inserted.
+- [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
+      with `@Body('field')`; give `POST /order/sync` a DTO.
+- [ ] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
+      `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
+      60; `fetchOrders` passes seconds where milliseconds are expected.
+- [ ] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in
+      `new undefined(...)`; throw a clear error instead.
+- [ ] **`BaseExchange.loadMarkets` may reload markets every time.** It checks
+      `markets?.length`, and ccxt's `markets` is likely an object, which has no length.
+- [ ] **Price planning bugs** (`PriceService`): a log line prints the wrong variable
+      (`unsupportedBtcMarkets` instead of `failedMarkets`), a `true` is pushed where a market
+      name belongs, and an optional `params` is destructured, which throws when it is missing.
+- [ ] **Production code imports `sleep` from `pactum`,** a test library (`PriceService`).
+      Use the helper in `src/shared/utils/time.ts`.
+- [ ] **Three services are provided twice,** which makes second instances: `OrderService` in
+      `AppModule`, `PriceService` in `CommandsModule`, `UserService` in `AuthModule`.
+- [ ] **RabbitMQ is connected but unused.** The app starts the microservice and
+      `EventsService` builds a client, but nothing sends or receives a message. Decide whether
+      to keep it; if handlers are added, `connectMicroservice` needs `inheritAppConfig: true`
+      for the global pipe and filter to apply to them.
+- [ ] **Nothing is scheduled.** Both `@Cron` jobs are commented out, and `SchedulerService` and
+      `PriceSchedulerService` inject services they never use. Remove them or switch them on.
+- [ ] **The page layout hardcodes `http://localhost:3333`** for socket.io
+      (`views/layouts/index.hbs`), whatever `APP_PORT` says.
+- [ ] **`src/shared/README.md` gives a wrong import path** for the exception filter.
+
+### Tests that cannot fail
+
+- [ ] **`order.service.spec.ts` has assertions that never run.** Several
+      `expect(promise).resolves...` lines have no `await` or `return`.
+- [ ] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
+      for a method `SchedulerService` does not have.
+- [ ] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
+      their assertions, and one mocks the method it then asserts on.
+- [ ] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
+- [ ] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
+      the order sync and the price fetch, and one that checks no response carries a secret.
+- [ ] **`test/setup.ts` is empty**, and the unit tests pass `--experimental-vm-modules` with no
+      ES-module settings in the Jest config. Remove both or use them.
 
 ## Check
 
@@ -57,6 +126,20 @@ Found while reviewing the dependency update of December 2026. None was caused by
 - [ ] **Run the command-line entry.** `src/cli.ts` (nest-commander) is linted and type-checked
       but no test or CI job runs it. `nest-commander` 3.21 accepts NestJS 12, but its own
       dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
+
+- [ ] **Does the `-tp` option parse?** Run `cli:start -tp 2`: a two-letter option after one
+      dash may be read as `-t -p`.
+- [ ] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
+      `tsconfig-paths`. Build, then look for `require("@app/` in `dist/main.js`.
+- [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
+- [ ] **Which port does the app use when `APP_PORT` is unset?**
+- [ ] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
+      the last, short page end the loop?
+- [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
+- [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
+      It allows any origin. Connect with no token and send `events`.
+- [ ] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
+      `deleteApiKeyById` off the wire.
 
 ## Upgrade
 
