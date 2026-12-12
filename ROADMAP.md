@@ -72,10 +72,11 @@ Found by reading the code, not by running it. Most important first.
       fee, and a ccxt status with no match (for example "rejected") becomes `undefined`.
       An order with no fee is now saved with a `null` fee; an order whose status has no match
       is left out of the sync and logged.
-- [ ] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
-      was tried; the count is what `createMany` inserted.
-- [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
-      with `@Body('field')`; give `POST /order/sync` a DTO.
+- [x] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
+      was tried; the count is what `createMany` inserted. Both now describe the orders really
+      inserted (`createManyAndReturn`); an order skipped as a duplicate is reported as skipped.
+- [x] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
+      with `@Body('field')`; give `POST /order/sync` a DTO. Now `SyncOrdersDto`.
 - [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
       `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
       60; `fetchOrders` passes seconds where milliseconds are expected.

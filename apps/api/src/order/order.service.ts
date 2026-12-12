@@ -363,30 +363,40 @@ export class OrderService {
             },
           );
 
-          const response = {
+          return zip(
+            of(skippedOrders),
+            from(
+              // Insert the orders and get back the ones really inserted: an
+              // order stored since the check above (by a sync running at the
+              // same time) is skipped as a duplicate, not saved
+              this.prisma.order.createManyAndReturn({
+                data: dtos,
+                skipDuplicates: true,
+                select: { orderId: true },
+              }),
+            ),
+            of(dtos.map((dto) => dto.orderId)),
+          );
+        }),
+        map(([skippedOrders, createdOrders, triedOrderIds]) => {
+          // The saved list and count describe the same orders: those inserted
+          const savedOrders = createdOrders.map((o) => o.orderId);
+          const saved = new Set(savedOrders);
+          // The orders tried but not inserted were already stored: skipped
+          triedOrderIds
+            .filter((orderId) => !saved.has(orderId))
+            .forEach((orderId) => skippedOrders.push(orderId));
+
+          return {
             saved: {
-              orders: Object.keys(allOrdersDict),
-              count: Object.keys(allOrdersDict).length,
+              orders: savedOrders,
+              count: savedOrders.length,
             },
             skipped: {
               orders: skippedOrders,
               count: skippedOrders.length,
             },
           };
-
-          return zip(
-            of(response),
-            from(
-              this.prisma.order.createMany({
-                data: dtos,
-                skipDuplicates: true,
-              }),
-            ),
-          );
-        }),
-        map(([response, createdOrders]) => {
-          response.saved.count = createdOrders.count;
-          return response;
         }),
         tap(() =>
           this.logger.log(

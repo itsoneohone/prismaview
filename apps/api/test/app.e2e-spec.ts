@@ -689,6 +689,77 @@ describe('App e2e', () => {
           userId,
         });
       });
+
+      // The body is validated by SyncOrdersDto: a bad value answers 400 with
+      // the usual validation error body, and the sync is not called
+      it.each([
+        ['syncMode', { syncMode: 'SOMETIMES' }],
+        ['syncMode', { syncMode: undefined }],
+        ['startDate', { syncMode: SyncMode.RECENT, startDate: 'not-a-date' }],
+        ['endDate', { syncMode: SyncMode.RECENT, endDate: 'not-a-date' }],
+        ['startDate', { syncMode: SyncMode.RANGE, endDate: '2024-01-01' }],
+        ['endDate', { syncMode: SyncMode.RANGE, startDate: '2024-01-01' }],
+      ])(
+        'answers 400 naming %s for the body %j',
+        async (field, body: Record<string, unknown>) => {
+          const userId: number = await pactum
+            .spec()
+            .get('/user/me')
+            .withBearerToken('$S{accessToken}')
+            .expectStatus(HttpStatus.OK)
+            .returns('id');
+          const key = await prisma.accessKey.create({
+            data: AccessKeyStub(userId),
+          });
+
+          const res = await pactum
+            .spec()
+            .post('/order/sync')
+            .withBearerToken('$S{accessToken}')
+            .withBody({ accessKeyId: key.id, ...body })
+            .expectStatus(HttpStatus.BAD_REQUEST)
+            .returns('res.body');
+
+          expect(res.message).toEqual([
+            { field, error: expect.arrayContaining([expect.any(String)]) },
+          ]);
+          expect(syncOrdersSpy).not.toHaveBeenCalled();
+        },
+      );
+
+      it('passes a valid RANGE body to the sync as dates', async () => {
+        const userId: number = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+        const key = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{accessToken}')
+          .withBody({
+            accessKeyId: String(key.id),
+            syncMode: SyncMode.RANGE,
+            startDate: '2024-01-01',
+            endDate: '2024-02-01T12:00:00.000Z',
+          })
+          .expectStatus(HttpStatus.CREATED)
+          .expectJson(syncResponse);
+
+        expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
+        const [calledUserId, calledKey, syncMode, startDate, endDate] =
+          syncOrdersSpy.mock.calls[0];
+        expect(calledUserId).toBe(userId);
+        expect(calledKey).toMatchObject({ id: key.id });
+        expect(syncMode).toBe(SyncMode.RANGE);
+        expect(startDate).toEqual(new Date('2024-01-01'));
+        expect(endDate).toEqual(new Date('2024-02-01T12:00:00.000Z'));
+      });
     });
 
     // An exchange order id is unique per user, not across users: the sync of

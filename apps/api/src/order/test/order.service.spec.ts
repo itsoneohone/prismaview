@@ -44,7 +44,13 @@ describe('OrderService', () => {
     order: DeepMockProxy<
       Pick<
         PrismaClient['order'],
-        'create' | 'createMany' | 'update' | 'findMany' | 'findFirst' | 'count'
+        | 'create'
+        | 'createMany'
+        | 'createManyAndReturn'
+        | 'update'
+        | 'findMany'
+        | 'findFirst'
+        | 'count'
       >
     >;
   };
@@ -348,7 +354,9 @@ describe('OrderService', () => {
           syncOrders: () => of([noFeeOrder, rejectedOrder, noStatusOrder]),
         } as unknown as CryptoExchange);
         prisma.order.findMany.mockResolvedValue([]);
-        prisma.order.createMany.mockResolvedValue({ count: 1 });
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'NO-FEE' },
+        ] as never);
       });
 
       it('saves an order without a fee and leaves out orders whose status has no match', async () => {
@@ -358,13 +366,55 @@ describe('OrderService', () => {
           await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
         );
 
-        expect(prisma.order.createMany).toHaveBeenCalledTimes(1);
-        const { data } = prisma.order.createMany.mock.calls[0][0];
+        expect(prisma.order.createManyAndReturn).toHaveBeenCalledTimes(1);
+        const { data } = prisma.order.createManyAndReturn.mock.calls[0][0];
         const saved = data as { orderId: string; fee: unknown }[];
         expect(saved.map((o) => o.orderId)).toEqual(['NO-FEE']);
         expect(saved[0].fee).toBeNull();
         expect(response.saved.orders).not.toContain('REJECTED');
         expect(response.saved.orders).not.toContain('NO-STATUS');
+      });
+    });
+
+    describe('response', () => {
+      const orders = ['A', 'B', 'C', 'D'].map((id) => ({
+        ...ccxtOrderStatic,
+        id,
+      }));
+
+      beforeEach(() => {
+        createSpy.mockReturnValue({
+          syncOrders: () => of(orders),
+        } as unknown as CryptoExchange);
+        // "A" was already stored before the sync
+        prisma.order.findMany.mockResolvedValue([
+          { id: 1, orderId: 'A' },
+        ] as never);
+        // "C" was stored by someone else between the check and the insert:
+        // the insert skips it as a duplicate
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'B' },
+          { orderId: 'D' },
+        ] as never);
+      });
+
+      it('lists and counts only the orders really saved, and reports the duplicates as skipped', async () => {
+        const stored = secretCipher.encrypt(plainSecret);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        const { data, skipDuplicates } =
+          prisma.order.createManyAndReturn.mock.calls[0][0];
+        expect(skipDuplicates).toBe(true);
+        expect((data as { orderId: string }[]).map((o) => o.orderId)).toEqual([
+          'B',
+          'C',
+          'D',
+        ]);
+        expect(response.saved).toEqual({ orders: ['B', 'D'], count: 2 });
+        expect(response.skipped).toEqual({ orders: ['A', 'C'], count: 2 });
       });
     });
   });
