@@ -27,6 +27,7 @@ Per-engineer state at the project root (`workstreams/`, `sessions/`, `collected/
      when relevant, matching the harness auto-memory pattern documented at
      https://code.claude.com/docs/en/memory#auto-memory. -->
 @.claude/memory/MEMORY.md
+@.claude/memory/project-context.md
 
 ### Artifacts naming
 
@@ -42,8 +43,11 @@ Resolve scope from the session marker, never from cwd. Workspace-scoped artefact
 ## Detailed Docs
 
 Reference files for on-demand context (load with `@`):
-- `.claude/docs/architecture.md` — project architecture and structure
-- `.claude/docs/conventions.md` — code style and patterns
+- `.claude/docs/index.md` — entry point to the reference documents
+- `.claude/docs/architecture.md` — the two entry points (HTTP server, command line), modules, how orders and prices reach the database, data model, CI
+- `.claude/docs/conventions.md` — tools and versions, style, the rules a change must respect, tests, commits
+
+Setup, running the app and the tests are in `README.md`; open work is in `ROADMAP.md`.
 
 ## Keeping docs in sync
 
