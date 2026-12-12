@@ -5,7 +5,7 @@ import { ConfigModule } from '@nestjs/config';
 
 jest.mock('../../prisma/prisma.service.ts');
 
-describe.only('SchedulerService', () => {
+describe('SchedulerService', () => {
   let service: SchedulerService;
   let prisma: PrismaService;
   beforeAll(async () => {
@@ -21,15 +21,5 @@ describe.only('SchedulerService', () => {
   it('bootstrap', () => {
     expect(prisma).toBeDefined();
     expect(service).toBeDefined();
-  });
-
-  describe('fetchOHLV()', () => {
-    beforeAll(async () => {
-      // await service.fetchOHLV();
-    });
-
-    it('should fetch open, high, low, close prices and volume', () => {
-      expect(true).toBeTruthy();
-    });
   });
 });

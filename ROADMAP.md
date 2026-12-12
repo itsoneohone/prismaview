@@ -114,15 +114,16 @@ Found by reading the code, not by running it. Most important first.
 
 - [x] **`order.service.spec.ts` has assertions that never run.** Several
       `expect(promise).resolves...` lines have no `await` or `return`.
-- [ ] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
+- [x] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
       for a method `SchedulerService` does not have.
-- [ ] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
+- [x] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
       their assertions, and one mocks the method it then asserts on.
-- [ ] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
+- [x] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
 - [ ] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
       the order sync and the price fetch, and one that checks no response carries a secret.
-- [ ] **`test/setup.ts` is empty**, and the unit tests pass `--experimental-vm-modules` with no
-      ES-module settings in the Jest config. Remove both or use them.
+- [x] **`test/setup.ts` is empty.** Removed, with its `globalSetup` setting. The Jest scripts
+      keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
+      require(esm), which needs `vm.SourceTextModule` and so needs the flag.
 
 ## Check
 

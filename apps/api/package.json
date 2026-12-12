@@ -143,7 +143,6 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node",
-    "globalSetup": "<rootDir>/test/setup.ts",
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/dist/"
