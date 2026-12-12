@@ -119,7 +119,7 @@ Found by reading the code, not by running it. Most important first.
 - [x] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
       their assertions, and one mocks the method it then asserts on.
 - [x] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
-- [ ] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
+- [x] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
       the order sync and the price fetch, and one that checks no response carries a secret.
 - [x] **`test/setup.ts` is empty.** Removed, with its `globalSetup` setting. The Jest scripts
       keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
