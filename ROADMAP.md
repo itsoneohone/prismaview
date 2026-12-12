@@ -54,10 +54,12 @@ Found by reading the code, not by running it. Most important first.
 - [x] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
       `orderId IN (...)` lookup) is not filtered by user, and `Order.orderId` is unique across
       all users. An order another user already stored is reported as "skipped" and never saved.
-- [ ] **The error filter may fail on errors that are not HTTP errors.**
+- [x] **The error filter may fail on errors that are not HTTP errors.**
       `GlobalExceptionFilter` calls `getStatus()` on everything it catches; a plain `Error`
       (the Kraken sync and the Binance credential check throw them) has none. Confirm with a
       request, then answer such errors with a 500.
+      Confirmed (the filter threw a `TypeError`); such errors are now logged and answered
+      with a generic 500.
 - [x] **Deleting an access key returns its secret to the caller.** `deleteApiKeyById` returns
       the whole row; only the route's 204 status keeps the secret off the wire. Return nothing,
       or strip the secret. Now returns nothing.
@@ -65,7 +67,7 @@ Found by reading the code, not by running it. Most important first.
       exchange client is built with `userId: undefined`. Now selects `userId`.
 - [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
-- [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
+- [x] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`). Now 403.
 - [x] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
       counts months from 0. Use the epoch. Now `new Date(0)`.
 - [x] **The sync mapper fails on some ccxt orders.** `fee.cost` throws when an order has no
