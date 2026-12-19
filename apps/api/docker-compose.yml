@@ -42,7 +42,7 @@ services:
       timeout: 5s
       retries: 5
   redis:
-    image: redis:7
+    image: redis:8
     restart: always
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     env_file:
