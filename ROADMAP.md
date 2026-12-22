@@ -112,17 +112,18 @@ Found by reading the code, not by running it. Most important first.
 
 ### Tests that cannot fail
 
-- [ ] **`order.service.spec.ts` has assertions that never run.** Several
+- [x] **`order.service.spec.ts` has assertions that never run.** Several
       `expect(promise).resolves...` lines have no `await` or `return`.
-- [ ] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
+- [x] **`scheduler.service.spec.ts` has a `describe.only`**, and a test that only asserts `true`
       for a method `SchedulerService` does not have.
-- [ ] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
+- [x] **`exchange.spec.ts` tests say one thing and check another.** Two test names contradict
       their assertions, and one mocks the method it then asserts on.
-- [ ] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
-- [ ] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
+- [x] **`simple.service.spec.ts` tests a sample service** that no module uses. Remove it.
+- [x] **Add unit tests** for `AuthService`, `JwtStrategy`, `JwtGuard`, `AccessKeyOwnerGuard`,
       the order sync and the price fetch, and one that checks no response carries a secret.
-- [ ] **`test/setup.ts` is empty**, and the unit tests pass `--experimental-vm-modules` with no
-      ES-module settings in the Jest config. Remove both or use them.
+- [x] **`test/setup.ts` is empty.** Removed, with its `globalSetup` setting. The Jest scripts
+      keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
+      require(esm), which needs `vm.SourceTextModule` and so needs the flag.
 
 ## Check
 
@@ -142,8 +143,10 @@ Found by reading the code, not by running it. Most important first.
 
 - [ ] **Does the `-tp` option parse?** Run `cli:start -tp 2`: a two-letter option after one
       dash may be read as `-t -p`.
-- [ ] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
+- [x] **Does the built app find its imports?** `app:prod:start` runs `node dist/main` without
       `tsconfig-paths`. Build, then look for `require("@app/` in `dist/main.js`.
+      Yes (2026-12-12): after `app:build`, no file in `dist` requires a path alias or `src/...`;
+      the Nest build rewrites them to relative paths (74 files with relative requires, 0 with aliases).
 - [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
 - [ ] **Which port does the app use when `APP_PORT` is unset?**
 - [ ] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
@@ -151,8 +154,9 @@ Found by reading the code, not by running it. Most important first.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
-- [ ] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
+- [x] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
       `deleteApiKeyById` off the wire.
+      No longer matters: since pull request 72, `deleteApiKeyById` returns nothing.
 
 ## Upgrade
 

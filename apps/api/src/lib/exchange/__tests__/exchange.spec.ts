@@ -8,7 +8,7 @@ import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';
 
 describe('Exchanges', () => {
   describe('ExchangeFactory', () => {
-    it('should throw an error when requesting an exchange that is not supported', () => {
+    it('should create a KrakenExchange when requesting KRAKEN', () => {
       const exchangeData: GetExchangeDto = {
         userId: 1,
         accessKeyId: 1,
@@ -84,7 +84,6 @@ describe('Exchanges', () => {
 
   describe('KrakenExchange', () => {
     let krakenExchange: KrakenExchange;
-    let validateCredentialsSpy;
 
     beforeEach(() => {
       const exchangeData: GetExchangeDto = {
@@ -95,23 +94,23 @@ describe('Exchanges', () => {
         secret: faker.string.alphanumeric({ length: 24 }),
       };
       krakenExchange = new KrakenExchange(exchangeData);
-
-      // Mock validateCredentials from the start to avoid external API calls
-      validateCredentialsSpy = jest.spyOn(
-        krakenExchange,
-        'validateCredentials',
-      );
-      validateCredentialsSpy.mockImplementation(() => Promise.resolve(false));
     });
 
-    afterAll(() => {
-      if (validateCredentialsSpy) {
-        validateCredentialsSpy.mockImplementation(() => Promise.resolve(false));
-      }
+    afterEach(() => {
+      jest.restoreAllMocks();
     });
 
     it('should return false if the credentials are invalid', async () => {
-      await expect(krakenExchange.validateCredentials()).resolves.toBeFalsy();
+      // Stub the underlying ccxt call so no network request is made: the
+      // exchange refuses the credentials with an authentication error.
+      const tokenSpy = jest
+        .spyOn(krakenExchange.exchange, 'privatePostGetWebSocketsToken')
+        .mockRejectedValue(
+          new AuthenticationError('kraken {"error":["EAPI:Invalid key"]}'),
+        );
+
+      await expect(krakenExchange.validateCredentials()).resolves.toBe(false);
+      expect(tokenSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -133,7 +132,7 @@ describe('Exchanges', () => {
       jest.restoreAllMocks();
     });
 
-    it('should throw an error if the credentials are invalid', async () => {
+    it('should return false if the credentials are invalid', async () => {
       // Stub the underlying ccxt call so no network request is made: the
       // exchange refuses the credentials with an authentication error.
       const tokenSpy = jest
@@ -144,7 +143,7 @@ describe('Exchanges', () => {
           ),
         );
 
-      await expect(bitstampExchange.validateCredentials()).resolves.toBeFalsy();
+      await expect(bitstampExchange.validateCredentials()).resolves.toBe(false);
       expect(tokenSpy).toHaveBeenCalledTimes(1);
     });
   });
