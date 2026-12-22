@@ -257,3 +257,35 @@ describe('ccxtToCreateOrderDbDto', () => {
     expect(createOrderDbDto.rawData).toEqual(ccxtOrder);
   });
 });
+
+describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
+  const accessKeyId = 1;
+
+  it.each([
+    ['no fee', undefined],
+    ['a null fee', null],
+    ['a fee without a cost', {}],
+  ])('maps an order with %s to an order without a fee', (_, fee) => {
+    const ccxtOrder = { ...ccxtOrderStatic, fee };
+
+    const createOrderDbDto = ccxtToCreateOrderDbDto(
+      userId,
+      accessKeyId,
+      ccxtOrder,
+    );
+
+    expect(createOrderDbDto.fee).toBeNull();
+    expect(createOrderDbDto.orderId).toEqual(ccxtOrder.id);
+  });
+
+  it.each(['rejected', 'unknown', undefined, null])(
+    'refuses to map an order whose ccxt status (%s) has no match',
+    (status) => {
+      const ccxtOrder = { ...ccxtOrderStatic, status };
+
+      expect(() =>
+        ccxtToCreateOrderDbDto(userId, accessKeyId, ccxtOrder),
+      ).toThrow(/status/);
+    },
+  );
+});

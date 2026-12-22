@@ -2,7 +2,9 @@ import { DECIMAL_ROUNDING, Decimal } from 'src/shared/utils/amounts';
 import {
   getTickerSymbols,
   calculateOrderAmounts,
+  toOrderStatus,
 } from 'src/order/common/utils';
+import { OrderStatusEnum } from '@/generated/prisma/client';
 
 describe('calculateOrderAmounts()', () => {
   let inputFilled;
@@ -79,5 +81,30 @@ describe('getSymbolCurrencies', () => {
     expect(returnedQuote).toEqual(quote);
     expect(returnedCurrency).toEqual(currency);
     expect(returnedCurrency).toEqual(returnedQuote);
+  });
+});
+
+describe('toOrderStatus()', () => {
+  it.each([
+    ['open', OrderStatusEnum.OPEN],
+    ['closed', OrderStatusEnum.CLOSED],
+    ['canceled', OrderStatusEnum.CANCELED],
+    ['expired', OrderStatusEnum.EXPIRED],
+    ['pending', OrderStatusEnum.PENDING],
+    ['CLOSED', OrderStatusEnum.CLOSED],
+  ])('maps the ccxt status "%s" to %s', (ccxtStatus, expected) => {
+    expect(toOrderStatus(ccxtStatus)).toEqual(expected);
+  });
+
+  it.each([
+    'rejected',
+    'cancelled',
+    'partially_filled',
+    '',
+    undefined,
+    null,
+    5,
+  ])('answers null for a ccxt status with no match (%s)', (ccxtStatus) => {
+    expect(toOrderStatus(ccxtStatus)).toBeNull();
   });
 });

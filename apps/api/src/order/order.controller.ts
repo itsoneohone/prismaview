@@ -6,7 +6,6 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -17,8 +16,7 @@ import { GetAccessKeyFromReq } from 'src/access-key/decorators';
 import { AccessKeyOwnerGuard } from 'src/access-key/guards';
 import { GetUserFromJwt } from 'src/auth/decorators';
 import { PaginateDto } from 'src/shared/dto';
-import { SyncMode } from 'src/lib/exchange/exchange.base';
-import { CreateOrderDto, UpdateOrderDto } from 'src/order/dto';
+import { CreateOrderDto, SyncOrdersDto, UpdateOrderDto } from 'src/order/dto';
 import { OrderService } from 'src/order/order.service';
 import { SerializedUser } from '@user/types';
 
@@ -69,19 +67,14 @@ export class OrderController {
   syncOrders(
     @GetUserFromJwt('id') userId: number,
     @GetAccessKeyFromReq() accessKey: AccessKey,
-    @Body('accessKeyId', ParseIntPipe) accessKeyId: number,
-    @Body('syncMode') syncMode: SyncMode,
-    @Body('startDate') startDate: string,
-    @Body('endDate') endDate: string,
+    @Body() dto: SyncOrdersDto,
   ) {
-    const startDateObj = new Date(startDate);
-    const endDateObj = new Date(endDate);
     return this.orderService.syncOrders(
       userId,
       accessKey,
-      syncMode,
-      startDateObj,
-      endDateObj,
+      dto.syncMode,
+      dto.startDate ? new Date(dto.startDate) : undefined,
+      dto.endDate ? new Date(dto.endDate) : undefined,
     );
   }
 }

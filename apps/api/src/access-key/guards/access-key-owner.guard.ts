@@ -29,6 +29,8 @@ export class AccessKeyOwnerGuard implements CanActivate {
           key: true,
           secret: true,
           exchange: true,
+          // The exchange client built from this key needs its user
+          userId: true,
         },
         where: {
           userId: user.id,

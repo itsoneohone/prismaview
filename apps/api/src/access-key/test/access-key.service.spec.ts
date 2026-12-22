@@ -310,11 +310,13 @@ describe('AccessKeyService', () => {
           isDeleted: true,
         },
       });
-      expect(prismaFn).toHaveReturnedWith(deletedAccessKey);
+      expect(prismaFn).toHaveReturnedWith(
+        expect.objectContaining({ isDeleted: true }),
+      );
     });
 
-    it('should return the deleted Api key of the user', () => {
-      expect(deletedAccessKey.isDeleted).toEqual(true);
+    it('should return nothing, so not the secret', () => {
+      expect(deletedAccessKey).toBeUndefined();
     });
 
     it("should clear the user's cached access key lists", () => {
@@ -329,12 +331,16 @@ describe('AccessKeyService', () => {
         resetCache();
       });
 
-      it('should still return the deleted API key', async () => {
+      it('should still delete the API key', async () => {
         failCache();
+        (prismaService.accessKey.update as jest.Mock).mockClear();
 
-        const result = await service.deleteApiKeyById(user.id, accessKeyId);
-
-        expect(result.isDeleted).toEqual(true);
+        await expect(
+          service.deleteApiKeyById(user.id, accessKeyId),
+        ).resolves.toBeUndefined();
+        expect(prismaService.accessKey.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { isDeleted: true } }),
+        );
       });
     });
   });
