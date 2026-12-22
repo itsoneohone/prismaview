@@ -176,19 +176,35 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - a key that fails them gets a 403 naming the permission to turn off, and no order is
         fetched or saved;
       - a unit test covers both outcomes.
-- [ ] **Refuse Binance and Bitstamp keys until their order sync exists.** Neither has a
-      working sync: Bitstamp has no `syncOrders`, and Binance's throws "Implementation missing". Their key checks are
-      also wrong. Binance's `validateCredentials` calls `fetchStatus`, a public call that
-      never uses the key, so every key passes it; and a read-only Binance key can read the
-      balance (the code's own comment says so), so a real key is always refused. Bitstamp
-      uses its WebSocket token and the balance, the same gap as Kraken.
+- [ ] **Binance: check the key's own permissions.** Today no real Binance key can be added.
+      `validateCredentials` calls `fetchStatus`, a public call that never uses the key, so
+      it proves nothing. And the balance check refuses every working key, because even a
+      read-only Binance key can read the balance (the code's own comment says so). Binance
+      can say what a key may do: `GET /sapi/v1/account/apiRestrictions`, which ccxt 4.5.96
+      exposes as `sapiGetAccountApiRestrictions`. So no trial calls are needed.
 
       Done when:
-      - creating a key for Binance or Bitstamp answers 400 "Order sync is not supported for
-        this exchange yet", without calling the exchange;
-      - Kraken keys are unaffected, and the price fetch (which uses the server's own keys)
-        still builds all three exchanges;
-      - unit tests cover both refusals.
+      - the key check calls that endpoint, and accepts the key only if reading is on and
+        every permission that can trade, withdraw or move funds is off. The field names
+        come from Binance's docs or a recorded real response, not from memory;
+      - the 403 names each permission to turn off;
+      - the balance check and `fetchStatus` are gone from the Binance key check;
+      - unit tests with ccxt mocked cover a read-only key (accepted), one with trading on,
+        one with withdrawals on, and a wrong key.
+- [ ] **Bitstamp: refuse a key that can do more than read trades.** Its check has the same
+      gap as Kraken's: the WebSocket token proves the key is real, and the balance is the
+      only permission it refuses. Bitstamp has no call that lists a key's permissions, so
+      use the Kraken approach: calls that must come back "permission denied". ccxt maps
+      Bitstamp's "No permission found" to `PermissionDenied`.
+
+      Done when:
+      - the calls are chosen from Bitstamp's API docs, one per permission that can trade,
+        withdraw or move funds, each harmless if it does succeed (as with Kraken's
+        `CancelOrder` with an id that cannot exist), and listed here with the permission
+        each one checks;
+      - a key that works is shown by a call that reads the user's trades
+        (`user_transactions`), not the WebSocket token;
+      - the same pass rule, 403 wording and unit tests as the Kraken item.
 - [ ] **One list of the exchange calls the app may make.** Make the promise something CI
       checks: a new kind of call (placing an order, say) should need a reviewed change to
       one list.
@@ -308,13 +324,27 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 
 ## Build
 
-- [ ] Nothing listed yet.
+- [ ] **Binance order sync.** `BinanceExchange.syncOrders` throws "Implementation missing".
+      Open question first: Binance's `allOrders` and `myTrades` need a symbol on every call,
+      so a sync must know which markets the user traded. Decide how (every market with the
+      user's assets, a list the user gives, or another source) before building.
+
+      Done when:
+      - `POST /order/sync` with a Binance key saves the user's orders, with the same
+        duplicate handling, fee and status mapping as Kraken;
+      - it stays within Binance's request-weight limits;
+      - unit tests with ccxt mocked cover paging and a market with no orders.
+- [ ] **Bitstamp order sync.** `BitstampExchange` has no `syncOrders`. ccxt has no order
+      history for Bitstamp (`fetchOrders` and `fetchClosedOrders` are undefined); it has the
+      user's trades (`fetchMyTrades`, through `user_transactions`). Open question first: store
+      Bitstamp trades as orders, or add trades to the model.
+
+      Done when:
+      - `POST /order/sync` with a Bitstamp key saves the user's history, as decided;
+      - unit tests with ccxt mocked cover paging and an empty history.
 
 ## Ideas
 
-- **Binance's key-restrictions call, when Binance sync is built.** Binance may have a call
-  that returns a key's own permissions (reading, trading, withdrawals, IP limit), which
-  would replace trying calls that should fail. Not checked yet.
 - **Kraken's other permissions** (Deposit, Earn, Export data, Query open orders & trades):
   decide whether a key with them should be refused too. None lets anyone trade or withdraw.
 - **Kraken's withdrawal calls are deprecated.** `WithdrawStatus` "will remain active but will
