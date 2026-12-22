@@ -46,8 +46,9 @@ Found while reviewing the dependency update of December 2026. None was caused by
 
 Found by reading the code, not by running it. Most important first.
 
-- [ ] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
+- [x] **Users' exchange secrets are stored as plain text.** `access_key.secret` is a plain
       text column and nothing in `src` encrypts it. Decide whether to encrypt it at rest.
+      Now encrypted with AES-256-GCM under `ACCESS_KEY_ENCRYPTION_KEY`.
 - [x] **A deleted access key can still sync orders.** `AccessKeyOwnerGuard` looks the key up
       without `isDeleted: false`, so `POST /order/sync` accepts a key the user deleted.
 - [x] **The order sync can skip a user's orders.** Its duplicate check (`OrderService`, the
@@ -62,7 +63,7 @@ Found by reading the code, not by running it. Most important first.
       or strip the secret.
 - [ ] **The access-key guard drops the user id.** Its `select` leaves out `userId`, so the
       exchange client is built with `userId: undefined`.
-- [ ] **Decide whether the playground stays in the running app.** `/playground/*` calls live
+- [x] **Decide whether the playground stays in the running app.** `/playground/*` calls live
       exchanges with the environment's keys, from GET routes that read a request body.
 - [ ] **A non-admin on an admin route gets 401, not 403** (`JwtGuard`).
 - [ ] **The sync's "from the start" date is 1 February 1970, local time.** `new Date(1970, 1, 1)`
@@ -73,7 +74,7 @@ Found by reading the code, not by running it. Most important first.
       was tried; the count is what `createMany` inserted.
 - [ ] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
       with `@Body('field')`; give `POST /order/sync` a DTO.
-- [ ] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
+- [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
       `sleep(500)` in `paginate` is not awaited; `paginate2` waits 10 minutes while its log says
       60; `fetchOrders` passes seconds where milliseconds are expected.
 - [ ] **`ExchangeFactory.create` has no fallback.** An unknown exchange name ends in

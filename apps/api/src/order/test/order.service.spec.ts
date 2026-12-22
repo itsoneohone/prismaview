@@ -1,5 +1,6 @@
 import { HttpModule } from '@nestjs/axios';
-import { ConfigModule } from '@nestjs/config';
+import { HttpException } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PaginateDto } from '@shared/dto';
 import { SEARCH_LIMIT } from '@shared/utils/search';
@@ -16,6 +17,22 @@ import {
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
+import { of } from 'rxjs';
+import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
+import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
+import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
+import { ExchangeFactory } from '@lib/exchange/exchange.factory';
+import { SyncMode } from '@lib/exchange/exchange.base';
+import { CryptoExchange } from '@lib/exchange/types';
+
+// The cipher with the test key, whatever the environment holds
+const secretCipher = new SecretCipherService({
+  get: (name: string) =>
+    name === ACCESS_KEY_ENCRYPTION_KEY
+      ? TEST_ACCESS_KEY_ENCRYPTION_KEY
+      : undefined,
+} as unknown as ConfigService);
 
 describe('OrderService', () => {
   let service: OrderService;
@@ -24,13 +41,20 @@ describe('OrderService', () => {
   // Prisma's groupBy types (jest-mock-extended >= 4.0.2).
   let prisma: {
     order: DeepMockProxy<
-      Pick<PrismaClient['order'], 'create' | 'update' | 'findMany' | 'count'>
+      Pick<
+        PrismaClient['order'],
+        'create' | 'update' | 'findMany' | 'findFirst' | 'count'
+      >
     >;
   };
 
   beforeEach(async () => {
     const module = await Test.createTestingModule({
-      providers: [OrderService, PrismaService],
+      providers: [
+        OrderService,
+        PrismaService,
+        { provide: SecretCipherService, useValue: secretCipher },
+      ],
       imports: [ConfigModule.forRoot(), HttpModule],
     })
       .overrideProvider(PrismaService)
@@ -208,5 +232,75 @@ describe('OrderService', () => {
         hasMore: true,
       });
     });
+  });
+
+  describe('syncOrders()', () => {
+    const plainSecret = 'the-exchange-secret';
+    const accessKey = (secret: string): AccessKey => ({
+      id: 7,
+      name: 'my key',
+      key: 'the-exchange-key',
+      secret,
+      exchange: ExchangeNameEnum.KRAKEN,
+      isDeleted: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      userId,
+    });
+    let createSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      prisma.order.findFirst.mockResolvedValue(null);
+      // No exchange is reached: the factory returns a stub client
+      createSpy = jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
+        syncOrders: () => of([]),
+      } as unknown as CryptoExchange);
+    });
+
+    afterEach(() => {
+      createSpy.mockRestore();
+    });
+
+    it('builds the exchange client with the decrypted secret', async () => {
+      const stored = secretCipher.encrypt(plainSecret);
+
+      await service.syncOrders(userId, accessKey(stored), SyncMode.RECENT);
+
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accessKeyId: 7,
+          userId,
+          key: 'the-exchange-key',
+          secret: plainSecret,
+        }),
+      );
+    });
+
+    it.each([
+      ['plain text', plainSecret],
+      [
+        'encrypted with another key',
+        new SecretCipherService({
+          get: () => Buffer.alloc(32, 9).toString('base64'),
+        } as unknown as ConfigService).encrypt(plainSecret),
+      ],
+    ])(
+      'answers with an HTTP error, without the stored value, when the secret is %s',
+      async (_, stored) => {
+        const error = await service
+          .syncOrders(userId, accessKey(stored), SyncMode.RECENT)
+          .then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+
+        expect(error).toBeInstanceOf(HttpException);
+        expect(
+          JSON.stringify((error as HttpException).getResponse()),
+        ).not.toContain(stored);
+        expect(createSpy).not.toHaveBeenCalled();
+      },
+    );
   });
 });

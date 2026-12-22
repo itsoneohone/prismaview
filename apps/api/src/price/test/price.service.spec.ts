@@ -1,4 +1,3 @@
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { Decimal } from '@prisma/client/runtime/client';
 import { CreatePriceDto } from '@price/dto';
@@ -18,17 +17,27 @@ describe('PriceService', () => {
 
   beforeEach(async () => {
     const module = await Test.createTestingModule({
-      providers: [PriceService, PrismaService, ConfigService],
+      // No ConfigService and no exchange credentials: market data is public.
+      providers: [PriceService, PrismaService],
     })
       .overrideProvider(PrismaService)
       .useValue(mockDeep<PrismaClient>())
-      // The constructor only needs placeholder exchange credentials.
-      .overrideProvider(ConfigService)
-      .useValue({ getOrThrow: (key: string) => `test-${key}` })
       .compile();
 
     service = module.get(PriceService);
     prisma = module.get(PrismaService);
+  });
+
+  describe('constructor', () => {
+    it.each(['binanceExchange', 'bitstampExchange', 'krakenExchange'])(
+      'builds the %s client without credentials',
+      (client) => {
+        const exchange = service[client].exchange;
+        expect(exchange).toBeDefined();
+        expect(exchange.apiKey).toBeFalsy();
+        expect(exchange.secret).toBeFalsy();
+      },
+    );
   });
 
   describe('createPrice()', () => {

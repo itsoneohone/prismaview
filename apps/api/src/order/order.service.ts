@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -18,11 +19,36 @@ import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
+import { SecretCipherService } from '@access-key/secret-cipher.service';
 
 @Injectable()
 export class OrderService {
   private logger = new Logger(OrderService.name);
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private cipher: SecretCipherService,
+  ) {}
+
+  /**
+   * Decrypt the stored secret of an access key. A secret that cannot be read (stored as plain
+   * text before encryption, or under another key) is answered with an HTTP error that does not
+   * include the stored value.
+   *
+   * @param accessKey
+   * @returns the plain secret
+   */
+  private _decryptAccessKeySecret(accessKey: AccessKey): string {
+    try {
+      return this.cipher.decrypt(accessKey.secret);
+    } catch {
+      this.logger.error(
+        `The secret of access key "#${accessKey.id}" cannot be decrypted`,
+      );
+      throw new InternalServerErrorException(
+        'The secret of this access key cannot be read. Delete the access key and add it again.',
+      );
+    }
+  }
 
   /**
    * Get the order of the user using its Id or throw an error
@@ -254,7 +280,10 @@ export class OrderService {
     startDate?: Date,
     endDate?: Date,
   ) {
-    const exchange = getCryptoExchange(accessKey);
+    const exchange = getCryptoExchange(
+      accessKey,
+      this._decryptAccessKeySecret(accessKey),
+    );
     const { startDateObj, endDateObj } = await this._getSyncDateRange(
       userId,
       accessKey,

@@ -29,7 +29,6 @@
       "@events/*": ["./src/events/*"],
       "@lib/*": ["./src/lib/*"],
       "@order/*": ["./src/order/*"],
-      "@playground/*": ["./src/playground/*"],
       "@price/*": ["./src/price/*"],
       "@prismaModule/*": ["./src/prisma/*"],
       "@scheduler/*": ["./src/scheduler/*"],

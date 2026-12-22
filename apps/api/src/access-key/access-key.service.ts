@@ -19,6 +19,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { clearPVUserCache } from 'src/shared/cache';
 import { ACCESS_KEY_ROUTE } from 'src/access-key/access-key.constants';
+import { SecretCipherService } from 'src/access-key/secret-cipher.service';
 
 @Injectable()
 export class AccessKeyService {
@@ -27,6 +28,7 @@ export class AccessKeyService {
   constructor(
     private prisma: PrismaService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private cipher: SecretCipherService,
   ) {}
 
   /**
@@ -121,11 +123,13 @@ export class AccessKeyService {
     userId: number,
     dto: CreateAccessKeyDto,
   ): Promise<AccessKey> {
+    // The credential check uses the secret from the request; only the encrypted form is stored
     await this.validateApiCredentials(userId, dto);
 
     const accessKey = await this.prisma.accessKey.create({
       data: {
         ...dto,
+        secret: this.cipher.encrypt(dto.secret),
         userId,
       },
     });

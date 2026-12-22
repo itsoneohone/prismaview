@@ -48,8 +48,10 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   `Decimal(20,8)` (`fee` `Decimal(16,8)`), and new code builds amounts with Prisma's `Decimal`
   (the order sync still passes ccxt's numbers straight to the columns).
   Timestamps are `BigInt`.
-- **Never return an access key's secret** from the API. Note that `deleteApiKeyById` returns it
-  to its caller; only the 204 route hides it.
+- **Never return an access key's secret** from the API, and store it only encrypted: it is
+  encrypted only in `AccessKeyService` create and decrypted only in the order sync, through
+  `SecretCipherService`. (`deleteApiKeyById` returns the row, with the encrypted secret, to its
+  caller; the route answers 204.)
 - **New routes are protected by default** (global `JwtGuard`); mark a route `@PublicRoute()`
   only when it must be open, and use `@AdminRoute()` for admin-only routes.
 - **Validate input with DTOs** (class-validator, class-transformer `@Type` for query numbers);
@@ -69,12 +71,13 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - Unit tests mock Prisma one of two ways: `mockDeep<PrismaClient>()` from jest-mock-extended
   given with `useValue`, or `jest.mock('.../prisma/prisma.service.ts')`, which picks up
   `src/prisma/__mocks__/prisma.service.ts`. Test data comes from `stubs/` folders (faker).
-- End-to-end: `test/app.e2e-spec.ts`, run with `test:e2e:run` against a real PostgreSQL and
+- End-to-end: `test/app.e2e-spec.ts` (and `test/access-key-encryption-key.e2e-spec.ts`, the
+  start-time check of the encryption key), run with `test:e2e:run` against a real PostgreSQL and
   Redis. It boots the HTTP app from `appMetadata`, calls it over HTTP with pactum, and empties
   the user, user setting, access key and order tables first. **It refuses to run unless the
   database in `DATABASE_URL` ends in `_test`.** It stubs the exchange credential check.
-  It reads `apps/api/.env.test` (copy `.env.test.example`), which must also hold the six
-  exchange key variables, because the app does not start without them.
+  It reads `apps/api/.env.test` (copy `.env.test.example`), which must also hold
+  `ACCESS_KEY_ENCRYPTION_KEY`, because the app does not start without it.
 - No coverage threshold is set; `test:cov` reports coverage.
 
 ## Git Workflow

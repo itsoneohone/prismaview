@@ -37,3 +37,9 @@ export const accessKeyStubStatic2 = AccessKeyStub(
   createAccessKeyDtoStubStatic2,
 );
 export const accessKeyStubs = [accessKeyStubStatic, accessKeyStubStatic2];
+
+// A made-up encryption key for the tests (the base64 of 32 bytes). Unit tests get no
+// environment in CI, so specs that need a SecretCipherService build it with this key.
+export const TEST_ACCESS_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString(
+  'base64',
+);
