@@ -13,6 +13,9 @@ const exchangeClasses = {
 export class ExchangeFactory {
   static create(exchangeDto: GetExchangeDto): CryptoExchange {
     const ExchangeClass = exchangeClasses[exchangeDto.exchange];
+    if (!ExchangeClass) {
+      throw new Error(`Unsupported exchange: ${String(exchangeDto.exchange)}`);
+    }
     const exchange = new ExchangeClass(exchangeDto);
 
     switch (exchangeDto.exchange) {

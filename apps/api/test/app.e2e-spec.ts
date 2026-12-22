@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
-import { HttpStatus } from '@nestjs/common';
+import { HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@/generated/prisma/client';
 import { INestApplication } from '@nestjs/common';
 import { AuthDto } from '@auth/dto';
@@ -17,6 +17,8 @@ import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { OrderService } from '@order/order.service';
+import { UserService } from '@user/user.service';
+import { PriceService } from '@price/price.service';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { of } from 'rxjs';
 import {
@@ -111,6 +113,16 @@ describe('App e2e', () => {
     it('should be defined', () => {
       expect(app).toBeDefined();
     });
+
+    // Each service is provided by its own module only, so the app holds one
+    // instance of it
+    it.each([
+      ['OrderService', OrderService],
+      ['UserService', UserService],
+      ['PriceService', PriceService],
+    ])('should hold a single %s', (_name, service) => {
+      expect(app.get(service, { strict: false, each: true })).toHaveLength(1);
+    });
   });
 
   describe('Status', () => {
@@ -187,7 +199,71 @@ describe('App e2e', () => {
           .expectBodyContains(dto.email)
           .stores('userId', 'id');
       });
+
+      it('answers 403 to a signed-in user who is not an admin on an admin route', () => {
+        return pactum
+          .spec()
+          .get('/user/all')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.FORBIDDEN);
+      });
+
+      it('still answers 401 to a request with no token on an admin route', () => {
+        return pactum
+          .spec()
+          .get('/user/all')
+          .expectStatus(HttpStatus.UNAUTHORIZED);
+      });
     });
+  });
+
+  describe('Error filter', () => {
+    let errorLogSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      errorLogSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['a plain Error', () => new Error('internal detail: db at 10.0.0.1')],
+      [
+        'a Prisma error other than P2002',
+        () =>
+          new Prisma.PrismaClientKnownRequestError(
+            'internal detail: record to update not found',
+            { code: 'P2025', clientVersion: 'test' },
+          ),
+      ],
+    ])(
+      'answers %s with a generic 500 and logs it',
+      async (_name, makeError) => {
+        const error = makeError();
+        jest.spyOn(UserService.prototype, 'getMe').mockRejectedValue(error);
+
+        const res = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+          .returns(({ res }) => res);
+
+        expect(res.body).toEqual({
+          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+          message: 'Internal server error',
+        });
+        expect(JSON.stringify(res.body)).not.toContain('internal detail');
+        expect(errorLogSpy).toHaveBeenCalledWith(
+          expect.stringContaining('internal detail'),
+          expect.anything(),
+        );
+      },
+    );
   });
 
   describe('AccessKey', () => {

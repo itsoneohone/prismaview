@@ -100,7 +100,8 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 
 - Throw Nest's built-in HTTP exceptions (`NotFoundException`, `ForbiddenException`,
   `BadRequestException`).
-- Validation errors and unique-key violations answer 400 with `{ message: [{ field, error: [...] }] }`.
+- Validation errors and unique-key violations answer 400 with `{ message: [{ field, error: [...] }] }`;
+  any other error that is not an HTTP exception is logged and answers 500.
 - Log with a per-class `new Logger(ClassName.name)`.
 
 ## File Organization

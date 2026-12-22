@@ -3,6 +3,8 @@ import {
   Catch,
   ExceptionFilter,
   HttpException,
+  HttpStatus,
+  Logger,
 } from '@nestjs/common';
 
 /**
@@ -15,9 +17,15 @@ import {
  *
  * The filter ensures all exceptions are properly formatted with appropriate HTTP status
  * codes and response structures, maintaining consistency across the API.
+ *
+ * Anything that is still not an HttpException after the transformer (a plain Error,
+ * a Prisma error other than the ones transformed, ...) is logged with its stack and
+ * answered with a generic 500, so no internal detail reaches the client.
  */
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(GlobalExceptionFilter.name);
+
   constructor(
     private readonly ExceptionTransformer?: (exception: any) => HttpException,
   ) {}
@@ -30,10 +38,33 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       ? this.ExceptionTransformer(exception)
       : exception;
 
+    if (!(transformedException instanceof HttpException)) {
+      this.logger.error(
+        `Unhandled exception: ${describe(exception)}`,
+        exception instanceof Error ? exception.stack : undefined,
+      );
+      response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+        message: 'Internal server error',
+      });
+      return;
+    }
+
     const status = transformedException.getStatus();
 
     response.status(status).json({
-      ...transformedException.getResponse(),
+      ...(transformedException.getResponse() as object),
     });
+  }
+}
+
+function describe(exception: unknown): string {
+  if (exception instanceof Error) {
+    return `${exception.name}: ${exception.message}`;
+  }
+  try {
+    return JSON.stringify(exception);
+  } catch {
+    return String(exception);
   }
 }

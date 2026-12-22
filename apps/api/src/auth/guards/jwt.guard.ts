@@ -1,8 +1,8 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
@@ -43,9 +43,10 @@ export class JwtGuard extends AuthGuard('jwt') implements CanActivate {
         const request = context.switchToHttp().getRequest() as Request;
         const user = request.user as User;
 
-        // If this is an admin route and the user doesn't have an ADMIN role, do not grant access
+        // If this is an admin route and the user doesn't have an ADMIN role, do not grant access.
+        // The user is authenticated, just not allowed: 403, not 401.
         if (isAdminRoute && user.role !== 'ADMIN') {
-          throw new UnauthorizedException('Reserved for admins.');
+          throw new ForbiddenException('Reserved for admins.');
         }
 
         // Grant access to an authenticated user or admin

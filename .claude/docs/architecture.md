@@ -73,7 +73,7 @@ strings (`BigInt.prototype.toJSON` is patched in `app.config.ts`).
 - The token payload is `{sub, email, role}`, signed with `JWT_SECRET` for `JWT_EXPIRES_IN`;
   there is no refresh token.
 - On each request `JwtStrategy` reads the user again from the database, so the role is the
-  stored one, not the token's. `@AdminRoute()` restricts a route to admins (a non-admin gets 401).
+  stored one, not the token's. `@AdminRoute()` restricts a route to admins (a signed-in non-admin gets 403; a request without a valid token gets 401).
 - `@GetUserFromJwt('id')` gives a handler the signed-in user's id.
 
 **Access keys** (`src/access-key`). A user's exchange API key and secret. Creating one first
@@ -158,7 +158,9 @@ are public.
 
 **Errors.** Validation errors and unique-key violations (Prisma `P2002`) both answer 400 with
 a body whose `message` is a list `[{ field, error: [...] }]`, for example
-`{ "message": [{ "field": "email", "error": ["email already exists"] }], ... }`.
+`{ "message": [{ "field": "email", "error": ["email already exists"] }], ... }`. Any other error
+that is not an HTTP exception (a plain `Error`, another Prisma error) is logged and answers 500
+"Internal server error".
 
 ## Data Model
 

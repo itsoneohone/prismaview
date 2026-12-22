@@ -4,7 +4,7 @@ import { Decimal } from '@prisma/client/runtime/client';
 import { TickerSymbol } from '@/shared/constants';
 import { FiatCurrency } from '@/shared/constants/currency';
 import { createPair, isFiat } from '@/shared/utils/trading';
-import { calculateOhlcvTimeRange } from '@/shared/utils/time';
+import { calculateOhlcvTimeRange, parseDate, sleep } from '@/shared/utils/time';
 import { BinanceExchange } from 'src/lib/exchange/binance-exchange';
 import { BitstampExchange } from 'src/lib/exchange/bitstamp-exchange';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
@@ -14,11 +14,9 @@ import { getTickerSymbols } from 'src/order/common/utils';
 import { CreatePriceDto } from 'src/price/dto';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { uniq } from 'lodash';
-import { sleep } from 'pactum';
 import { FetchDirection } from '@/shared/constants/price';
 import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';
 import { getLogTraceID, logWithTraceID } from 'src/shared/utils/logging';
-import { parseDate } from '@/shared/utils/time';
 
 @Injectable()
 export class PriceService {
@@ -482,7 +480,7 @@ export class PriceService {
           validBitstampBtcMarket,
         );
       } else if (unsupportedBtcMarket) {
-        unsupportedBtcMarkets.push(unsupportedBtcMarket);
+        unsupportedBtcMarkets.push(createPair(tickerSymbol, TickerSymbol.BTC));
       }
 
       // Get the Fiat markets for the given quote ticker symbol
@@ -543,7 +541,7 @@ export class PriceService {
 
     if (failedMarkets.length) {
       this.logger.error('Detected the following failed markets.');
-      this.logger.error({ unsupportedBtcMarkets });
+      this.logger.error({ failedMarkets });
     }
 
     const res = {
@@ -601,11 +599,11 @@ export class PriceService {
   async fetchOhlcv(
     exchangeName: ExchangeNameEnum,
     market: string,
-    params?: {
+    params: {
       startDateString?: string;
       limit?: number;
       logTraceID?: string;
-    },
+    } = {},
   ) {
     const { startDateString, limit, logTraceID } = params;
 
@@ -764,13 +762,13 @@ export class PriceService {
   private async _fetchAndSaveOhlcvData(
     cryptoExchange: CryptoExchange,
     market: string,
-    params?: {
+    params: {
       direction?: FetchDirection;
       limit?: number;
       logTraceID?: string;
       startingDateString?: string;
       targetPages?: number;
-    },
+    } = {},
   ) {
     const { direction, limit, logTraceID, startingDateString, targetPages } =
       params;
