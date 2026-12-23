@@ -1126,6 +1126,13 @@ describe('OrderService', () => {
           3,
         ],
         [
+          'HTTP 429 with an answer that is not JSON',
+          async () => new Response(`<p>${secretText}</p>`, { status: 429 }),
+          rateLimited,
+          'RateLimitExceeded',
+          3,
+        ],
+        [
           'an error that nobody knows',
           refuse('EUnknown:Something'),
           generic,
@@ -1412,9 +1419,19 @@ describe('OrderService', () => {
           'it has no price',
         ],
         [
-          'an order of an unknown pair',
-          { descr: { pair: 'SENTINELUSD' } },
+          'a filled order of a pair with no known quote currency',
+          { descr: { pair: 'SENTINELPAIR' } },
           'its symbol is not a base and a quote currency',
+        ],
+        [
+          'a filled order of a pair whose split is in doubt',
+          { descr: { pair: 'EOSPYUSD' } },
+          'its symbol is not a base and a quote currency',
+        ],
+        [
+          'a filled order that ccxt cannot parse',
+          { descr: { price: '#5.0' } },
+          'ccxt cannot parse it (SyntaxError)',
         ],
       ])(
         'should leave out %s, log it, and save the others',
@@ -1433,6 +1450,27 @@ describe('OrderService', () => {
           });
         },
       );
+
+      it('should store a filled order of a pair that Kraken no longer lists', async () => {
+        const { response, stored, warnings } = await sync({
+          DELISTED: rawOrder({ descr: { pair: 'EOSEUR' } }),
+        });
+
+        expect(stored).toEqual([
+          expect.objectContaining({
+            orderId: 'DELISTED',
+            symbol: 'EOS/EUR',
+            base: 'EOS',
+            quote: 'EUR',
+            currency: 'EUR',
+            filled: 1,
+            price: 100,
+            cost: 100,
+          }),
+        ]);
+        expect(response.saved).toEqual({ orders: ['DELISTED'], count: 1 });
+        expect(warnings).toEqual([]);
+      });
 
       it('should succeed and save nothing if no order can be mapped, and log them again in the next sync', async () => {
         const orders = {

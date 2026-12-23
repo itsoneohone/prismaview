@@ -1,5 +1,11 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { ExchangeError, ExchangeNotAvailable, kraken, Order } from 'ccxt';
+import {
+  ExchangeError,
+  ExchangeNotAvailable,
+  kraken,
+  Market,
+  Order,
+} from 'ccxt';
 import { defer, Observable } from 'rxjs';
 import {
   KRAKEN_CALLS,
@@ -15,6 +21,7 @@ import {
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
+import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
 
 // One second in January 2010, before Kraken existed: no account has orders in it
@@ -46,7 +53,23 @@ const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
   return { start: Math.min(start, end), end, closetime: 'close' };
 };
 
-const GuardedKraken = guardClient(kraken, KRAKEN_CALLS);
+class GuardedKraken extends guardClient(kraken, KRAKEN_CALLS) {
+  /**
+   * Find the market of an order. For a pair that is not in Kraken's list, ccxt gives a market
+   * with the pair's name as the symbol and no currencies, so those are worked out here if the
+   * name leaves no doubt (see `resolveUnlistedPair`).
+   */
+  resolveMarketByAltnameOrId(
+    ...args: Parameters<kraken['resolveMarketByAltnameOrId']>
+  ): Market {
+    const market = super.resolveMarketByAltnameOrId(...args);
+    const [pair] = args;
+    if (pair === undefined || market?.base !== undefined) {
+      return market;
+    }
+    return resolveUnlistedPair(this, pair) ?? market;
+  }
+}
 
 export class KrakenExchange extends BaseExchange {
   declare public readonly exchange: kraken;
@@ -211,12 +234,40 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
+   * Parse the orders of one page, oldest first, as ccxt's `parseOrders` gives them. That one
+   * fails on the whole page if it cannot read one order, such as one with the price "#5.0". Here
+   * such an order is left out and logged, like one that cannot be stored (see `OrderService`).
+   *
+   * Only a SyntaxError means that. ccxt's parser does its sums with `BigInt`, which throws one
+   * for a text that is not a number, such as a price or an amount; nothing else that runs here
+   * is known to throw one. Any other error, such as a TypeError, can be a fault in the code, for
+   * which every order would be left out as if there were none. So it fails the sync.
+   */
+  private parsePage(rawOrders: { id: string }[]): Order[] {
+    const orders = rawOrders.flatMap((rawOrder) => {
+      try {
+        return [this.exchange.parseOrder(rawOrder)];
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
+        // Not the text of the error, which can quote the order
+        this.logger.warn(
+          `Order "${rawOrder.id}" is not saved: ccxt cannot parse it (${describeError(error).description})`,
+        );
+        return [];
+      }
+    });
+    return this.exchange.sortBy(orders, 'timestamp');
+  }
+
+  /**
    * Read one page of closed orders: one request, with no waiting (see `KrakenPacer`).
    *
    * @param window The same for every page of a sync
    * @param cursor The `nextCursor` of the page before; none for the first page
-   * @returns The orders as ccxt's `fetchClosedOrders` gives them, and no `nextCursor` if this
-   * is the last page
+   * @returns The orders as ccxt's `fetchClosedOrders` gives them, without any that it cannot
+   * parse (see `parsePage`), and no `nextCursor` if this is the last page
    */
   private async readClosedOrdersPage(
     window: ClosedOrdersWindow,
@@ -241,7 +292,7 @@ export class KrakenExchange extends BaseExchange {
       ...order,
     }));
     return {
-      orders: this.exchange.parseOrders(rawOrders),
+      orders: this.parsePage(rawOrders),
       nextCursor: nextCursor || undefined,
     };
   }
@@ -293,7 +344,8 @@ export class KrakenExchange extends BaseExchange {
 
   /**
    * Fetch the orders of a user that were closed in a window of time (see `closedOrdersWindow`),
-   * all of them or none: a failure of a request fails the sync, with ccxt's own error. Only a
+   * all of them or none: a failure of a request fails the sync, with ccxt's own error. The only
+   * orders left out are those that ccxt cannot parse, which are logged (see `parsePage`). Only a
    * page that Kraken refuses for its rate limit is asked for again, a limited number of times
    * (see `KrakenPacer`). The pacing makes a long window slow: about 6 seconds per page of 50
    * orders after the first pages.

@@ -375,7 +375,7 @@ its docs give it (see Check); none of this was run against Kraken.
       - a `filled` of 0 is stored as 0, and a unit test covers a cancelled order with no fill.
 
       Now amounts are stored as reported, 0 included, and never guessed. A price that is an
-      offset is not stored (see the last entry here).
+      offset is not stored (see the entry on trailing orders below).
 - [x] **A cancelled market order with no fill fails the whole sync.** It has no price (none
       was ordered and there is no average), ccxt leaves `price` and `cost` undefined, and the
       database requires both, so no order of the batch is saved.
@@ -438,6 +438,40 @@ its docs give it (see Check); none of this was run against Kraken.
         cancelled with no fill, and a limit and a market order.
 
       Now the mapper reads Kraken's raw `descr` to recognise an offset, and never stores it.
+- [x] **A filled order on a pair Kraken no longer lists is left out.** ccxt gives such a pair's
+      name (`EOSEUR`) as the symbol, which the mapper refuses. Its own fallback for delisted pairs
+      never runs, and splits by length (`MATI/CEUR`). Seen only offline: it is not known whether
+      Kraken leaves a delisted pair out of `AssetPairs` and still returns its orders.
+
+      Done when:
+      - the base and quote of an unlisted pair are found from the currencies already known, and
+        the order is left out and logged if the split is in doubt;
+      - unit tests cover a filled order on an unlisted pair, stored and left out.
+
+      Now `resolveUnlistedPair` gives ccxt's parser the two currencies if both are known and no
+      other split is possible, or the order is left out. So a pair whose base neither Kraken's
+      list nor ccxt's table has is left out, as is every pair quoted in PYUSD or RLUSD. A wrong
+      split stays possible, with nothing in the log: if the real quote currency is not known as
+      one, a pair of an unknown `AN` with `TUSD` is stored as `ANT/USD`.
+- [x] **One order that ccxt cannot parse fails the whole sync.** Its parser throws on a price such
+      as `#5.0`, and `parseOrders` then gives nothing of the page. Seen only offline (see Check).
+
+      Done when:
+      - such an order is left out, its id and the class of the error are logged, and the rest is
+        saved, in the same order as before;
+      - a fault in the code still fails the sync;
+      - unit tests cover both.
+
+      Now the sync parses the orders of a page one at a time, and leaves one out only for a
+      `SyntaxError`, which ccxt's parser throws for a text that is not a number.
+- [x] **A 429 that is not JSON is answered 502, with no retry.** `withStrictAnswers` took it for a
+      page that is not from the API. No such answer from Kraken has been seen.
+
+      Done when:
+      - it counts as a rate limit: it is retried, and then answered 503;
+      - the key check still answers 502 to it, and unit tests cover both.
+
+      Now `withStrictAnswers` throws ccxt's `RateLimitExceeded` for it.
 
 ## Check
 
@@ -498,7 +532,7 @@ its docs give it (see Check); none of this was run against Kraken.
       ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
       out both `limitprice` and `price` on an order whose `descr.price` and `descr.price2` are
       both in percent, such as a `trailing-stop-limit`? ccxt's parser then throws, whatever the
-      order type, and the whole sync fails (seen only offline, with made-up orders).
+      order type, and the order is left out and logged (seen only offline, with made-up orders).
       It also throws, filled or not, on an order of any type whose `descr.price` starts with
       `#` and is not in percent, and on a stop-loss or take-profit type, `-limit` or not, whose
       `descr.price2` is in percent or starts with `#` (also only offline). Does Kraken report

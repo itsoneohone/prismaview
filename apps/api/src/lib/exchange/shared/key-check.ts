@@ -7,6 +7,7 @@ import {
   NetworkError,
   OperationFailed,
   PermissionDenied,
+  RateLimitExceeded,
 } from 'ccxt';
 import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 
@@ -89,6 +90,9 @@ export const cannotBeSent = (error: unknown) =>
  *   not told, and the timeout has ended by then. The call neither returns nor fails. So
  *   answers are asked for uncompressed.
  *
+ * An answer that is not JSON but has HTTP status 429 is a RateLimitExceeded, as ccxt makes of one
+ * that is JSON: a proxy in front of the exchange can refuse a request in its own words.
+ *
  * The client is put back as it was at the end, whether the calls succeed or fail.
  */
 export async function withStrictAnswers<T>(
@@ -127,7 +131,11 @@ export async function withStrictAnswers<T>(
   ) => {
     const text = onRestResponse.apply(exchange, args);
     const [httpStatus] = args;
-    if (httpStatus >= 500 || exchange.parseJson(text) === undefined) {
+    const isJson = exchange.parseJson(text) !== undefined;
+    if (httpStatus === 429 && !isJson) {
+      throw new RateLimitExceeded('The exchange refused the request');
+    }
+    if (httpStatus >= 500 || !isJson) {
       throw new ExchangeNotAvailable('The answer is not from the API');
     }
     return text;

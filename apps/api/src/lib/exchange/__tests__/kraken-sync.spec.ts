@@ -234,6 +234,42 @@ describe('KrakenExchange.syncOrders', () => {
       });
     });
 
+    it.each([
+      [
+        'a stop-loss-limit order whose limit price is in percent',
+        { ordertype: 'stop-loss-limit', price: '90.0', price2: '-1.0000%' },
+      ],
+      ['a limit order whose price starts with #', { price: '#5.0' }],
+    ])(
+      'should leave out %s, which ccxt cannot parse, and log its id',
+      async (_name, descr) => {
+        const order = krakenOrder(1700000250);
+        const { orders, error, logged, pageParams } = await sync([
+          jsonAnswer({
+            ...pageOne,
+            result: {
+              ...pageOne.result,
+              closed: {
+                'O-4': krakenOrder(1700000400),
+                'O-ODD': { ...order, descr: { ...order.descr, ...descr } },
+                'O-3': krakenOrder(1700000300),
+              },
+            },
+          }),
+          jsonAnswer(pageTwo),
+        ]);
+
+        expect(error).toBeUndefined();
+        // The others keep the order of their page, oldest first
+        expect(ids(orders)).toEqual(['O-3', 'O-4', 'O-1', 'O-2']);
+        expect(pageParams).toHaveLength(2);
+        expect(logged).toContain(
+          'Order "O-ODD" is not saved: ccxt cannot parse it (SyntaxError)',
+        );
+        expect(logged).not.toMatch(/#5|%/);
+      },
+    );
+
     it('should make no request before it is subscribed to', () => {
       const client = createClient();
       const requests = fakeNetwork(client.exchange, {});
@@ -241,6 +277,116 @@ describe('KrakenExchange.syncOrders', () => {
       client.syncOrders(start, end);
 
       expect(requests).toEqual([]);
+    });
+  });
+
+  describe('pairs that Kraken does not list', () => {
+    // The symbol of an order on this pair, with made-up lists of assets and of quote currencies
+    const symbolOf = async (
+      pair: string,
+      assets: string[] = [],
+      quotes: string[] = [],
+    ) => {
+      const asset = (altname: string) => ({ altname, decimals: 8 });
+      const Assets = jsonAnswer({
+        error: [],
+        result: {
+          XXBT: asset('XBT'),
+          XETH: asset('ETH'),
+          ZUSD: asset('USD'),
+          ...Object.fromEntries(assets.map((name) => [name, asset(name)])),
+        },
+      });
+      const AssetPairs = jsonAnswer({
+        error: [],
+        result: {
+          XXBTZUSD: { altname: 'XBTUSD', base: 'XXBT', quote: 'ZUSD' },
+          XETHXXBT: { altname: 'ETHXBT', base: 'XETH', quote: 'XXBT' },
+          XBTXETH: { altname: 'XBTETH', base: 'XXBT', quote: 'XETH' },
+          ...Object.fromEntries(
+            quotes.map((quote) => [
+              `XBT${quote}`,
+              { altname: `XBT${quote}`, base: 'XXBT', quote },
+            ]),
+          ),
+        },
+      });
+      const order = krakenOrder();
+      const { orders } = await sync(
+        [
+          jsonAnswer({
+            error: [],
+            result: {
+              closed: { 'O-1': { ...order, descr: { ...order.descr, pair } } },
+            },
+          }),
+        ],
+        { Assets, AssetPairs },
+      );
+      expect(orders).toHaveLength(1);
+      return { symbol: orders[0].symbol, fee: orders[0].fee };
+    };
+
+    it.each<[string, string, string[]?, string[]?]>([
+      // Bases that Kraken's list does not have, but ccxt's own table does
+      ['EOSEUR', 'EOS/EUR'],
+      ['MATICEUR', 'MATIC/EUR'],
+      ['OMGUSDT', 'OMG/USDT'],
+      ['USDTJPY', 'USDT/JPY'],
+      // ccxt's names for the currencies, as for a listed pair
+      ['EOSXBT', 'EOS/BTC'],
+      // The quote of a listed pair is known too
+      ['EOSEURQ', 'EOS/EURQ', [], ['EURQ']],
+      // Not split at an older id, such as ZAUD, XETH, XXBT or ZUSD
+      ['XTZAUD', 'XTZ/AUD', ['XT']],
+      ['SNXETH', 'SNX/ETH', ['SN']],
+      ['AVAXXBT', 'AVAX/BTC', ['AVA', 'AVAX']],
+      ['BLZUSD', 'BLZ/USD', ['BL', 'BLZ']],
+      // TUSD would need a currency AN
+      ['ANTUSD', 'ANT/USD', ['TUSD']],
+    ])(
+      'should split %s into %s',
+      async (pair, symbol, assets = [], quotes = []) => {
+        await expect(symbolOf(pair, assets, quotes)).resolves.toMatchObject({
+          symbol,
+          fee: { currency: symbol.split('/')[1] },
+        });
+      },
+    );
+
+    it.each<[string, string, string[]?, string[]?]>([
+      ['has no known quote currency', 'EOSABC'],
+      ['is only a quote currency', 'EUR'],
+      ['is split already', 'EOS/EUR'],
+      ['is not made of currencies', 'EOSEUR:BTNL'],
+      // No listed pair is quoted in these
+      ['can be quoted in PYUSD', 'EOSPYUSD'],
+      ['can be quoted in RLUSD', 'EOSRLUSD'],
+      ['can be quoted in TUSD', 'EOSTUSD'],
+      ['can be quoted in PYUSD, a known asset', 'EOSPYUSD', ['PYUSD']],
+      ['can be quoted in PYUSD, a listed quote', 'EOSPYUSD', [], ['PYUSD']],
+      ['has a known base, but two quotes', 'SPYUSD', ['SPY', 'PYUSD']],
+      ['has a known base with one of two quotes', 'SPYUSD', ['S', 'PYUSD']],
+      ['has two known bases', 'SPYUSD', ['S', 'SPY', 'PYUSD'], ['PYUSD']],
+      ['is two known currencies in two ways', 'SCTUSD', ['SC', 'SCT']],
+      ['has an unknown base, before XBT', 'AVAXXBT', ['AVA']],
+      ['has an unknown base, before USD', 'BLZUSD', ['BL']],
+      ['has an unknown base, before ETH', 'QNXETH', ['QN']],
+      ['has a known base and an unknown quote', 'EOSXYZ', ['XYZ']],
+    ])(
+      'should not guess at a pair that %s: %s',
+      async (_name, pair, assets = [], quotes = []) => {
+        // As ccxt gives it, which the mapper refuses
+        expect((await symbolOf(pair, assets, quotes)).symbol).toBe(pair);
+      },
+    );
+
+    it('should leave a listed pair to ccxt', async () => {
+      const symbols = [
+        await symbolOf('XBTPYUSD', [], ['PYUSD']),
+        await symbolOf('XXBTZUSD'),
+      ].map(({ symbol }) => symbol);
+      expect(symbols).toEqual(['BTC/PYUSD', 'BTC/USD']);
     });
   });
 
@@ -339,6 +485,11 @@ describe('KrakenExchange.syncOrders', () => {
         return answer();
       };
     const http429 = jsonAnswer({ text: SECRET_TEXT }, 429);
+    // As a proxy in front of Kraken might send it
+    const notJson429 =
+      (body: string): FakeAnswer =>
+      async () =>
+        new Response(body, { status: 429 });
     const limited = refuse('EAPI:Rate limit exceeded');
 
     it.each([0, 1000])(
@@ -372,6 +523,9 @@ describe('KrakenExchange.syncOrders', () => {
     it.each([
       ['an error in an HTTP 200 answer', limited],
       ['HTTP 429', http429],
+      ['HTTP 429 with a web page', notJson429(`<p>${SECRET_TEXT}</p>`)],
+      ['HTTP 429 with a plain text', notJson429(SECRET_TEXT)],
+      ['HTTP 429 with no body', notJson429('')],
     ])(
       'should wait and ask for the same page again after %s',
       async (_name, refusal) => {
@@ -400,6 +554,11 @@ describe('KrakenExchange.syncOrders', () => {
 
     it.each([
       ['RateLimitExceeded', http429, RateLimitExceeded],
+      [
+        'RateLimitExceeded for an answer that is not JSON',
+        notJson429(`<p>${SECRET_TEXT}</p>`),
+        RateLimitExceeded,
+      ],
       ['DDoSProtection', limited, DDoSProtection],
     ])(
       'should give up after three attempts at a page, with %s',
@@ -464,17 +623,36 @@ describe('KrakenExchange.syncOrders', () => {
       ]);
     });
 
-    it('should not retry a plain error', async () => {
-      const mistake = new Error(SECRET_TEXT);
-      const { error, pageParams } = await sync(manyPages(2), {}, (exchange) =>
-        jest.spyOn(exchange, 'parseOrders').mockImplementation(() => {
-          throw mistake;
-        }),
-      );
+    it.each([
+      ['the parsing of an order', 'parseOrder', new Error(SECRET_TEXT)],
+      ['the parsing of an order', 'parseOrder', new TypeError(SECRET_TEXT)],
+      [
+        'the market lookup',
+        'resolveMarketByAltnameOrId',
+        new Error(SECRET_TEXT),
+      ],
+      [
+        'the market lookup',
+        'resolveMarketByAltnameOrId',
+        new TypeError(SECRET_TEXT),
+      ],
+    ] as const)(
+      'should not retry a plain error in %s (%s: %p), nor take it for an order to leave out',
+      async (_name, method, mistake) => {
+        const { error, pageParams, logged } = await sync(
+          manyPages(2),
+          {},
+          (exchange) =>
+            jest.spyOn(exchange, method).mockImplementation(() => {
+              throw mistake;
+            }),
+        );
 
-      expect(error).toBe(mistake);
-      expect(pageParams).toHaveLength(1);
-    });
+        expect(error).toBe(mistake);
+        expect(pageParams).toHaveLength(1);
+        expect(logged).not.toContain('is not saved');
+      },
+    );
 
     it.each([true, false])(
       "should put ccxt's throttle back to %s after a success and a failure",

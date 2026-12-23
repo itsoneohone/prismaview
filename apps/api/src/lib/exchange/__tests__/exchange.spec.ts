@@ -1326,6 +1326,10 @@ describe('Exchanges', () => {
           ),
       ],
       ['a rate limit', json({ code: -1003, msg: 'Too many requests' }, 429)],
+      [
+        'a rate limit that is not JSON',
+        async () => new Response('<p>secret text</p>', { status: 429 }),
+      ],
       ['a clock that is off', json({ code: -1021, msg: 'Timestamp' }, 400)],
       // ccxt gives these the class OperationFailed, not NetworkError
       ['an unknown error', json({ code: -1000, msg: 'Unknown error' }, 400)],

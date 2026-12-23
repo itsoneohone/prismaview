@@ -325,7 +325,8 @@ export class OrderService {
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
    * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
    * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
-   * that cannot be stored is not a failure: it is left out and logged (see `_mapOrders`).
+   * that cannot be stored is not a failure: it is left out and logged (see `_mapOrders`), as is
+   * one that the exchange's class cannot parse.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey

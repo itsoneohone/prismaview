@@ -165,7 +165,8 @@ const isPriceAnOffset = (info: any): boolean => {
  * - A type with no matching OrderTypeEnum value becomes MARKET (see `toOrderType`).
  * - An order that lacks what the database requires, or whose values it cannot hold, is refused
  *   with an `UnmappableOrderError`. Examples are a status with no match (see `toOrderStatus`),
- *   an unknown symbol, and a cancelled market order with no fill, which has no price.
+ *   a symbol that is not two currencies, and a cancelled market order with no fill, which has no
+ *   price.
  *
  * @param userId
  * @param accessKey

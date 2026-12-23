@@ -202,9 +202,9 @@ In all these cases a new key is not saved, and a sync fetches and saves no order
 `POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
 Each mode goes by the time an order was closed, and skips the orders that are already stored:
 
-- **`ALL`:** every closed order, up to now. Use it for the first sync, and to repair gaps. It
-  takes long on a large account: about 6 seconds for every 50 orders after the first pages, and
-  the request stays open until it ends.
+- **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
+  sync, and to repair gaps. It takes long on a large account: about 6 seconds for every 50 orders
+  after the first pages, and the request stays open until it ends.
 - **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
   now. If there is none, it fetches everything. It does not fill older gaps, which you can have
   after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
@@ -221,6 +221,16 @@ you have deleted, if it was closed in the period fetched. `ALL` brings back ever
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
 is left out, and the server's log gives its id and the reason. It is not remembered, so every sync
 that covers its period logs it again. It is not in the answer, neither as saved nor as skipped.
+
+An order that was filled can be left out too, so a real trade can be missing from your history:
+
+- **Its pair is one that Kraken no longer lists.** The app then works out the two currencies from
+  the pair's name. It stores the order only if both are currencies it knows and the name can be
+  split in one way only. `EOSEUR` is stored as `EOS/EUR`; `EOSPYUSD` is left out, as it can end in
+  USD or PYUSD. This is not certain: in a rare case, a pair quoted in a currency that the app does
+  not know as a quote currency can be stored with the wrong two currencies, and nothing in the log
+  shows it.
+- **It holds a price or an amount that the app cannot read,** such as `#5.0`.
 
 Kraken gives the price of a trailing order as an offset from the market, which is never stored as
 the price. Such an order is stored with the average price it was filled at, and one with no fill
