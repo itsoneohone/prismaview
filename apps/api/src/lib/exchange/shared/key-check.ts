@@ -70,8 +70,9 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
 const CANNOT_BE_SENT = 'UND_ERR_INVALID_ARG';
 
 /**
- * Run a key check with a ccxt client that throws a NetworkError on every request that gets
- * no answer from the exchange's API. By itself, ccxt 4.5.96 does not, in three cases:
+ * Run a key check, or an order sync, with a ccxt client that throws a NetworkError on every
+ * request that gets no answer from the exchange's API. By itself, ccxt 4.5.96 does not, in
+ * three cases:
  *
  * - its `fetch` turns only a fixed list of failure codes into a NetworkError. The others
  *   (EHOSTUNREACH), and a connection lost while the body is read, come out as they are. So
@@ -80,10 +81,11 @@ const CANNOT_BE_SENT = 'UND_ERR_INVALID_ARG';
  *   outside `fetch`: a secret that cannot be decoded is not affected;
  * - it returns the text of a page that is not JSON as if it were a result, unless the HTTP
  *   status is one that it knows (523 and 524 are not);
- * - a connection lost while it reads a compressed body raises an uncaught exception, which
- *   stops the process, and the call never ends. So answers are asked for uncompressed.
+ * - a connection lost while it reads a compressed body is never noticed: the decompressor is
+ *   not told, and the timeout has ended by then. The call neither returns nor fails. So
+ *   answers are asked for uncompressed.
  *
- * The client is put back as it was at the end, so that the order sync is not affected.
+ * The client is put back as it was at the end, whether the calls succeed or fail.
  */
 export async function withStrictAnswers<T>(
   exchange: Exchange,
@@ -230,7 +232,7 @@ function classifyAndLog(error: unknown): KeyCheckErrorKind {
  * Name an error and its causes, by class and code, such as "NetworkError < Error
  * EHOSTUNREACH". Never the messages, nor the errors: they may carry what was sent.
  */
-function describeError(error: unknown) {
+export function describeError(error: unknown) {
   const names: string[] = [];
   let hasCode = false;
   let current = error;

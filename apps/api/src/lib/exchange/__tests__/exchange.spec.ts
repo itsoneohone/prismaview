@@ -910,7 +910,7 @@ describe('Exchanges', () => {
       });
       const before = [client.exchange.fetch, client.exchange.onRestResponse];
       const result = await client.validateCredentials();
-      // The order sync must not get the behaviour of the key check
+      // The behaviour of the key check must end with it
       expect([client.exchange.fetch, client.exchange.onRestResponse]).toEqual(
         before,
       );

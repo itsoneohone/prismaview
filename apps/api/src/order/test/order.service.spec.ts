@@ -1,9 +1,11 @@
 import { HttpModule } from '@nestjs/axios';
 import {
+  ArgumentsHost,
   BadGatewayException,
   BadRequestException,
   ForbiddenException,
   HttpException,
+  Logger,
 } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -30,8 +32,17 @@ import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
 import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { BaseExchange, SyncMode } from '@lib/exchange/exchange.base';
+import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import {
+  FakeAnswer,
+  fakeNetwork,
+  jsonAnswer,
+  krakenMarketAnswers,
+  krakenOrdersPage,
+} from '@lib/exchange/stubs';
 import { CryptoExchange } from '@lib/exchange/types';
+import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
 // The cipher with the test key, whatever the environment holds
 const secretCipher = new SecretCipherService({
@@ -476,6 +487,87 @@ describe('OrderService', () => {
           expect(error).toBeInstanceOf(Error);
           expect(error).not.toBeInstanceOf(HttpException);
           expect(checks).toBe(0);
+        },
+      );
+    });
+
+    describe('a failed fetch from Kraken', () => {
+      const ccxtText = 'text-of-the-exchange';
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it.each<[string, FakeAnswer, string]>([
+        [
+          'an error in an HTTP 200 answer',
+          jsonAnswer({ error: ['EAPI:Invalid key'], text: ccxtText }),
+          'AuthenticationError',
+        ],
+        [
+          'an HTTP error, whose answer ccxt puts in its message',
+          jsonAnswer({ text: ccxtText }, 429),
+          'RateLimitExceeded',
+        ],
+        [
+          'a connection that fails',
+          () => Promise.reject(new TypeError(ccxtText)),
+          'NetworkError',
+        ],
+      ])(
+        'should save nothing and log only the class on %s',
+        async (_name, answer, errorClass) => {
+          const logSpies = (['log', 'warn', 'error'] as const).map((level) =>
+            jest.spyOn(Logger.prototype, level).mockReturnValue(),
+          );
+          const client = new KrakenExchange({
+            userId,
+            accessKeyId: 7,
+            exchange: ExchangeNameEnum.KRAKEN,
+            key: 'the-exchange-key',
+            // Requests are signed for real, which needs a base64 secret
+            secret: Buffer.from(plainSecret).toString('base64'),
+          });
+          jest
+            .spyOn(client, 'validateCredentials')
+            .mockImplementation(acceptKey);
+          fakeNetwork(client.exchange, {
+            ...krakenMarketAnswers,
+            ClosedOrders: [
+              jsonAnswer(
+                krakenOrdersPage({ 'O-1': 1 }, { cursor: { next: 'c' } }),
+              ),
+              answer,
+            ],
+          });
+          createSpy.mockReturnValue(client);
+          prisma.order.createManyAndReturn.mockClear();
+
+          const sync = await service.syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(plainSecret)),
+            SyncMode.ALL,
+          );
+          const error = await lastValueFrom(sync).catch((err) => err);
+          // The filter logs the message and the stack of what the service throws
+          const json = jest.fn();
+          new GlobalExceptionFilter().catch(error, {
+            switchToHttp: () => ({
+              getResponse: () => ({ status: () => ({ json }) }),
+            }),
+          } as unknown as ArgumentsHost);
+
+          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+          expect(json).toHaveBeenCalledWith({
+            statusCode: 500,
+            message: 'Internal server error',
+          });
+          const logged = logSpies.flatMap((spy) => spy.mock.calls.flat());
+          for (const entry of logged) {
+            expect(typeof entry).toBe('string');
+            expect(entry).not.toMatch(/text-of-the-exchange|EAPI/);
+          }
+          expect(logged).toContain(`The order sync failed: ${errorClass}`);
         },
       );
     });

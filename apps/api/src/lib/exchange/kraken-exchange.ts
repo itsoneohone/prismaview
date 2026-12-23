@@ -1,6 +1,6 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { ExchangeError, ExchangeNotAvailable, kraken } from 'ccxt';
-import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
+import { ExchangeError, ExchangeNotAvailable, kraken, Order } from 'ccxt';
+import { defer, Observable } from 'rxjs';
 import {
   KRAKEN_CALLS,
   KRAKEN_IMPOSSIBLE_ORDER_ID,
@@ -8,7 +8,12 @@ import {
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { BaseExchange } from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
-import { KeyCheckResult, runKeyCheck } from 'src/lib/exchange/shared/key-check';
+import {
+  describeError,
+  KeyCheckResult,
+  runKeyCheck,
+  withStrictAnswers,
+} from 'src/lib/exchange/shared/key-check';
 import { FetchDirection } from '@/shared/constants/price';
 
 // One second in January 2010, before Kraken existed: no account has orders in it
@@ -57,14 +62,9 @@ export class KrakenExchange extends BaseExchange {
     return runKeyCheck({
       liveness: {
         call: async () => {
-          const response =
-            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW);
-          this.throwIfRefused(response);
-          // Kraken sends an empty object when there are no orders
-          const closed = response.result?.closed;
-          if (!this.exchange.isDictionary(closed)) {
-            throw new ExchangeNotAvailable('The answer holds no closed orders');
-          }
+          this.closedOrdersResultOf(
+            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW),
+          );
         },
         permission: 'Query closed orders & trades',
       },
@@ -122,7 +122,7 @@ export class KrakenExchange extends BaseExchange {
     ) {
       throw new ExchangeNotAvailable('The answer is not from the Kraken API');
     }
-    // Kraken's text stays out of the message, as it does not matter to the check
+    // Kraken's text stays out of the message, so that it cannot reach a log
     const message = 'Kraken answered with an error';
     for (const error of errors) {
       const { exact, broad } = this.exchange.exceptions;
@@ -139,91 +139,139 @@ export class KrakenExchange extends BaseExchange {
     }
   }
 
-  private _fetchClosedOrders(
-    startDateObj: Date,
-    endDateObj: Date,
-    ofs: number,
-  ) {
-    this.logger.log(
-      `Fetching orders: startDate ${startDateObj.toISOString()} (${
-        startDateObj.getTime() / 1000
-      }), endDate ${endDateObj.toISOString()} (${
-        endDateObj.getTime() / 1000
-      }), offset ${ofs}`,
-    );
-    const symbol = undefined;
-    const since = undefined;
-    const limit = undefined;
-    // See API endpoint details here: https://docs.kraken.com/rest/#tag/Account-Data/operation/getClosedOrders
-    return this.exchange.fetchClosedOrders(symbol, since, limit, {
-      trades: true,
-      start: startDateObj.getTime() / 1000,
-      end: endDateObj.getTime() / 1000,
-      ofs,
-    });
+  /**
+   * Give the result of a Kraken answer, or throw if it is an error (see `throwIfRefused`) or
+   * holds no result.
+   */
+  private resultOf(response: { error?: unknown; result?: any }) {
+    this.throwIfRefused(response);
+    if (!this.exchange.isDictionary(response.result)) {
+      throw new ExchangeNotAvailable('The answer holds no result');
+    }
+    return response.result;
+  }
+
+  /** Give the result of a `ClosedOrders` answer. Its `closed` is empty if there are no orders */
+  private closedOrdersResultOf(response: { error?: unknown; result?: any }) {
+    const result = this.resultOf(response);
+    if (!this.exchange.isDictionary(result.closed)) {
+      throw new ExchangeNotAvailable('The answer holds no closed orders');
+    }
+    return result;
   }
 
   /**
-   * Sync the orders of a user with his exchange account
+   * Load the markets, which ccxt's parser needs to name an order's symbol. Unlike
+   * `BaseExchange.loadMarkets`, this throws if it fails.
    *
-   *
+   * ccxt keeps the answers to itself, and makes an empty list of an answer with an error or
+   * without a result. So each answer is checked on its way to ccxt.
    */
-  syncOrders(startDateObj: Date, endDateObj: Date) {
-    // Default kraken API page size
-    const pageSize = 50;
+  private async loadMarketsOrThrow() {
+    const { exchange } = this;
+    const { fetch } = exchange;
+    exchange.fetch = async (...args: Parameters<kraken['fetch']>) => {
+      const response = await fetch.apply(exchange, args);
+      this.resultOf(response);
+      return response;
+    };
+    try {
+      await exchange.loadMarkets();
+    } finally {
+      exchange.fetch = fetch;
+    }
+  }
 
-    this.logger.log(
-      `[START] Sync orders from "${this.name}" using key #${this.accessKeyId}`,
-    );
+  /**
+   * Read one page of closed orders: one request, with no waiting but ccxt's own throttle.
+   *
+   * @param window The same for every page of a sync
+   * @param cursor The `nextCursor` of the page before; none for the first page
+   * @returns The orders as ccxt's `fetchClosedOrders` gives them, and no `nextCursor` if this
+   * is the last page
+   */
+  private async readClosedOrdersPage(
+    window: { start: number; end: number },
+    cursor?: string,
+  ): Promise<{ orders: Order[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-closed-orders
+    const response = await this.exchange.privatePostClosedOrders({
+      trades: true,
+      ...window,
+      with_cursor: true,
+      ...(cursor && { cursor }),
+    });
+    const { closed, cursor: cursors } = this.closedOrdersResultOf(response);
 
-    let page = 1;
-    let ofs = 0;
-    // Request the first page
-    const paginationObs = from(
-      this._fetchClosedOrders(startDateObj, endDateObj, ofs),
-    )
-      .pipe(
-        tap(() => {
-          this.logger.log(`Fetched page: ${page}, ofs: ${ofs}`);
-          this.logger.log(`Sleeping for ${this.rateLimit / 1000}secs...`);
-        }),
-        // Delay the next request to respect the exchange rate limits
-        delay(this.rateLimit),
-        // Use expand to recursively request the next pages
-        expand((res) => {
-          if (res.length < pageSize) {
-            return EMPTY;
-          }
+    const nextCursor = cursors?.next ?? '';
+    if (typeof nextCursor !== 'string') {
+      // Not the last page, so ending here would leave orders out
+      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
+    }
+    const rawOrders = Object.entries<object>(closed).map(([id, order]) => ({
+      id,
+      ...order,
+    }));
+    return {
+      orders: this.exchange.parseOrders(rawOrders),
+      nextCursor: nextCursor || undefined,
+    };
+  }
 
-          // Adjust pagination params to fetch the next page
-          page += 1;
-          ofs += res.length;
+  /** Read every page of closed orders. If one fails, all fail: a part is never returned */
+  private async readClosedOrders(startDateObj: Date, endDateObj: Date) {
+    const window = {
+      start: startDateObj.getTime() / 1000,
+      end: endDateObj.getTime() / 1000,
+    };
+    const orders: Order[] = [];
+    const usedCursors = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
 
-          return from(
-            // Use ofset pagination for a given date window
-            this._fetchClosedOrders(startDateObj, endDateObj, ofs),
-          ).pipe(
-            tap(() => {
-              this.logger.log(`Fetched page: ${page}, ofs: ${ofs}`);
-              this.logger.log(`Sleeping for ${this.rateLimit / 1000}secs...`);
-            }),
-            delay(this.rateLimit),
-          );
-        }),
-        reduce((allOrders, orderPage) => allOrders.concat(orderPage), []),
-        tap(() => {
-          this.logger.log(
-            `[END] Sync orders from "${this.name}" using key #${this.accessKeyId}`,
-          );
-        }),
-      )
-      .pipe(
-        catchError((error: any) => {
-          this.logger.error(error);
-          throw new Error(`An ${error.name} error occurred (${error})`);
-        }),
+    do {
+      const page = await this.readClosedOrdersPage(window, cursor);
+      pages += 1;
+      this.logger.log(`Fetched page ${pages}: ${page.orders.length} orders`);
+      orders.push(...page.orders);
+
+      cursor = page.nextCursor;
+      if (usedCursors.has(cursor)) {
+        throw new ExchangeNotAvailable('The answer repeats a cursor');
+      }
+      usedCursors.add(cursor);
+    } while (cursor);
+
+    return orders;
+  }
+
+  /**
+   * Fetch the closed orders of a user in a window of time, all of them or none: any failure
+   * of a request fails the sync, with ccxt's own error.
+   *
+   * The requests are made when the Observable is subscribed to. The markets and every page are
+   * read with the strict handling of the key check (see `withStrictAnswers`).
+   */
+  syncOrders(startDateObj: Date, endDateObj: Date): Observable<any> {
+    return defer(async () => {
+      const sync = `Sync orders from "${this.name}" using key #${this.accessKeyId}`;
+      this.logger.log(
+        `[START] ${sync}: startDate ${startDateObj.toISOString()}, endDate ${endDateObj.toISOString()}`,
       );
-
-    return paginationObs;
+      try {
+        const orders = await withStrictAnswers(this.exchange, async () => {
+          await this.loadMarketsOrThrow();
+          return this.readClosedOrders(startDateObj, endDateObj);
+        });
+        this.logger.log(`[END] ${sync}`);
+        return orders;
+      } catch (error) {
+        // Never the error itself: it may carry what was sent or answered
+        this.logger.error(
+          `[FAILED] ${sync}: ${describeError(error).description}`,
+        );
+        throw error;
+      }
+    });
   }
 }

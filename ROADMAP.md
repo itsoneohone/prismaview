@@ -272,7 +272,7 @@ Found by reading `KrakenExchange.syncOrders`, `OrderService.syncOrders`, the ord
 ccxt 4.5.96, and by running ccxt offline with made-up answers. Kraken's own behaviour is as
 its docs give it (see Check); none of this was run against Kraken.
 
-- [ ] **The sync pages by offset, which Kraken has deprecated.** It passes `ofs`; Kraken's
+- [x] **The sync pages by offset, which Kraken has deprecated.** It passes `ofs`; Kraken's
       docs point to `with_cursor` and `cursor`. ccxt's `fetchClosedOrders` returns only the
       orders and drops the cursor, so the sync needs the raw `privatePostClosedOrders`.
 
@@ -281,6 +281,8 @@ its docs give it (see Check); none of this was run against Kraken.
         `result.cursor.next`, and the sync ends when an answer has no next cursor;
       - no `ofs` is sent, and neither `count` nor the size of a page decides what to ask for;
       - unit tests with ccxt mocked cover one page, several pages and no orders.
+
+      Now each page is asked for with the cursor of the one before; a repeated cursor fails.
 - [ ] **A long sync can reach Kraken's rate limit, and nothing retries.** ccxt already spaces
       `ClosedOrders` calls 3 seconds apart (`rateLimit` 1000 ms, cost 3), raw calls too. A
       Starter key's counter (maximum 15, falling by 0.33 a second) then holds if a call counts
@@ -320,7 +322,7 @@ its docs give it (see Check); none of this was run against Kraken.
 
       Done when:
       - the sync waits only before another request, and a unit test shows it.
-- [ ] **A Kraken error during a sync looks like "no orders".** Kraken answers HTTP 200 with an
+- [x] **A Kraken error during a sync looks like "no orders".** Kraken answers HTTP 200 with an
       `error` array, ccxt 4.5.96 returns that as a success, and `fetchClosedOrders` makes an
       empty list of it. The sync ends there and reports success, with the pages it had. A
       failed load of the markets is just as quiet.
@@ -329,7 +331,9 @@ its docs give it (see Check); none of this was run against Kraken.
       - every call of a sync, the loading of the markets included, fails on a non-empty
         `error` array, using the key check's own code;
       - a unit test covers an error on the first page, on a later page and on the markets.
-- [ ] **A dropped connection inside a compressed answer hangs the sync.** ccxt reads the body
+
+      Now every answer goes through `throwIfRefused`, and one failure fails the whole sync.
+- [x] **A dropped connection inside a compressed answer hangs the sync.** ccxt reads the body
       through a decompressor that never learns the connection is gone, and the timeout has been
       cleared by then. Seen offline with gzip: the call neither returns nor fails. No uncaught
       exception appeared, although the comment on `withStrictAnswers` says one stops the
@@ -339,7 +343,9 @@ its docs give it (see Check); none of this was run against Kraken.
       - every call of a sync sends `Accept-Encoding: identity`, as the key check does;
       - a connection lost while an answer is read counts as a network error;
       - a unit test covers both, and the comment on `withStrictAnswers` says what happens.
-- [ ] **The raw closed-orders call does not load the markets the parser needs.** Without them
+
+      Now the whole sync, markets included, runs in the key check's `withStrictAnswers`.
+- [x] **The raw closed-orders call does not load the markets the parser needs.** Without them
       ccxt's parser gives Kraken's pair name (`XBTEUR`) as the symbol, which the mapper
       refuses. `BaseExchange.loadMarkets` cannot be relied on: it returns a failure as a value
       instead of throwing.
@@ -347,6 +353,8 @@ its docs give it (see Check); none of this was run against Kraken.
       Done when:
       - the sync loads the markets before it parses an order, and fails if that fails;
       - a unit test covers a failed load.
+
+      Now the sync loads the markets first, with ccxt's own call, and a failure ends it.
 - [ ] **A cancelled order with no fill is stored as fully filled.** The mapper takes
       `filled || amount`, so a `filled` of 0 becomes the ordered amount.
 
@@ -383,12 +391,14 @@ its docs give it (see Check); none of this was run against Kraken.
       - `start` and `end` are whole seconds, and an order opened or closed in the first or
         last second of a RANGE is included;
       - unit tests check the values sent.
-- [ ] **The sync logs the whole ccxt error.** Both `catchError` blocks pass the error object
+- [x] **The sync logs the whole ccxt error.** Both `catchError` blocks pass the error object
       to the logger, with whatever it holds of the request and the answer.
 
       Done when:
       - the log names the error's class and code, as the key check's does, and not its text;
       - a unit test covers it.
+
+      Now `KrakenExchange` and `OrderService` log only the classes and codes (`describeError`).
 
 ## Check
 

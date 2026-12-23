@@ -19,6 +19,7 @@ import { PrismaService } from '@prismaModule/prisma.service';
 import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
+import { describeError } from '@lib/exchange/shared/key-check';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
@@ -417,9 +418,12 @@ export class OrderService {
         ),
       )
       .pipe(
-        catchError((error: any) => {
-          this.logger.error(error);
-          throw new Error(`An ${error.name} error occurred (${error})`);
+        catchError((error: unknown) => {
+          // Only the class and code: a ccxt error may carry what was sent or answered. This
+          // goes for the new error too, as the global filter logs its message
+          const message = `The order sync failed: ${describeError(error).description}`;
+          this.logger.error(message);
+          throw new Error(message);
         }),
       );
   }
