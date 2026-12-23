@@ -348,11 +348,10 @@ describe('App e2e', () => {
       jest.restoreAllMocks();
     });
 
-    // Add a key while the exchange gives these answers, by the last part of the path
-    const addKey = async (
-      exchange: ExchangeNameEnum,
-      answers: Record<string, Answer>,
-    ) => {
+    // Make the exchange give these answers, by the last part of the path. Returns the list of
+    // the endpoints called, which grows with each call
+    const fakeTransport = (answers: Record<string, Answer>) => {
+      const called: string[] = [];
       const create = ExchangeFactory.create.bind(ExchangeFactory);
       jest.spyOn(ExchangeFactory, 'create').mockImplementation((dto) => {
         const created = create(dto);
@@ -364,6 +363,7 @@ describe('App e2e', () => {
               .split('/')
               .filter(Boolean)
               .pop();
+            called.push(endpoint);
             const answer = answers[endpoint];
             return answer
               ? answer(signal)
@@ -372,6 +372,15 @@ describe('App e2e', () => {
         });
         return created;
       });
+      return called;
+    };
+
+    // Add a key while the exchange gives these answers
+    const addKey = async (
+      exchange: ExchangeNameEnum,
+      answers: Record<string, Answer>,
+    ) => {
+      fakeTransport(answers);
       const count = await prisma.accessKey.count();
 
       const res = await pactum
@@ -463,6 +472,127 @@ describe('App e2e', () => {
         });
       },
     );
+
+    describe('before a sync', () => {
+      const checkCalls = [
+        'ClosedOrders',
+        'Balance',
+        'CancelOrder',
+        'Ledgers',
+        'WithdrawStatus',
+      ];
+      const order = { ...ccxtOrderStatic, id: `E2E-KEY-CHECK-${Date.now()}` };
+      let userId: number;
+      let accessKeyId: number;
+      let fetchSpy: jest.SpyInstance;
+
+      beforeEach(async () => {
+        userId = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+        const key = await prisma.accessKey.create({
+          data: {
+            ...AccessKeyStub(userId),
+            secret: secretCipher.encrypt(secret),
+          },
+        });
+        accessKeyId = key.id;
+        // The key check is real; the fetch of the orders is not
+        fetchSpy = jest
+          .spyOn(KrakenExchange.prototype, 'syncOrders')
+          .mockImplementation(() => of([order]));
+      });
+      afterEach(async () => {
+        await prisma.order.deleteMany({ where: { accessKeyId } });
+        await prisma.accessKey.delete({ where: { id: accessKeyId } });
+      });
+
+      const syncKey = async (body: object = { syncMode: SyncMode.ALL }) => {
+        const res = await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{accessToken}')
+          .withBody({ accessKeyId, ...body })
+          .returns(({ res }) => res);
+        return { status: res.statusCode, body: res.body };
+      };
+      const storedOrders = () => prisma.order.count({ where: { accessKeyId } });
+
+      it('should sync with a key that can only read trades', async () => {
+        const called = fakeTransport(readOnlyKey);
+
+        const { status, body } = await syncKey();
+
+        expect(status).toBe(HttpStatus.CREATED);
+        expect(body.saved).toEqual({ orders: [order.id], count: 1 });
+        expect(called).toEqual(checkCalls);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(await storedOrders()).toBe(1);
+      });
+
+      it.each<[string, Record<string, Answer>, HttpStatus, string]>([
+        [
+          'a wrong key',
+          { ClosedOrders: json({ error: ['EAPI:Invalid key'] }) },
+          HttpStatus.FORBIDDEN,
+          'did not accept',
+        ],
+        [
+          'a key that is denied the trades',
+          { ClosedOrders: denied },
+          HttpStatus.FORBIDDEN,
+          '"Query closed orders & trades"',
+        ],
+        [
+          'a key that was widened',
+          {
+            Balance: json({ error: [], result: {} }),
+            CancelOrder: json({ error: ['EOrder:Unknown order'] }),
+          },
+          HttpStatus.FORBIDDEN,
+          'turned off: "Query Funds", "Create & modify orders", "Cancel & close orders".',
+        ],
+        [
+          'an exchange that cannot be reached',
+          { ClosedOrders: outages[0][1] },
+          HttpStatus.BAD_GATEWAY,
+          'Could not reach the exchange to check the key. Try again.',
+        ],
+      ])(
+        'should answer %s as when the key is added, and fetch and save nothing',
+        async (_name, answers, status, message) => {
+          const all = { ...readOnlyKey, ...answers };
+          const added = await addKey(ExchangeNameEnum.KRAKEN, all);
+          jest.mocked(ExchangeFactory.create).mockRestore();
+          fakeTransport(all);
+
+          const synced = await syncKey();
+
+          expect(synced).toEqual(added);
+          expect(synced.status).toBe(status);
+          expect(synced.body.message).toContain(message);
+          expect(fetchSpy).not.toHaveBeenCalled();
+          expect(await storedOrders()).toBe(0);
+        },
+      );
+
+      it('should answer 400 to a bad date range without calling the exchange', async () => {
+        const called = fakeTransport(readOnlyKey);
+
+        const { status } = await syncKey({
+          syncMode: SyncMode.RANGE,
+          startDate: '2024-02-01',
+          endDate: '2024-01-01',
+        });
+
+        expect(status).toBe(HttpStatus.BAD_REQUEST);
+        expect(called).toEqual([]);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('AccessKey', () => {
@@ -1041,6 +1171,7 @@ describe('App e2e', () => {
     // one user must save orders another user already stored with the same ids.
     describe('sync orders shared with another user', () => {
       let exchangeSyncSpy: jest.SpyInstance;
+      let keyCheckSpy: jest.SpyInstance;
       // Exchange orders as ccxt returns them, with what the mapper needs
       const exchangeOrders = ['A', 'B'].map((suffix, i) => ({
         ...ccxtOrderStatic,
@@ -1053,12 +1184,16 @@ describe('App e2e', () => {
       beforeEach(() => {
         // Only the exchange client is stubbed: no network call, the real
         // OrderService runs against the database
+        keyCheckSpy = jest
+          .spyOn(KrakenExchange.prototype, 'validateCredentials')
+          .mockResolvedValue({ status: 'accepted' });
         exchangeSyncSpy = jest
           .spyOn(KrakenExchange.prototype, 'syncOrders')
           .mockImplementation(() => of(exchangeOrders));
       });
       afterEach(() => {
         exchangeSyncSpy.mockRestore();
+        keyCheckSpy.mockRestore();
       });
 
       async function signUpAndIn(dto: AuthDto, prefix: string) {

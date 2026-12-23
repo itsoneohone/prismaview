@@ -1,5 +1,10 @@
 import { HttpModule } from '@nestjs/axios';
-import { HttpException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PaginateDto } from '@shared/dto';
@@ -18,13 +23,14 @@ import {
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
-import { lastValueFrom, of } from 'rxjs';
+import { defer, lastValueFrom, of } from 'rxjs';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
 import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
-import { SyncMode } from '@lib/exchange/exchange.base';
+import { BaseExchange, SyncMode } from '@lib/exchange/exchange.base';
+import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 import { CryptoExchange } from '@lib/exchange/types';
 
 // The cipher with the test key, whatever the environment holds
@@ -258,12 +264,16 @@ describe('OrderService', () => {
       updatedAt: new Date(),
       userId,
     });
+    const acceptKey = async (): Promise<KeyCheckResult> => ({
+      status: 'accepted',
+    });
     let createSpy: jest.SpyInstance;
 
     beforeEach(() => {
       prisma.order.findFirst.mockResolvedValue(null);
       // No exchange is reached: the factory returns a stub client
       createSpy = jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
+        validateCredentials: acceptKey,
         syncOrders: () => of([]),
       } as unknown as CryptoExchange);
     });
@@ -320,6 +330,7 @@ describe('OrderService', () => {
       beforeEach(() => {
         exchangeSyncOrders = jest.fn(() => of([]));
         createSpy.mockReturnValue({
+          validateCredentials: acceptKey,
           syncOrders: exchangeSyncOrders,
         } as unknown as CryptoExchange);
       });
@@ -340,6 +351,135 @@ describe('OrderService', () => {
       );
     });
 
+    describe('key check', () => {
+      const validateCredentials = jest.fn<Promise<KeyCheckResult>, []>();
+      const fetchOrders = jest.fn();
+      const exchangeSyncOrders = jest.fn(() =>
+        defer(async () => {
+          fetchOrders();
+          return [{ ...ccxtOrderStatic, id: 'A' }];
+        }),
+      );
+
+      beforeEach(() => {
+        jest.clearAllMocks();
+        validateCredentials.mockImplementation(acceptKey);
+        createSpy.mockReturnValue({
+          validateCredentials,
+          syncOrders: exchangeSyncOrders,
+        } as unknown as CryptoExchange);
+        prisma.order.findMany.mockResolvedValue([]);
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'A' },
+        ] as never);
+      });
+
+      const sync = async (
+        syncMode = SyncMode.ALL,
+        startDate?: Date,
+        endDate?: Date,
+      ) =>
+        lastValueFrom(
+          await service.syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(plainSecret)),
+            syncMode,
+            startDate,
+            endDate,
+          ),
+        );
+
+      it('should fetch and save the orders of an accepted key, after the check and with the same client', async () => {
+        let checkEnded = false;
+        validateCredentials.mockImplementation(async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          checkEnded = true;
+          return { status: 'accepted' };
+        });
+        fetchOrders.mockImplementationOnce(() => expect(checkEnded).toBe(true));
+
+        const response = await sync();
+
+        expect(response.saved).toEqual({ orders: ['A'], count: 1 });
+        expect(fetchOrders).toHaveBeenCalledTimes(1);
+        expect(createSpy).toHaveBeenCalledTimes(1);
+        expect(validateCredentials).toHaveBeenCalledTimes(1);
+      });
+
+      it.each<[string, KeyCheckResult, new () => HttpException, string]>([
+        [
+          'a wrong key',
+          { status: 'wrongKey' },
+          ForbiddenException,
+          'The exchange did not accept the provided API key and secret.',
+        ],
+        [
+          'a key that cannot read trades',
+          { status: 'cannotReadTrades', permission: 'Query closed orders' },
+          ForbiddenException,
+          'The provided API key cannot read your trades. Turn on this permission: "Query closed orders".',
+        ],
+        [
+          'a key that can do more',
+          { status: 'tooBroad', permissions: ['Query Funds', 'Withdraw'] },
+          ForbiddenException,
+          'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds", "Withdraw".',
+        ],
+        [
+          'an exchange that cannot be reached',
+          { status: 'unreachable' },
+          BadGatewayException,
+          'Could not reach the exchange to check the key. Try again.',
+        ],
+      ])(
+        'should refuse %s, and fetch and save nothing',
+        async (_, result, errorClass, message) => {
+          validateCredentials.mockResolvedValue(result);
+
+          const error = await sync().catch((err) => err);
+
+          expect(error).toBeInstanceOf(errorClass);
+          expect(error.message).toBe(message);
+          expect(exchangeSyncOrders).not.toHaveBeenCalled();
+          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+        },
+      );
+
+      it('should answer a bad date range before any call to the exchange', async () => {
+        await expect(
+          sync(SyncMode.RANGE, new Date('2024-02-01'), new Date('2024-01-01')),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(validateCredentials).not.toHaveBeenCalled();
+        expect(exchangeSyncOrders).not.toHaveBeenCalled();
+      });
+
+      it.each([ExchangeNameEnum.BINANCE, ExchangeNameEnum.BITSTAMP])(
+        'should not check a %s key, as its order sync is not built',
+        async (exchange) => {
+          createSpy.mockRestore();
+          const checkSpy = jest
+            .spyOn(BaseExchange.prototype, 'validateCredentials')
+            .mockImplementation(acceptKey);
+
+          const error = await service
+            .syncOrders(
+              userId,
+              { ...accessKey(secretCipher.encrypt(plainSecret)), exchange },
+              SyncMode.ALL,
+            )
+            .catch((err) => err);
+          const checks = checkSpy.mock.calls.length;
+          checkSpy.mockRestore();
+
+          // A plain Error, so the client gets the generic 500
+          expect(error).toBeInstanceOf(Error);
+          expect(error).not.toBeInstanceOf(HttpException);
+          expect(checks).toBe(0);
+        },
+      );
+    });
+
     describe('odd ccxt orders', () => {
       const noFeeOrder = { ...ccxtOrderStatic, id: 'NO-FEE', fee: undefined };
       const rejectedOrder = {
@@ -355,6 +495,7 @@ describe('OrderService', () => {
 
       beforeEach(() => {
         createSpy.mockReturnValue({
+          validateCredentials: acceptKey,
           syncOrders: () => of([noFeeOrder, rejectedOrder, noStatusOrder]),
         } as unknown as CryptoExchange);
         prisma.order.findMany.mockResolvedValue([]);
@@ -388,6 +529,7 @@ describe('OrderService', () => {
 
       beforeEach(() => {
         createSpy.mockReturnValue({
+          validateCredentials: acceptKey,
           syncOrders: () => of(orders),
         } as unknown as CryptoExchange);
         // "A" was already stored before the sync

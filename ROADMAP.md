@@ -171,7 +171,7 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
         trades".
 
       Now asks for the closed orders of one second in 2010; the WebSocket token call is gone.
-- [ ] **Check the key again before each sync.** The check runs only when the key is added,
+- [x] **Check the key again before each sync.** The check runs only when the key is added,
       and a user can widen the key on Kraken later.
 
       Done when:
@@ -179,6 +179,8 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
       - a key that fails them gets a 403 naming the permission to turn off, and no order is
         fetched or saved;
       - a unit test covers both outcomes.
+
+      Now each sync runs the check of a new key first, with the client that then fetches.
 - [ ] **Binance: check the key's own permissions.** Today no real Binance key can be added.
       `validateCredentials` calls `fetchStatus`, a public call that never uses the key, so
       it proves nothing. And the balance check refuses every working key, because even a
@@ -216,7 +218,7 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
       - one list in code names every ccxt method `KrakenExchange` calls;
       - calling a method that is not on it fails at run time, and a test shows it;
       - a test asserts the exact list, so adding a method shows up in review.
-- [ ] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
+- [x] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
       unexpected error in `validateCredentials` becomes a 403 whose body is built from the ccxt error object,
       and one in `validateCredentialLimitations` becomes a generic 500.
 
@@ -226,6 +228,8 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
         again.";
       - the response carries no ccxt error text; the error is logged;
       - a unit test covers it.
+
+      Now both answer that 502; the log names the error's class and code, not its text.
 - [ ] **Tell users which permissions to turn on.** Today they find out from a 403.
 
       Done when:

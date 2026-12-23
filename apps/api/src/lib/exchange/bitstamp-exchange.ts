@@ -14,6 +14,7 @@ export class BitstampExchange extends BaseExchange {
   declare public readonly rateLimit: number;
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
+  public readonly orderSyncMissing = true;
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.BITSTAMP;

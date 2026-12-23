@@ -24,6 +24,9 @@ export class BaseExchange {
   public readonly exchange;
   public readonly fetchLimit: number = 500;
   public readonly fetchDirection: FetchDirection = FetchDirection.ASC;
+  // True where `syncOrders` is not built yet. OrderService then refuses the sync without
+  // checking the key, so a sync cannot be switched on without its key check
+  public readonly orderSyncMissing: boolean = false;
   protected readonly userId: number;
   protected readonly apiKey: string;
   protected readonly apiSecret: string;
