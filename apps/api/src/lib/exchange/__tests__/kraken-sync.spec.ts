@@ -1,8 +1,10 @@
 import { Logger } from '@nestjs/common';
 import {
   AuthenticationError,
+  DDoSProtection,
   ExchangeError,
   ExchangeNotAvailable,
+  kraken,
   InvalidNonce,
   NetworkError,
   PermissionDenied,
@@ -20,6 +22,21 @@ import {
   krakenOrder,
   krakenOrdersPage,
 } from '@lib/exchange/stubs';
+import { sleep } from '@/shared/utils/time';
+
+// Waiting through the shared helper moves the fake clock, so that no test really waits. Any
+// other timer stays pending, and `sync` below fails on it
+jest.mock('@/shared/utils/time', () => {
+  const actual = jest.requireActual('@/shared/utils/time');
+  return {
+    ...actual,
+    sleep: jest.fn((ms: number) => {
+      const slept = actual.sleep(ms);
+      jest.advanceTimersByTime(ms);
+      return slept;
+    }),
+  };
+});
 
 const SECRET_TEXT = 'secret text';
 const start = new Date('2024-01-01T00:00:00.000Z');
@@ -32,6 +49,9 @@ const firstPageParams = {
   with_cursor: 'true',
 };
 
+const refuse = (error: string) =>
+  jsonAnswer({ error: [error], text: SECRET_TEXT });
+
 // Two pages, most recent first, as Kraken sends them
 const pageOne = krakenOrdersPage(
   { 'O-4': 1700000400, 'O-3': 1700000300 },
@@ -43,12 +63,18 @@ describe('KrakenExchange.syncOrders', () => {
   let logSpies: jest.SpyInstance[];
 
   beforeEach(() => {
+    // Only what the waiting uses: the answers are read with the others
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.mocked(sleep).mockClear();
     logSpies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
       (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
     );
   });
   afterEach(() => {
     jest.restoreAllMocks();
+    jest.useRealTimers();
   });
 
   const createClient = () =>
@@ -60,10 +86,12 @@ describe('KrakenExchange.syncOrders', () => {
       secret: 'thesecretoftheuser000000',
     });
 
-  // Sync with these answers to `ClosedOrders`, one for each request, or to other endpoints
+  // Sync with these answers to `ClosedOrders`, one for each request, or to other endpoints.
+  // `prepare` can change the client first
   const sync = async (
     pages: FakeAnswer[],
     others: Record<string, FakeAnswer> = {},
+    prepare: (exchange: kraken) => void = () => {},
   ) => {
     const client = createClient();
     const { exchange } = client;
@@ -72,7 +100,19 @@ describe('KrakenExchange.syncOrders', () => {
       ClosedOrders: pages,
       ...others,
     });
-    const before = [exchange.fetch, exchange.onRestResponse];
+    // On, as in production, so that a sync that leaves it on is seen to use it
+    exchange.enableRateLimit = true;
+    const throttle = jest
+      .spyOn(exchange, 'throttle')
+      .mockResolvedValue(undefined);
+    prepare(exchange);
+    const clientState = () => [
+      exchange.fetch,
+      exchange.onRestResponse,
+      exchange.enableRateLimit,
+    ];
+    const before = clientState();
+    const startedAt = performance.now();
 
     let orders: any[];
     let error: any;
@@ -83,23 +123,28 @@ describe('KrakenExchange.syncOrders', () => {
     }
 
     // Whatever happens, these hold for every sync
-    expect([exchange.fetch, exchange.onRestResponse]).toEqual(before);
+    expect(clientState()).toEqual(before);
+    // ccxt's wait would come on top of ours
+    expect(throttle).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
     for (const { headers } of requests) {
       expect(headers['Accept-Encoding']).toBe('identity');
     }
     const logged = logSpies.flatMap((spy) => spy.mock.calls.flat());
     for (const entry of logged) {
       expect(typeof entry).toBe('string');
-      expect(entry).not.toMatch(/secret text|E[A-Z][a-z]+:|"error"|cursor-/);
+      expect(entry).not.toMatch(/secret text|E[A-Z][A-Za-z]+:|"error"|cursor-/);
     }
+    const pageRequests = requests.filter((r) => r.endpoint === 'ClosedOrders');
     return {
       orders,
       error,
+      // In milliseconds since the start of the sync
+      sentAt: pageRequests.map(({ sentAt }) => sentAt - startedAt),
+      duration: performance.now() - startedAt,
       logged: logged.join('\n'),
       endpoints: requests.map(({ endpoint }) => endpoint),
-      pageParams: requests
-        .filter(({ endpoint }) => endpoint === 'ClosedOrders')
-        .map(({ params }) => params),
+      pageParams: pageRequests.map(({ params }) => params),
     };
   };
   const ids = (orders: { id: string }[]) => orders.map(({ id }) => id);
@@ -196,31 +241,223 @@ describe('KrakenExchange.syncOrders', () => {
     });
   });
 
-  describe('failures', () => {
-    const refusals = [
-      ['EGeneral:Permission denied', PermissionDenied],
-      ['EAPI:Invalid key', AuthenticationError],
-      ['EAPI:Invalid nonce', InvalidNonce],
-      ['EService:Timeout', ExchangeNotAvailable],
-      ['EGlobal:Rate limit exceeded', RateLimitExceeded],
-      ['EUnknown:Something', ExchangeError],
-    ] as const;
-    const refuse = (error: string) =>
-      jsonAnswer({ error: [error], text: SECRET_TEXT });
+  describe('rate limit', () => {
+    // Kraken's numbers for a Starter key, and the most that the key check can have used
+    const MAXIMUM = 15;
+    const DECAY = 0.33;
+    const CALL = 2;
+    const KEY_CHECK = 7;
 
-    describe.each(refusals)('on %s', (kraken, errorClass) => {
+    // The highest that Kraken's counter gets with calls sent at these times
+    const highestCounter = (sentAt: number[]) => {
+      let counter = KEY_CHECK;
+      let last = 0;
+      let highest = counter;
+      for (const at of sentAt) {
+        counter = Math.max(0, counter - (DECAY * (at - last)) / 1000) + CALL;
+        last = at;
+        highest = Math.max(highest, counter);
+      }
+      return highest;
+    };
+
+    // Pages of one order each, all but the last with a cursor
+    const manyPages = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        jsonAnswer(
+          krakenOrdersPage(
+            { [`O-${i + 1}`]: 1700000000 - i },
+            i + 1 < count ? { cursor: { next: `cursor-${i + 2}` } } : {},
+          ),
+        ),
+      );
+    const taking =
+      (ms: number, answer: FakeAnswer): FakeAnswer =>
+      () => {
+        jest.advanceTimersByTime(ms);
+        return answer();
+      };
+    const http429 = jsonAnswer({ text: SECRET_TEXT }, 429);
+    const limited = refuse('EAPI:Rate limit exceeded');
+
+    it.each([0, 1000])(
+      'should keep the counter of a Starter key under its maximum, and wait no longer than that takes, if an answer takes %i ms',
+      async (ms) => {
+        const count = 40;
+        const { orders, sentAt, duration } = await sync(
+          manyPages(count).map((answer) => taking(ms, answer)),
+        );
+
+        expect(orders).toHaveLength(count);
+        expect(sentAt).toHaveLength(count);
+        expect(highestCounter(sentAt)).toBeLessThan(MAXIMUM);
+        // What has to decay for the last call to end at 14, one below the maximum. Each
+        // wait is rounded up to a millisecond
+        const needed = ((KEY_CHECK + CALL * count - 14) / DECAY) * 1000;
+        expect(sentAt.at(-1)).toBeLessThanOrEqual(needed + count);
+        // Nothing but the answer follows the last call
+        expect(duration - sentAt.at(-1)).toBeCloseTo(ms);
+      },
+    );
+
+    it('should never wait for a sync of one page', async () => {
+      const { orders, duration } = await sync(manyPages(1));
+
+      expect(ids(orders)).toEqual(['O-1']);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(duration).toBe(0);
+    });
+
+    it.each([
+      ['an error in an HTTP 200 answer', limited],
+      ['HTTP 429', http429],
+    ])(
+      'should wait and ask for the same page again after %s',
+      async (_name, refusal) => {
+        const [first, second, third] = manyPages(3);
+        const { orders, error, pageParams, sentAt } = await sync([
+          first,
+          refusal,
+          second,
+          third,
+        ]);
+
+        expect(error).toBeUndefined();
+        expect(ids(orders)).toEqual(['O-1', 'O-2', 'O-3']);
+        expect(pageParams).toEqual([
+          firstPageParams,
+          { ...firstPageParams, cursor: 'cursor-2' },
+          { ...firstPageParams, cursor: 'cursor-2' },
+          { ...firstPageParams, cursor: 'cursor-3' },
+        ]);
+        // From a full counter, down to where the call fits under 14
+        const wait = ((MAXIMUM + CALL - 14) / DECAY) * 1000;
+        expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(wait);
+        expect(sentAt[2] - sentAt[1]).toBeLessThan(wait + 2);
+      },
+    );
+
+    it.each([
+      ['RateLimitExceeded', http429, RateLimitExceeded],
+      ['DDoSProtection', limited, DDoSProtection],
+    ])(
+      'should give up after three attempts at a page, with %s',
+      async (_name, refusal, errorClass) => {
+        const { orders, error, pageParams } = await sync(
+          Array<FakeAnswer>(10).fill(refusal),
+        );
+
+        expect(orders).toBeUndefined();
+        expect(error.constructor).toBe(errorClass);
+        expect(pageParams).toEqual(Array(3).fill(firstPageParams));
+        // Not after the last attempt
+        expect(sleep).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('should retry four times in one sync', async () => {
+      const [first, second, third] = manyPages(3);
+      const { orders, pageParams } = await sync([
+        ...[limited, http429, first],
+        ...[http429, limited, second],
+        third,
+      ]);
+
+      expect(ids(orders)).toEqual(['O-1', 'O-2', 'O-3']);
+      expect(pageParams).toHaveLength(7);
+    });
+
+    it('should give up at the fifth refusal in one sync', async () => {
+      const { orders, error, pageParams } = await sync([
+        ...manyPages(5).flatMap((page, i) => [
+          i === 4 ? http429 : limited,
+          page,
+        ]),
+      ]);
+
+      expect(orders).toBeUndefined();
+      // The last error, not an earlier one
+      expect(error.constructor).toBe(RateLimitExceeded);
+      expect(pageParams).toHaveLength(9);
+    });
+
+    it('should count the retries of each sync from zero', async () => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [
+          ...[limited, limited, limited],
+          ...[limited, limited, ...manyPages(1)],
+        ],
+      });
+      const syncOnce = () => lastValueFrom(client.syncOrders(start, end));
+
+      await expect(syncOnce()).rejects.toBeInstanceOf(DDoSProtection);
+      await expect(syncOnce()).resolves.toHaveLength(1);
+      expect(requests.map((r) => r.endpoint)).toEqual([
+        'Assets',
+        'AssetPairs',
+        ...Array(6).fill('ClosedOrders'),
+      ]);
+    });
+
+    it('should not retry a plain error', async () => {
+      const mistake = new Error(SECRET_TEXT);
+      const { error, pageParams } = await sync(manyPages(2), {}, (exchange) =>
+        jest.spyOn(exchange, 'parseOrders').mockImplementation(() => {
+          throw mistake;
+        }),
+      );
+
+      expect(error).toBe(mistake);
+      expect(pageParams).toHaveLength(1);
+    });
+
+    it.each([true, false])(
+      "should put ccxt's throttle back to %s after a success and a failure",
+      async (enabled) => {
+        for (const pages of [manyPages(1), [refuse('EAPI:Invalid key')]]) {
+          let client: kraken;
+          await sync(pages, {}, (exchange) => {
+            client = exchange;
+            exchange.enableRateLimit = enabled;
+          });
+
+          expect(client.enableRateLimit).toBe(enabled);
+        }
+      },
+    );
+  });
+
+  describe('failures', () => {
+    // With the number of times that a page is asked for: only a rate limit is retried
+    const refusals = [
+      ['EGeneral:Permission denied', PermissionDenied, 1],
+      ['EAPI:Invalid key', AuthenticationError, 1],
+      ['EAPI:Invalid nonce', InvalidNonce, 1],
+      ['EService:Timeout', ExchangeNotAvailable, 1],
+      ['EGlobal:Rate limit exceeded', RateLimitExceeded, 3],
+      ['EAPI:Rate limit exceeded', DDoSProtection, 3],
+      ['EUnknown:Something', ExchangeError, 1],
+    ] as const;
+
+    describe.each(refusals)('on %s', (kraken, errorClass, attempts) => {
       it.each([
-        ['the first page', [refuse(kraken)]],
-        ['page two', [jsonAnswer(pageOne), refuse(kraken)]],
+        ['the first page', []],
+        ['page two', [jsonAnswer(pageOne)]],
       ])(
         'should fail with the class of ccxt on %s',
         async (_name, pages: FakeAnswer[]) => {
-          const { orders, error, endpoints, logged } = await sync(pages);
+          const { orders, error, endpoints, logged } = await sync([
+            ...pages,
+            // One more than may be asked for
+            ...Array<FakeAnswer>(attempts + 1).fill(refuse(kraken)),
+          ]);
 
           expect(orders).toBeUndefined();
           expect(error.constructor).toBe(errorClass);
           expect(error.message).not.toContain(kraken);
-          expect(endpoints).toHaveLength(2 + pages.length);
+          expect(endpoints).toHaveLength(2 + pages.length + attempts);
           expect(logged).toContain(errorClass.name);
         },
       );

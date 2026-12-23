@@ -14,6 +14,7 @@ import {
   runKeyCheck,
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
+import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
 import { FetchDirection } from '@/shared/constants/price';
 
 // One second in January 2010, before Kraken existed: no account has orders in it
@@ -183,7 +184,7 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Read one page of closed orders: one request, with no waiting but ccxt's own throttle.
+   * Read one page of closed orders: one request, with no waiting (see `KrakenPacer`).
    *
    * @param window The same for every page of a sync
    * @param cursor The `nextCursor` of the page before; none for the first page
@@ -219,7 +220,11 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /** Read every page of closed orders. If one fails, all fail: a part is never returned */
-  private async readClosedOrders(startDateObj: Date, endDateObj: Date) {
+  private async readClosedOrders(
+    startDateObj: Date,
+    endDateObj: Date,
+    pacer: KrakenPacer,
+  ) {
     const window = {
       start: startDateObj.getTime() / 1000,
       end: endDateObj.getTime() / 1000,
@@ -230,7 +235,9 @@ export class KrakenExchange extends BaseExchange {
     let pages = 0;
 
     do {
-      const page = await this.readClosedOrdersPage(window, cursor);
+      const page = await pacer.call(() =>
+        this.readClosedOrdersPage(window, cursor),
+      );
       pages += 1;
       this.logger.log(`Fetched page ${pages}: ${page.orders.length} orders`);
       orders.push(...page.orders);
@@ -246,8 +253,24 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Fetch the closed orders of a user in a window of time, all of them or none: any failure
-   * of a request fails the sync, with ccxt's own error.
+   * Run a sync without ccxt's own throttle, which would add its wait to that of `KrakenPacer`.
+   * It is put back as it was at the end, for the key check and the price calls.
+   */
+  private async withoutThrottle<T>(sync: () => Promise<T>): Promise<T> {
+    const { exchange } = this;
+    const { enableRateLimit } = exchange;
+    exchange.enableRateLimit = false;
+    try {
+      return await sync();
+    } finally {
+      exchange.enableRateLimit = enableRateLimit;
+    }
+  }
+
+  /**
+   * Fetch the closed orders of a user in a window of time, all of them or none: a failure
+   * of a request fails the sync, with ccxt's own error. Only a page that Kraken refuses for its
+   * rate limit is asked for again, a limited number of times (see `KrakenPacer`).
    *
    * The requests are made when the Observable is subscribed to. The markets and every page are
    * read with the strict handling of the key check (see `withStrictAnswers`).
@@ -259,10 +282,14 @@ export class KrakenExchange extends BaseExchange {
         `[START] ${sync}: startDate ${startDateObj.toISOString()}, endDate ${endDateObj.toISOString()}`,
       );
       try {
-        const orders = await withStrictAnswers(this.exchange, async () => {
-          await this.loadMarketsOrThrow();
-          return this.readClosedOrders(startDateObj, endDateObj);
-        });
+        const pacer = new KrakenPacer();
+        const orders = await this.withoutThrottle(() =>
+          withStrictAnswers(this.exchange, async () => {
+            // Public calls, which do not count for the key
+            await this.loadMarketsOrThrow();
+            return this.readClosedOrders(startDateObj, endDateObj, pacer);
+          }),
+        );
         this.logger.log(`[END] ${sync}`);
         return orders;
       } catch (error) {

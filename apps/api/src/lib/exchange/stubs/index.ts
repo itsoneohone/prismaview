@@ -11,6 +11,8 @@ export interface FakeRequest {
   headers: Record<string, string>;
   // The form fields of the body, without the nonce, which is never the same
   params: Record<string, string>;
+  // `performance.now()` when it was sent, which jest's fake timers control
+  sentAt: number;
 }
 
 export const jsonAnswer =
@@ -50,7 +52,13 @@ export function fakeNetwork(
       const params = Object.fromEntries(new URLSearchParams(body ?? ''));
       delete params.nonce;
       const earlier = requests.filter((r) => r.endpoint === endpoint).length;
-      requests.push({ endpoint, method, headers, params });
+      requests.push({
+        endpoint,
+        method,
+        headers,
+        params,
+        sentAt: performance.now(),
+      });
 
       const given = answers[endpoint];
       const answer = Array.isArray(given) ? given[earlier] : given;

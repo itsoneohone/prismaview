@@ -44,6 +44,12 @@ import {
 import { CryptoExchange } from '@lib/exchange/types';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
+// Replace only the sleep helper, so that the retries of a Kraken sync do not wait
+jest.mock('@/shared/utils/time', () => ({
+  ...jest.requireActual('@/shared/utils/time'),
+  sleep: jest.fn().mockResolvedValue(undefined),
+}));
+
 // The cipher with the test key, whatever the environment holds
 const secretCipher = new SecretCipherService({
   get: (name: string) =>
@@ -537,7 +543,8 @@ describe('OrderService', () => {
               jsonAnswer(
                 krakenOrdersPage({ 'O-1': 1 }, { cursor: { next: 'c' } }),
               ),
-              answer,
+              // More than once, as a rate limit is retried
+              ...Array<FakeAnswer>(3).fill(answer),
             ],
           });
           createSpy.mockReturnValue(client);

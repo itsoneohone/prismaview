@@ -283,7 +283,7 @@ its docs give it (see Check); none of this was run against Kraken.
       - unit tests with ccxt mocked cover one page, several pages and no orders.
 
       Now each page is asked for with the cursor of the one before; a repeated cursor fails.
-- [ ] **A long sync can reach Kraken's rate limit, and nothing retries.** ccxt already spaces
+- [x] **A long sync can reach Kraken's rate limit, and nothing retries.** ccxt already spaces
       `ClosedOrders` calls 3 seconds apart (`rateLimit` 1000 ms, cost 3), raw calls too. A
       Starter key's counter (maximum 15, falling by 0.33 a second) then holds if a call counts
       1, and fills after about 15 calls if it counts 2. The key check just before the sync
@@ -296,6 +296,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - a rate-limit error is retried after a wait, a limited number of times; then the sync
         fails;
       - unit tests cover a retry that succeeds and retries that run out.
+
+      Now `KrakenPacer` spaces the calls for a Starter key and retries 2 times a page, 4 a sync.
 - [ ] **The RECENT sync can miss orders.** It starts at the open time of the newest stored
       order, and Kraken's default `closetime` (`both`) asks for orders opened after `start`
       and closed by `end`. An order opened before that start and closed since is never
@@ -318,10 +320,12 @@ its docs give it (see Check); none of this was run against Kraken.
       - a network error, timeout or outage answers 502 with the key check's text;
       - a rate limit that outlasts the retries answers 503;
       - no response carries ccxt's text, and unit tests cover each case.
-- [ ] **The sync also waits after the last page.** The delay follows every page.
+- [x] **The sync also waits after the last page.** The delay follows every page.
 
       Done when:
       - the sync waits only before another request, and a unit test shows it.
+
+      Now the only wait is before a call that needs it, so none follows the last page.
 - [x] **A Kraken error during a sync looks like "no orders".** Kraken answers HTTP 200 with an
       `error` array, ccxt 4.5.96 returns that as a success, and `fetchClosedOrders` makes an
       empty list of it. The sync ends there and reports success, with the pages it had. A

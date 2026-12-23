@@ -305,7 +305,8 @@ export class OrderService {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
     // Outside the pipe below, whose `catchError` would turn the 403 or 502 into a 500. The
-    // same client checks and fetches, so its rate limit and nonces cover both.
+    // same client checks and fetches, so its nonces cover both. The sync's own pacing counts
+    // the calls of this check (see `KrakenPacer`).
     assertKeyAccepted(await exchange.validateCredentials());
 
     this.logger.log(
