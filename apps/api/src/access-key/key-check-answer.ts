@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 
 /**
@@ -26,7 +26,10 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
           : 'The provided API credentials provide broad permissions.',
       );
     case 'unreachable':
-      throw new Error('Could not reach the exchange to check the key');
+      // Says nothing about the key: the user has to try again, not change it
+      throw new BadGatewayException(
+        'Could not reach the exchange to check the key. Try again.',
+      );
     default:
       // Never accept a key on a result this function does not know
       throw new Error('Unknown key check result');

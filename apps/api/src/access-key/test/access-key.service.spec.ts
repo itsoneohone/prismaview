@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
@@ -118,13 +118,15 @@ describe('AccessKeyService', () => {
       },
     );
 
-    it('should store nothing if the exchange cannot be reached', async () => {
+    it('should answer 502 and store nothing if the exchange cannot be reached', async () => {
       const createSpy = refuse({ status: 'unreachable' });
 
-      await expect(
-        service.createApiKey(user.id, { ...createAccessKeyDtoStubStatic }),
-      ).rejects.toThrow();
+      const error = await service
+        .createApiKey(user.id, { ...createAccessKeyDtoStubStatic })
+        .catch((err) => err);
       createSpy.mockRestore();
+
+      expect(error).toBeInstanceOf(BadGatewayException);
 
       expect(prismaService.accessKey.create).not.toHaveBeenCalled();
     });

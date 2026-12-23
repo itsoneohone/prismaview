@@ -1,5 +1,5 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { ExchangeError, kraken } from 'ccxt';
+import { ExchangeError, ExchangeNotAvailable, kraken } from 'ccxt';
 import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { BaseExchange } from 'src/lib/exchange/exchange.base';
@@ -9,7 +9,7 @@ import { FetchDirection } from '@/shared/constants/price';
 /**
  * Sent to `CancelOrder` by the key check. It has the shape of a Kraken order id, but it is
  * three plain words, and Kraken's order ids are random and start with "O". Letters and dashes
- * only: never change it to a number (see `validateCredentials`).
+ * only: never change it to a number (see `checkKey`).
  */
 const IMPOSSIBLE_ORDER_ID = 'NOSUCH-ORDER-EXISTS';
 
@@ -53,13 +53,19 @@ export class KrakenExchange extends BaseExchange {
    *   order that carries it, so never send one here;
    * - `CancelAll` and `CancelAllOrdersAfter`, which need no id, must never be used.
    */
-  async validateCredentials(): Promise<KeyCheckResult> {
+  protected async checkKey(): Promise<KeyCheckResult> {
     return runKeyCheck({
       liveness: {
-        call: async () =>
-          this.throwIfRefused(
-            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW),
-          ),
+        call: async () => {
+          const response =
+            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW);
+          this.throwIfRefused(response);
+          // Kraken sends an empty object when there are no orders
+          const closed = response.result?.closed;
+          if (!this.exchange.isDictionary(closed)) {
+            throw new ExchangeNotAvailable('The answer holds no closed orders');
+          }
+        },
         permission: 'Query closed orders & trades',
       },
       mustFail: [
@@ -104,15 +110,29 @@ export class KrakenExchange extends BaseExchange {
    * throw on that, but 4.5.96 returns it as if the call had succeeded: its Kraken
    * `handleErrors` looks for the opening brace with `safeString(body, 0)`, which is always
    * undefined for a string. So ccxt's own table of errors is applied here.
+   *
+   * Every answer of Kraken's API has a list of errors, empty on success. Without one, the
+   * answer is not Kraken's (a proxy's, say) and says nothing about the key.
    */
-  private throwIfRefused(response: { error?: string[] }) {
-    const errors = response?.error ?? [];
+  private throwIfRefused(response: { error?: unknown }) {
+    const errors = response?.error;
+    if (
+      !Array.isArray(errors) ||
+      !errors.every((error) => typeof error === 'string')
+    ) {
+      throw new ExchangeNotAvailable('The answer is not from the Kraken API');
+    }
     // Kraken's text stays out of the message, as it does not matter to the check
     const message = 'Kraken answered with an error';
     for (const error of errors) {
       const { exact, broad } = this.exchange.exceptions;
       this.exchange.throwExactlyMatchedException(exact, error, message);
       this.exchange.throwBroadlyMatchedException(broad, error, message);
+    }
+    // "EService" is Kraken's category for its own outages. ccxt's table lacks some of them,
+    // such as "EService:Timeout"
+    if (errors.some((error) => error.startsWith('EService:'))) {
+      throw new ExchangeNotAvailable(message);
     }
     if (errors.length > 0) {
       throw new ExchangeError(message);

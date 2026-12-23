@@ -1,4 +1,8 @@
-import { ForbiddenException, HttpException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ForbiddenException,
+  HttpException,
+} from '@nestjs/common';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 
@@ -56,13 +60,19 @@ describe('assertKeyAccepted', () => {
     );
   });
 
-  it.each([{ status: 'unreachable' }, { status: 'unknown' }])(
-    'should not accept a key, nor blame it, on %p',
-    (result) => {
-      const error = answer(result as KeyCheckResult);
+  it('should answer 502 when the exchange could not be reached', () => {
+    const error = answer({ status: 'unreachable' });
 
-      expect(error).toBeInstanceOf(Error);
-      expect(error).not.toBeInstanceOf(HttpException);
-    },
-  );
+    expect(error).toBeInstanceOf(BadGatewayException);
+    expect(error.message).toBe(
+      'Could not reach the exchange to check the key. Try again.',
+    );
+  });
+
+  it('should not accept a key, nor blame it, on an unknown result', () => {
+    const error = answer({ status: 'unknown' } as unknown as KeyCheckResult);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(HttpException);
+  });
 });

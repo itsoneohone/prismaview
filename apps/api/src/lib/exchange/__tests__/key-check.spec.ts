@@ -1,8 +1,11 @@
+import { Logger } from '@nestjs/common';
 import {
   AccountNotEnabled,
   AccountSuspended,
   AuthenticationError,
   BadResponse,
+  ChecksumError,
+  DDoSProtection,
   ExchangeError,
   ExchangeNotAvailable,
   InvalidNonce,
@@ -10,6 +13,7 @@ import {
   NetworkError,
   OnMaintenance,
   PermissionDenied,
+  RateLimitExceeded,
   RequestTimeout,
 } from 'ccxt';
 import {
@@ -29,7 +33,10 @@ describe('classifyKeyCheckError', () => {
     ['unreachable', new RequestTimeout('x')],
     ['unreachable', new ExchangeNotAvailable('x')],
     ['unreachable', new OnMaintenance('x')],
+    ['unreachable', new DDoSProtection('x')],
+    ['unreachable', new RateLimitExceeded('x')],
     ['unreachable', new InvalidNonce('x')],
+    ['unreachable', new ChecksumError('x')],
     ['other', new ExchangeError('x')],
     ['other', new InvalidOrder('x')],
     ['other', new BadResponse('x')],
@@ -69,6 +76,32 @@ describe('runKeyCheck', () => {
       'second ends',
     ]);
   });
+
+  it.each(['liveness', 'must-fail'])(
+    'should log an unreachable exchange in the %s call, without the error text',
+    async (failing) => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      const timeout = () => Promise.reject(new RequestTimeout('secret text'));
+
+      const result = await runKeyCheck({
+        liveness: {
+          call: failing === 'liveness' ? timeout : async () => ({}),
+          permission: 'R',
+        },
+        mustFail: [
+          // On, but an exchange that cannot be reached wins
+          { call: async () => ({}), permissions: ['A'] },
+          { call: timeout, permissions: ['B'] },
+        ],
+      });
+      const logged = JSON.stringify(warnSpy.mock.calls);
+      warnSpy.mockRestore();
+
+      expect(result).toEqual({ status: 'unreachable' });
+      expect(logged).toContain('RequestTimeout');
+      expect(logged).not.toContain('secret text');
+    },
+  );
 
   it('should name a permission once when two calls prove it', async () => {
     await expect(

@@ -1,12 +1,15 @@
 import { faker } from '@faker-js/faker';
+import { Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import {
   AccountNotEnabled,
   AuthenticationError,
   Dictionary,
   ExchangeError,
+  ExchangeNotAvailable,
   InvalidOrder,
   MarketInterface,
+  NetworkError,
   PermissionDenied,
   RequestTimeout,
 } from 'ccxt';
@@ -340,7 +343,9 @@ describe('Exchanges', () => {
           return exchange.handleRestResponse(
             new Response(
               JSON.stringify(
-                error ? { error: [error] } : { error: [], result: {} },
+                error
+                  ? { error: [error] }
+                  : { error: [], result: { closed: {}, count: 0 } },
               ),
             ),
             url,
@@ -379,6 +384,36 @@ describe('Exchanges', () => {
       await expect(
         check({ ...readOnlyKey, ClosedOrders: error }),
       ).resolves.toEqual({ result, endpoints: ['ClosedOrders'] });
+    });
+
+    // The last two are not in ccxt's table of Kraken errors
+    describe.each([
+      'EService:Unavailable',
+      'EService:Busy',
+      'EGeneral:Internal error',
+      'EAPI:Rate limit exceeded',
+      'EAPI:Invalid nonce',
+      'EService:Timeout',
+      'EService:Deadline elapsed',
+    ])('on the outage "%s"', (error) => {
+      it.each(Object.keys(readOnlyKey))(
+        'should say that Kraken could not be reached, in %s',
+        async (endpoint) => {
+          const { result } = await check({ ...readOnlyKey, [endpoint]: error });
+
+          expect(result).toEqual({ status: 'unreachable' });
+        },
+      );
+    });
+
+    it('should let an outage win over a permission already found on', async () => {
+      const { result } = await check({
+        ...readOnlyKey,
+        Balance: undefined,
+        CancelOrder: 'EService:Unavailable',
+      });
+
+      expect(result).toEqual({ status: 'unreachable' });
     });
 
     it('should refuse a key that may cancel, on "unknown order"', async () => {
@@ -432,9 +467,13 @@ describe('Exchanges', () => {
 
   // Their own checks come later: until then, the balance is the only call that must fail
   describe.each([
-    [ExchangeNameEnum.BITSTAMP, 'privatePostWebsocketsToken'],
-    [ExchangeNameEnum.BINANCE, 'fetchStatus'],
-  ])('%s key check', (exchange, firstCall) => {
+    [
+      ExchangeNameEnum.BITSTAMP,
+      'privatePostWebsocketsToken',
+      { token: 'token', valid_sec: 60 },
+    ],
+    [ExchangeNameEnum.BINANCE, 'fetchStatus', { status: 'ok' }],
+  ])('%s key check', (exchange, firstCall, firstAnswer) => {
     let client;
 
     beforeEach(() => {
@@ -449,7 +488,9 @@ describe('Exchanges', () => {
       jest
         .spyOn(client.exchange, 'fetch')
         .mockRejectedValue(new Error('A test tried to reach the exchange'));
-      jest.spyOn(client.exchange, firstCall as any).mockResolvedValue({});
+      jest
+        .spyOn(client.exchange, firstCall as any)
+        .mockResolvedValue(firstAnswer);
     });
 
     afterEach(() => {
@@ -466,6 +507,18 @@ describe('Exchanges', () => {
       });
     });
 
+    it('should not accept a key if the first answer is not the expected one', async () => {
+      client.exchange[firstCall].mockResolvedValue({});
+      const balanceSpy = jest
+        .spyOn(client.exchange, 'fetchBalance')
+        .mockRejectedValue(new PermissionDenied('denied'));
+
+      await expect(client.validateCredentials()).resolves.toEqual({
+        status: 'unreachable',
+      });
+      expect(balanceSpy).not.toHaveBeenCalled();
+    });
+
     it('should refuse a key that can read the balance', async () => {
       jest.spyOn(client.exchange, 'fetchBalance').mockResolvedValue({});
 
@@ -475,6 +528,47 @@ describe('Exchanges', () => {
       });
     });
 
+    it.each([
+      new NetworkError('ccxt text'),
+      new RequestTimeout('ccxt text'),
+      new ExchangeNotAvailable('ccxt text'),
+    ])(
+      'should say, in either call, that the exchange could not be reached on %p',
+      async (error) => {
+        const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+        const balanceSpy = jest
+          .spyOn(client.exchange, 'fetchBalance')
+          .mockRejectedValue(error);
+
+        await expect(client.validateCredentials()).resolves.toEqual({
+          status: 'unreachable',
+        });
+        expect(balanceSpy).toHaveBeenCalledTimes(1);
+
+        client.exchange[firstCall].mockRejectedValue(error);
+        await expect(client.validateCredentials()).resolves.toEqual({
+          status: 'unreachable',
+        });
+        expect(balanceSpy).toHaveBeenCalledTimes(1);
+
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        const logged = JSON.stringify(warnSpy.mock.calls);
+        expect(logged).toContain(error.constructor.name);
+        expect(logged).not.toContain('ccxt text');
+      },
+    );
+
+    it.each([new PermissionDenied('denied'), new ExchangeError('other')])(
+      'should refuse the key if the first call fails with %p',
+      async (error) => {
+        client.exchange[firstCall].mockRejectedValue(error);
+
+        await expect(client.validateCredentials()).resolves.toEqual({
+          status: 'wrongKey',
+        });
+      },
+    );
+
     it('should throw on any other error of the balance call', async () => {
       jest
         .spyOn(client.exchange, 'fetchBalance')
@@ -482,5 +576,220 @@ describe('Exchanges', () => {
 
       await expect(client.validateCredentials()).rejects.toThrow('other');
     });
+  });
+
+  // Only the request function is faked: everything above it is ccxt's and ours
+  describe('Key checks on answers that do not come from the API', () => {
+    type Answer = () => Promise<Response>;
+    const page =
+      (body: string, status: number): Answer =>
+      async () =>
+        new Response(body, { status });
+    const json = (body: unknown, status = 200) =>
+      page(JSON.stringify(body), status);
+    const withCode = (code: string) =>
+      Object.assign(new Error('secret text'), { code });
+
+    const krakenDenied = json({ error: ['EGeneral:Permission denied'] });
+    // By exchange: a key that is accepted
+    const accepted: Record<string, Record<string, Answer>> = {
+      [ExchangeNameEnum.KRAKEN]: {
+        ClosedOrders: json({ error: [], result: { closed: {}, count: 0 } }),
+        Balance: krakenDenied,
+        CancelOrder: krakenDenied,
+        Ledgers: krakenDenied,
+        WithdrawStatus: krakenDenied,
+      },
+      [ExchangeNameEnum.BITSTAMP]: {
+        websockets_token: json({ token: 'token', valid_sec: 60 }),
+        account_balances: json({ error: 'No permission found' }),
+      },
+      [ExchangeNameEnum.BINANCE]: {
+        status: json({ status: 0, msg: 'normal' }),
+        // PermissionDenied in ccxt's table of Binance errors
+        account: json({ code: -3999, msg: 'x' }, 400),
+      },
+    };
+
+    const check = async (
+      exchange: ExchangeNameEnum,
+      answers: Record<string, Answer>,
+    ) => {
+      const client = ExchangeFactory.create({
+        userId: 1,
+        accessKeyId: 1,
+        exchange,
+        key: faker.string.alphanumeric({ length: 24 }),
+        secret: faker.string.alphanumeric({ length: 24 }),
+      });
+      const requested: string[] = [];
+      Object.assign(client.exchange, {
+        enableRateLimit: false,
+        // The balance call of Binance and Bitstamp would load them first
+        markets: {},
+        markets_by_id: {},
+        fetchImplementation: (url: string, { headers }) => {
+          // ccxt cannot handle a connection that drops during a compressed body
+          expect(headers['Accept-Encoding']).toBe('identity');
+          const endpoint = new URL(url).pathname
+            .split('/')
+            .filter(Boolean)
+            .pop();
+          requested.push(endpoint);
+          return answers[endpoint]();
+        },
+      });
+      const before = [client.exchange.fetch, client.exchange.onRestResponse];
+      const result = await client.validateCredentials();
+      // The order sync must not get the behaviour of the key check
+      expect([client.exchange.fetch, client.exchange.onRestResponse]).toEqual(
+        before,
+      );
+      return { result, requested };
+    };
+
+    let warnSpy: jest.SpyInstance;
+    let errorSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      errorSpy = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each(Object.keys(accepted))(
+      'should accept a good %s key',
+      async (exchange: ExchangeNameEnum) => {
+        const { result, requested } = await check(exchange, accepted[exchange]);
+
+        expect(result).toEqual({ status: 'accepted' });
+        expect(requested).toEqual(Object.keys(accepted[exchange]));
+      },
+    );
+
+    const html = '<!DOCTYPE HTML PUBLIC "x"><p>secret text</p>';
+    const unusable: [string, Answer, string][] = [
+      [
+        'EHOSTUNREACH',
+        () => Promise.reject(withCode('EHOSTUNREACH')),
+        'EHOSTUNREACH',
+      ],
+      [
+        'ENETUNREACH',
+        () => Promise.reject(withCode('ENETUNREACH')),
+        'ENETUNREACH',
+      ],
+      [
+        'a connection dropped while the body is read',
+        async () =>
+          new Response(
+            new ReadableStream({
+              start: (controller) =>
+                controller.error(
+                  new TypeError('terminated', {
+                    cause: withCode('UND_ERR_SOCKET'),
+                  }),
+                ),
+            }),
+          ),
+        'UND_ERR_SOCKET',
+      ],
+      ['HTTP 523 with a page', page(html, 523), 'ExchangeNotAvailable'],
+      ['HTTP 524 with a page', page('timeout', 524), 'ExchangeNotAvailable'],
+      ['HTTP 523 with JSON', json({ title: 'x' }, 523), 'ExchangeNotAvailable'],
+      ['a page with HTTP 200', page(html, 200), 'ExchangeNotAvailable'],
+      ['an empty HTTP 200', page('', 200), 'ExchangeNotAvailable'],
+      ['cut JSON', page('{"error":[],"resu', 200), 'ExchangeNotAvailable'],
+      ['a page with HTTP 401', page(html, 401), 'ExchangeNotAvailable'],
+    ];
+    const calls = Object.entries(accepted).flatMap(([exchange, answers]) =>
+      Object.keys(answers).map((endpoint) => [exchange, endpoint] as const),
+    );
+
+    describe.each(calls)('%s %s', (exchange: ExchangeNameEnum, endpoint) => {
+      it.each(unusable)(
+        'should say that the exchange could not be reached on %s',
+        async (_name, answer, loggedAs) => {
+          const { result, requested } = await check(exchange, {
+            ...accepted[exchange],
+            [endpoint]: answer,
+          });
+
+          expect(result).toEqual({ status: 'unreachable' });
+          expect(requested.at(-1)).toBe(endpoint);
+          expect(warnSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy).not.toHaveBeenCalled();
+          const logged = JSON.stringify(warnSpy.mock.calls);
+          expect(logged).toContain(loggedAs);
+          expect(logged).not.toContain('secret text');
+        },
+      );
+    });
+
+    it.each([
+      ['no error list', { result: { closed: {} } }],
+      ['an error that is not a list', { error: 'x', result: { closed: {} } }],
+      ['no result', { error: [] }],
+      ['another result', { error: [], result: {} }],
+      [
+        'closed orders that are not an object',
+        { error: [], result: { closed: 'x' } },
+      ],
+      ['a list', []],
+    ])(
+      'should not accept a Kraken key on JSON with %s',
+      async (_name, body) => {
+        const { result, requested } = await check(ExchangeNameEnum.KRAKEN, {
+          ...accepted[ExchangeNameEnum.KRAKEN],
+          ClosedOrders: json(body),
+        });
+
+        expect(result).toEqual({ status: 'unreachable' });
+        expect(requested).toEqual(['ClosedOrders']);
+      },
+    );
+
+    it('should not call a Kraken permission on when the JSON is not from the API', async () => {
+      const { result } = await check(ExchangeNameEnum.KRAKEN, {
+        ...accepted[ExchangeNameEnum.KRAKEN],
+        Balance: json({ message: 'proxy' }),
+      });
+
+      expect(result).toEqual({ status: 'unreachable' });
+    });
+
+    it('should log as an error a failure that no network code explains', async () => {
+      const { result } = await check(ExchangeNameEnum.KRAKEN, {
+        ...accepted[ExchangeNameEnum.KRAKEN],
+        ClosedOrders: () => Promise.reject(new RangeError('secret text')),
+      });
+
+      expect(result).toEqual({ status: 'unreachable' });
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).toContain('RangeError');
+      expect(logged).not.toContain('secret text');
+    });
+  });
+
+  it('should not check a Binance key while Binance reports maintenance', async () => {
+    const client = ExchangeFactory.create({
+      userId: 1,
+      accessKeyId: 1,
+      exchange: ExchangeNameEnum.BINANCE,
+      key: faker.string.alphanumeric({ length: 24 }),
+      secret: faker.string.alphanumeric({ length: 24 }),
+    });
+    // Binance answers this with HTTP 200, and ccxt does not throw on it
+    const fetchSpy = jest
+      .spyOn(client.exchange, 'fetch')
+      .mockResolvedValue({ status: 1, msg: 'system_maintenance' });
+
+    await expect(client.validateCredentials()).resolves.toEqual({
+      status: 'unreachable',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    jest.restoreAllMocks();
   });
 });

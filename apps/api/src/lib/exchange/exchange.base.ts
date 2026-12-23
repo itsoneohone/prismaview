@@ -2,7 +2,10 @@ import { Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
-import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import {
+  KeyCheckResult,
+  withStrictAnswers,
+} from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export enum SyncMode {
@@ -84,8 +87,14 @@ export class BaseExchange {
    * result, not an HTTP exception: `assertKeyAccepted` turns it into one.
    */
   validateCredentials(): Promise<KeyCheckResult> {
-    throw new Error(
-      'The child class must implement the fn "validateCredentials()",',
-    );
+    return withStrictAnswers(this.exchange, () => this.checkKey());
+  }
+
+  /**
+   * The calls of `validateCredentials`, which are the exchange's own. A request that gets no
+   * answer from the exchange's API throws a NetworkError here (see `withStrictAnswers`).
+   */
+  protected checkKey(): Promise<KeyCheckResult> {
+    throw new Error('The child class must implement the fn "checkKey()",');
   }
 }

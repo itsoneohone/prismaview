@@ -1,10 +1,13 @@
-import { ForbiddenException } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { binance } from 'ccxt';
+import { binance, ExchangeNotAvailable } from 'ccxt';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
-import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import {
+  classifyAndLog,
+  KeyCheckResult,
+  tryCall,
+} from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export class BinanceExchange extends BaseExchange {
@@ -34,15 +37,20 @@ export class BinanceExchange extends BaseExchange {
   /**
    * Send a sample request to ensure that the provided credentials are correct.
    */
-  async validateCredentials(): Promise<KeyCheckResult> {
-    try {
-      await this.exchange.fetchStatus();
-    } catch (err) {
-      // A PermissionDenied will be thrown if websockets are not enabled on the API credentials
-      if (['AuthenticationError', 'PermissionDenied'].includes(err.name)) {
-        return { status: 'wrongKey' };
+  protected async checkKey(): Promise<KeyCheckResult> {
+    const outcome = await tryCall(async () => {
+      const { status } = await this.exchange.fetchStatus();
+      // Binance reports maintenance as a normal answer, so ccxt does not throw. No status at
+      // all means that the answer is not Binance's
+      if (status !== 'ok') {
+        throw new ExchangeNotAvailable('Binance does not report that it is up');
       }
-      throw new ForbiddenException(err);
+    });
+    if (outcome === 'unreachable') {
+      return { status: 'unreachable' };
+    }
+    if (outcome !== 'success') {
+      return { status: 'wrongKey' };
     }
 
     return this.validateCredentialLimitations();
@@ -63,8 +71,12 @@ export class BinanceExchange extends BaseExchange {
       // These credentials should not be accepted
       return { status: 'tooBroad', permissions: [] };
     } catch (err) {
-      if (err.name === 'PermissionDenied') {
+      const kind = classifyAndLog(err);
+      if (kind === 'denied') {
         return { status: 'accepted' };
+      }
+      if (kind === 'unreachable') {
+        return { status: 'unreachable' };
       }
       throw new Error(err, { cause: err });
     }

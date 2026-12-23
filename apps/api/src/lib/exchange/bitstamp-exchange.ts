@@ -1,9 +1,12 @@
-import { ForbiddenException } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { bitstamp } from 'ccxt';
+import { bitstamp, ExchangeNotAvailable } from 'ccxt';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
-import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import {
+  classifyAndLog,
+  KeyCheckResult,
+  tryCall,
+} from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export class BitstampExchange extends BaseExchange {
@@ -31,14 +34,18 @@ export class BitstampExchange extends BaseExchange {
     // this.exchange.verbose = true;
   }
 
-  async validateCredentials(): Promise<KeyCheckResult> {
-    try {
-      await this.exchange.privatePostWebsocketsToken();
-    } catch (err) {
-      if (err.name === 'AuthenticationError') {
-        return { status: 'wrongKey' };
+  protected async checkKey(): Promise<KeyCheckResult> {
+    const outcome = await tryCall(async () => {
+      const answer = await this.exchange.privatePostWebsocketsToken();
+      if (!answer?.token) {
+        throw new ExchangeNotAvailable('The answer holds no token');
       }
-      throw new ForbiddenException(err);
+    });
+    if (outcome === 'unreachable') {
+      return { status: 'unreachable' };
+    }
+    if (outcome !== 'success') {
+      return { status: 'wrongKey' };
     }
 
     return this.validateCredentialLimitations();
@@ -56,8 +63,12 @@ export class BitstampExchange extends BaseExchange {
       // These credentials should not be accepted
       return { status: 'tooBroad', permissions: [] };
     } catch (err) {
-      if (err.name === 'PermissionDenied') {
+      const kind = classifyAndLog(err);
+      if (kind === 'denied') {
         return { status: 'accepted' };
+      }
+      if (kind === 'unreachable') {
+        return { status: 'unreachable' };
       }
       throw new Error(err, { cause: err });
     }

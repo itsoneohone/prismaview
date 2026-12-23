@@ -1,5 +1,12 @@
 import { Logger } from '@nestjs/common';
-import { AuthenticationError, NetworkError, PermissionDenied } from 'ccxt';
+import {
+  AuthenticationError,
+  BaseError,
+  Exchange,
+  ExchangeNotAvailable,
+  NetworkError,
+  PermissionDenied,
+} from 'ccxt';
 
 /**
  * What an exchange says about an API key. The app promises to use a key only to read the
@@ -42,6 +49,66 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
     return 'unreachable';
   }
   return 'other';
+}
+
+/**
+ * Run a key check with a ccxt client that throws a NetworkError on every request that gets
+ * no answer from the exchange's API. By itself, ccxt 4.5.96 does not, in three cases:
+ *
+ * - its `fetch` turns only a fixed list of failure codes into a NetworkError. The others
+ *   (EHOSTUNREACH), and a connection lost while the body is read, come out as they are. So
+ *   whatever leaves `fetch` and is not ccxt's own error becomes one here. The signing of a
+ *   request happens outside `fetch`: a secret that cannot be decoded is not affected;
+ * - it returns the text of a page that is not JSON as if it were a result, unless the HTTP
+ *   status is one that it knows (523 and 524 are not);
+ * - a connection lost while it reads a compressed body raises an uncaught exception, which
+ *   stops the process, and the call never ends. So answers are asked for uncompressed.
+ *
+ * The client is put back as it was at the end, so that the order sync is not affected.
+ */
+export async function withStrictAnswers<T>(
+  exchange: Exchange,
+  check: () => Promise<T>,
+): Promise<T> {
+  const { fetch, onRestResponse } = exchange;
+
+  exchange.fetch = async (url, method, headers, body) => {
+    try {
+      return await fetch.call(
+        exchange,
+        url,
+        method,
+        { ...headers, 'Accept-Encoding': 'identity' },
+        body,
+      );
+    } catch (error) {
+      if (error instanceof BaseError) {
+        throw error;
+      }
+      // The cause is for the log (see `classifyAndLog`)
+      throw Object.assign(new NetworkError('The request failed'), {
+        cause: error,
+      });
+    }
+  };
+
+  // ccxt calls this with every response, before it looks for errors in it
+  exchange.onRestResponse = (
+    ...args: Parameters<Exchange['onRestResponse']>
+  ) => {
+    const text = onRestResponse.apply(exchange, args);
+    const [httpStatus] = args;
+    if (httpStatus >= 500 || exchange.parseJson(text) === undefined) {
+      throw new ExchangeNotAvailable('The answer is not from the API');
+    }
+    return text;
+  };
+
+  try {
+    return await check();
+  } finally {
+    Object.assign(exchange, { fetch, onRestResponse });
+  }
 }
 
 export interface KeyCheck {
@@ -97,20 +164,59 @@ export async function runKeyCheck({
     : { status: 'accepted' };
 }
 
-async function tryCall(
+/**
+ * Make a call of a key check and say how it ended. A failure is logged, except "denied".
+ */
+export async function tryCall(
   call: () => Promise<unknown>,
 ): Promise<'success' | KeyCheckErrorKind> {
   try {
     await call();
     return 'success';
   } catch (error) {
-    const kind = classifyKeyCheckError(error);
-    if (kind !== 'denied') {
-      // The class name only: the message and the error may carry what was sent
-      logger.warn(
-        `A key check call failed: ${error instanceof Error ? error.constructor.name : typeof error}`,
-      );
-    }
-    return kind;
+    return classifyAndLog(error);
   }
+}
+
+/**
+ * Classify the error of a key check call (see `classifyKeyCheckError`), and log it unless
+ * it is "denied".
+ */
+export function classifyAndLog(error: unknown): KeyCheckErrorKind {
+  const kind = classifyKeyCheckError(error);
+  if (kind !== 'denied') {
+    const { description, hasCode } = describeError(error);
+    const message = `A key check call failed: ${description}`;
+    const isWrapped = error instanceof BaseError && error.cause !== undefined;
+    if (isWrapped && !hasCode) {
+      // Network failures carry a code. Without one, it may be a mistake in the code
+      logger.error(`${message} (not a known network failure)`);
+    } else {
+      logger.warn(message);
+    }
+  }
+  return kind;
+}
+
+/**
+ * Name an error and its causes, by class and code, such as "NetworkError < Error
+ * EHOSTUNREACH". Never the messages, nor the errors: they may carry what was sent.
+ */
+function describeError(error: unknown) {
+  const names: string[] = [];
+  let hasCode = false;
+  let current = error;
+  // The limit is for causes that go round in a circle
+  while (current !== undefined && names.length < 5) {
+    if (!(current instanceof Error)) {
+      names.push(typeof current);
+      break;
+    }
+    const { code } = current as { code?: unknown };
+    const isCode = typeof code === 'string' && /^\w{1,40}$/.test(code);
+    hasCode ||= isCode;
+    names.push(current.constructor.name + (isCode ? ` ${code}` : ''));
+    current = current.cause;
+  }
+  return { description: names.join(' < '), hasCode };
 }

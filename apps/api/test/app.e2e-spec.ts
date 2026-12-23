@@ -3,7 +3,7 @@ import { join } from 'path';
 import * as pactum from 'pactum';
 import { Test } from '@nestjs/testing';
 import { HttpStatus, Logger } from '@nestjs/common';
-import { Prisma } from '@/generated/prisma/client';
+import { ExchangeNameEnum, Prisma } from '@/generated/prisma/client';
 import { INestApplication } from '@nestjs/common';
 import { AuthDto } from '@auth/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
@@ -12,6 +12,7 @@ import { setupPipes } from '@app/app.config';
 import { AccessKeyStub, CreateAccessKeyDtoStub } from '@access-key/stubs';
 import { CreateOrderDtoStub, OrderStub, ccxtOrderStatic } from '@order/stubs';
 import { OrderDtoMappers } from '@order/dto';
+import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
@@ -262,6 +263,204 @@ describe('App e2e', () => {
           expect.stringContaining('internal detail'),
           expect.anything(),
         );
+      },
+    );
+  });
+
+  // The real key check runs here, up to ccxt's transport, which is faked
+  describe('AccessKey check', () => {
+    const secret = Buffer.from('e2e-secret-to-hide').toString('base64');
+    const ccxtText = 'text-of-the-exchange';
+    type Answer = (signal: AbortSignal) => Promise<Response>;
+
+    const json =
+      (body: object, status = 200): Answer =>
+      async () =>
+        new Response(JSON.stringify(body), { status });
+    const denied = json({ error: ['EGeneral:Permission denied'] });
+    const readOnlyKey: Record<string, Answer> = {
+      ClosedOrders: json({ error: [], result: { closed: {}, count: 0 } }),
+      Balance: denied,
+      CancelOrder: denied,
+      Ledgers: denied,
+      WithdrawStatus: denied,
+    };
+
+    const outages: [string, Answer][] = [
+      [
+        'a network error',
+        () =>
+          Promise.reject(
+            new TypeError('fetch failed', { cause: new Error(ccxtText) }),
+          ),
+      ],
+      [
+        'a timeout',
+        (signal) =>
+          new Promise((_, reject) =>
+            signal.addEventListener('abort', () =>
+              reject(new DOMException(ccxtText, 'AbortError')),
+            ),
+          ),
+      ],
+      ['an outage (HTTP 503)', json({ text: ccxtText }, 503)],
+      [
+        'an outage in an HTTP 200 body',
+        json({ error: ['EService:Unavailable'], text: ccxtText }),
+      ],
+      [
+        'EHOSTUNREACH',
+        () =>
+          Promise.reject(
+            Object.assign(new Error(ccxtText), { code: 'EHOSTUNREACH' }),
+          ),
+      ],
+      [
+        'a connection dropped while the body is read',
+        async () =>
+          new Response(
+            new ReadableStream({
+              start: (controller) =>
+                controller.error(
+                  new TypeError('terminated', { cause: new Error(ccxtText) }),
+                ),
+            }),
+          ),
+      ],
+      [
+        'HTTP 523',
+        async () => new Response(`<p>${ccxtText}</p>`, { status: 523 }),
+      ],
+      [
+        'a page that is not JSON with HTTP 200',
+        async () => new Response(`<p>${ccxtText}</p>`),
+      ],
+    ];
+
+    let warnSpy: jest.SpyInstance;
+    let errorSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      errorSpy = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    // Add a key while the exchange gives these answers, by the last part of the path
+    const addKey = async (
+      exchange: ExchangeNameEnum,
+      answers: Record<string, Answer>,
+    ) => {
+      const create = ExchangeFactory.create.bind(ExchangeFactory);
+      jest.spyOn(ExchangeFactory, 'create').mockImplementation((dto) => {
+        const created = create(dto);
+        Object.assign(created.exchange, {
+          enableRateLimit: false,
+          timeout: 50,
+          fetchImplementation: (url: string, { signal }) => {
+            const endpoint = new URL(url).pathname
+              .split('/')
+              .filter(Boolean)
+              .pop();
+            const answer = answers[endpoint];
+            return answer
+              ? answer(signal)
+              : Promise.reject(new Error(`No answer for ${endpoint}`));
+          },
+        });
+        return created;
+      });
+      const count = await prisma.accessKey.count();
+
+      const res = await pactum
+        .spec()
+        .post('/access-key')
+        .withBearerToken('$S{accessToken}')
+        .withBody({ ...CreateAccessKeyDtoStub('e2e-key', secret), exchange })
+        .returns(({ res }) => res);
+
+      // No key of these tests is accepted
+      expect(await prisma.accessKey.count()).toBe(count);
+      const text = JSON.stringify(res.body);
+      const logged = JSON.stringify([
+        ...warnSpy.mock.calls,
+        ...errorSpy.mock.calls,
+      ]);
+      expect(text).not.toContain(ccxtText);
+      expect(text).not.toMatch(/kraken|bitstamp|binance|EService|EGeneral/i);
+      expect(logged).not.toContain(ccxtText);
+      for (const output of [text, logged]) {
+        expect(output).not.toContain(secret);
+      }
+      return { status: res.statusCode, body: res.body };
+    };
+
+    describe.each(['ClosedOrders', 'CancelOrder'])('in %s', (endpoint) => {
+      it.each(outages)('should answer 502 on %s', async (_name, answer) => {
+        await expect(
+          addKey(ExchangeNameEnum.KRAKEN, {
+            ...readOnlyKey,
+            [endpoint]: answer,
+          }),
+        ).resolves.toEqual({
+          status: HttpStatus.BAD_GATEWAY,
+          body: {
+            statusCode: HttpStatus.BAD_GATEWAY,
+            message:
+              'Could not reach the exchange to check the key. Try again.',
+            error: 'Bad Gateway',
+          },
+        });
+        const logged = [...warnSpy.mock.calls, ...errorSpy.mock.calls].flat();
+        expect(logged).toContainEqual(
+          expect.stringMatching(
+            /NetworkError|RequestTimeout|ExchangeNotAvailable/,
+          ),
+        );
+      });
+    });
+
+    it.each<[string, ExchangeNameEnum, Record<string, Answer>, string]>([
+      [
+        'a wrong key',
+        ExchangeNameEnum.KRAKEN,
+        {
+          ...readOnlyKey,
+          ClosedOrders: json({ error: ['EAPI:Invalid key'], text: ccxtText }),
+        },
+        'The exchange did not accept the provided API key and secret.',
+      ],
+      [
+        'a key that is denied the trades',
+        ExchangeNameEnum.KRAKEN,
+        { ...readOnlyKey, ClosedOrders: denied },
+        'The provided API key cannot read your trades. Turn on this permission: "Query closed orders & trades".',
+      ],
+      [
+        'an unexpected error of a must-fail call',
+        ExchangeNameEnum.KRAKEN,
+        { ...readOnlyKey, Balance: json({ error: [ccxtText] }) },
+        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds".',
+      ],
+      [
+        'an unexpected error of Bitstamp',
+        ExchangeNameEnum.BITSTAMP,
+        { websockets_token: json({ error: ccxtText }) },
+        'The exchange did not accept the provided API key and secret.',
+      ],
+    ])(
+      'should answer 403 without the text of the exchange on %s',
+      async (_name, exchange, answers, message) => {
+        await expect(addKey(exchange, answers)).resolves.toEqual({
+          status: HttpStatus.FORBIDDEN,
+          body: {
+            statusCode: HttpStatus.FORBIDDEN,
+            message,
+            error: 'Forbidden',
+          },
+        });
       },
     );
   });
