@@ -125,7 +125,120 @@ Found by reading the code, not by running it. Most important first.
       keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
       require(esm), which needs `vm.SourceTextModule` and so needs the flag.
 
+### Exchange keys: we read trades and nothing else (December 2026)
+
+The promise to users: the app uses their exchange key only to read their trades. The code
+keeps it (the only private Kraken calls are the WebSocket token, the balance and closed
+orders), but the check on a new key does not prove it. It only proves the key cannot read
+the balance, so a Kraken key that can trade or withdraw, with "Query Funds" off, is
+accepted. Permissions below are as Kraken's API docs name them (docs.kraken.com, each
+endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important first.
+
+- [ ] **Kraken: refuse a key that can do more than read trades.** Try one call per
+      permission the key must not have; each must come back "permission denied".
+      Nothing can change on the account: no call places, cancels or moves anything real.
+
+      | Must be off | Call | Why this call |
+      |---|---|---|
+      | Query Funds | `Balance` | needs only that permission |
+      | Create & modify orders, Cancel & close orders | `CancelOrder` with an order id that cannot exist | needs either one; an id that does not exist cancels nothing |
+      | Query ledger entries | `Ledgers` | needs only that permission |
+      | Withdraw | `WithdrawStatus` | needs Withdraw *or* Query ledger entries, so once `Ledgers` is denied, a success means Withdraw is on |
+
+      `WithdrawInfo` and `WithdrawMethods` cannot be used: both also need Query Funds, which
+      is off, so they are denied either way.
+
+      Done when:
+      - a call counts as a pass only when ccxt raises `PermissionDenied`; any other result
+        (success, "unknown order", any other error) refuses the key;
+      - the 403 names every permission that has to be turned off, in Kraken's words;
+      - a unit test per call, with ccxt mocked, covers: denied (pass), success (refused),
+        "unknown order" from `CancelOrder` (refused, names trading), any other error
+        (refused);
+      - no code calls `AddOrder`, `Withdraw` or `WithdrawCancel`.
+- [ ] **Kraken: check the key works with closed orders, not the WebSocket token.**
+      `GetWebSocketsToken` needs its own permission ("WebSocket interface - On"), which the
+      app uses for nothing else, and it says nothing about what else the key can do.
+      `ClosedOrders` proves the key is real and can do the one thing the app needs.
+
+      Done when:
+      - `validateCredentials` calls closed orders over a window short enough to return no
+        orders, and nothing in `src` calls the WebSocket token any more;
+      - a key without the WebSocket permission is accepted;
+      - a wrong key gets a 403 that no longer mentions websockets;
+      - unit tests cover a valid key, a wrong key, and a key without "Query closed orders &
+        trades".
+- [ ] **Check the key again before each sync.** The check runs only when the key is added,
+      and a user can widen the key on Kraken later.
+
+      Done when:
+      - `POST /order/sync` runs the checks from the first item before fetching any order;
+      - a key that fails them gets a 403 naming the permission to turn off, and no order is
+        fetched or saved;
+      - a unit test covers both outcomes.
+- [ ] **Binance: check the key's own permissions.** Today no real Binance key can be added.
+      `validateCredentials` calls `fetchStatus`, a public call that never uses the key, so
+      it proves nothing. And the balance check refuses every working key, because even a
+      read-only Binance key can read the balance (the code's own comment says so). Binance
+      can say what a key may do: `GET /sapi/v1/account/apiRestrictions`, which ccxt 4.5.96
+      exposes as `sapiGetAccountApiRestrictions`. So no trial calls are needed.
+
+      Done when:
+      - the key check calls that endpoint, and accepts the key only if reading is on and
+        every permission that can trade, withdraw or move funds is off. The field names
+        come from Binance's docs or a recorded real response, not from memory;
+      - the 403 names each permission to turn off;
+      - the balance check and `fetchStatus` are gone from the Binance key check;
+      - unit tests with ccxt mocked cover a read-only key (accepted), one with trading on,
+        one with withdrawals on, and a wrong key.
+- [ ] **Bitstamp: refuse a key that can do more than read trades.** Its check has the same
+      gap as Kraken's: the WebSocket token proves the key is real, and the balance is the
+      only permission it refuses. Bitstamp has no call that lists a key's permissions, so
+      use the Kraken approach: calls that must come back "permission denied". ccxt maps
+      Bitstamp's "No permission found" to `PermissionDenied`.
+
+      Done when:
+      - the calls are chosen from Bitstamp's API docs, one per permission that can trade,
+        withdraw or move funds, each harmless if it does succeed (as with Kraken's
+        `CancelOrder` with an id that cannot exist), and listed here with the permission
+        each one checks;
+      - a key that works is shown by a call that reads the user's trades
+        (`user_transactions`), not the WebSocket token;
+      - the same pass rule, 403 wording and unit tests as the Kraken item.
+- [ ] **One list of the exchange calls the app may make.** Make the promise something CI
+      checks: a new kind of call (placing an order, say) should need a reviewed change to
+      one list.
+
+      Done when:
+      - one list in code names every ccxt method `KrakenExchange` calls;
+      - calling a method that is not on it fails at run time, and a test shows it;
+      - a test asserts the exact list, so adding a method shows up in review.
+- [ ] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
+      unexpected error in `validateCredentials` becomes a 403 whose body is built from the ccxt error object,
+      and one in `validateCredentialLimitations` becomes a generic 500.
+
+      Done when:
+      - a network error, timeout or exchange outage during a key check (when adding a key or
+        before a sync) answers 502 "Could not reach the exchange to check the key. Try
+        again.";
+      - the response carries no ccxt error text; the error is logged;
+      - a unit test covers it.
+- [ ] **Tell users which permissions to turn on.** Today they find out from a 403.
+
+      Done when:
+      - `README.md` has a section on adding a Kraken key: turn on "Query closed orders &
+        trades" only, everything else off; and restrict the key to the server's IP address,
+        as Kraken's key guide recommends;
+      - the 403s from the key checks point to that section.
+
 ## Check
+
+- [ ] **Try the Kraken key checks with two real keys** (by hand, not in CI). One with only
+      "Query closed orders & trades", which must be accepted; one with Query Funds, trading,
+      ledger and Withdraw on, which must be refused, naming all four. Kraken's docs give
+      the permission each call needs but not the exact error a key without it gets, so this
+      confirms that each one really comes back as ccxt's `PermissionDenied`. Record the
+      outcome here.
 
 - [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one
@@ -211,8 +324,29 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 
 ## Build
 
-- [ ] Nothing listed yet.
+- [ ] **Binance order sync.** `BinanceExchange.syncOrders` throws "Implementation missing".
+      Open question first: Binance's `allOrders` and `myTrades` need a symbol on every call,
+      so a sync must know which markets the user traded. Decide how (every market with the
+      user's assets, a list the user gives, or another source) before building.
+
+      Done when:
+      - `POST /order/sync` with a Binance key saves the user's orders, with the same
+        duplicate handling, fee and status mapping as Kraken;
+      - it stays within Binance's request-weight limits;
+      - unit tests with ccxt mocked cover paging and a market with no orders.
+- [ ] **Bitstamp order sync.** `BitstampExchange` has no `syncOrders`. ccxt has no order
+      history for Bitstamp (`fetchOrders` and `fetchClosedOrders` are undefined); it has the
+      user's trades (`fetchMyTrades`, through `user_transactions`). Open question first: store
+      Bitstamp trades as orders, or add trades to the model.
+
+      Done when:
+      - `POST /order/sync` with a Bitstamp key saves the user's history, as decided;
+      - unit tests with ccxt mocked cover paging and an empty history.
 
 ## Ideas
 
-- Nothing listed yet.
+- **Kraken's other permissions** (Deposit, Earn, Export data, Query open orders & trades):
+  decide whether a key with them should be refused too. None lets anyone trade or withdraw.
+- **Kraken's withdrawal calls are deprecated.** `WithdrawStatus` "will remain active but will
+  no longer receive updates"; Kraken points to its Funding (Beta) API. Move the check when
+  that API is out of beta.
