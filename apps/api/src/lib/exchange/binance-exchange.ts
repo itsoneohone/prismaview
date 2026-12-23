@@ -3,12 +3,27 @@ import { binance, ExchangeNotAvailable } from 'ccxt';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
-import {
-  classifyAndLog,
-  KeyCheckResult,
-  tryCall,
-} from '@lib/exchange/shared/key-check';
+import { KeyCheckResult, tryCall } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
+
+/**
+ * The permissions of a Binance key that must be off, by their field in Binance's answer
+ * (developers.binance.com/docs/wallet/account/api-key-permission, read 2026-12-23).
+ *
+ * The names are not from those docs, and may differ from the labels of Binance's API
+ * management page. So the field is shown next to each name, to leave no doubt.
+ */
+const MUST_BE_OFF = {
+  enableWithdrawals: 'Enable Withdrawals',
+  enableInternalTransfer: 'Enable Internal Transfer',
+  permitsUniversalTransfer: 'Permits Universal Transfer',
+  enableSpotAndMarginTrading: 'Enable Spot & Margin Trading',
+  enableMargin: 'Enable Margin Loan, Repay & Transfer',
+  enableFutures: 'Enable Futures',
+  enableVanillaOptions: 'Enable European Options',
+  enablePortfolioMarginTrading: 'Enable Portfolio Margin Trading',
+  enableFixApiTrade: 'Enable FIX API Trading',
+};
 
 export class BinanceExchange extends BaseExchange {
   declare public exchange: binance;
@@ -36,15 +51,25 @@ export class BinanceExchange extends BaseExchange {
   }
 
   /**
-   * Send a sample request to ensure that the provided credentials are correct.
+   * Check that the key can read and do nothing else. Binance says so itself, in one call that
+   * needs a valid key and signature, so the call also proves that the key works.
+   *
+   * Only the boolean `false` counts as off, and only `true` as on for reading: a field that
+   * is missing or odd refuses the key. `enableFixReadOnly` only reads, so it may be either.
    */
   protected async checkKey(): Promise<KeyCheckResult> {
+    let restrictions: Record<string, unknown> = {};
     const outcome = await tryCall(async () => {
-      const { status } = await this.exchange.fetchStatus();
-      // Binance reports maintenance as a normal answer, so ccxt does not throw. No status at
-      // all means that the answer is not Binance's
-      if (status !== 'ok') {
-        throw new ExchangeNotAvailable('Binance does not report that it is up');
+      // A raw call of ccxt: it does not load the markets first
+      restrictions = await this.exchange.sapiGetAccountApiRestrictions();
+      // Without a single permission in it, the answer says nothing about the key
+      if (
+        !this.exchange.isDictionary(restrictions) ||
+        !['enableReading', ...Object.keys(MUST_BE_OFF)].some(
+          (field) => field in restrictions,
+        )
+      ) {
+        throw new ExchangeNotAvailable('The answer holds no permissions');
       }
     });
     if (outcome === 'unreachable') {
@@ -54,33 +79,19 @@ export class BinanceExchange extends BaseExchange {
       return { status: 'wrongKey' };
     }
 
-    return this.validateCredentialLimitations();
-  }
-
-  /**
-   * Ensure that the provided credentials do not have access to sensitive information.
-   *
-   * The `fetchBalance` fn should throw an error.
-   */
-  private async validateCredentialLimitations(): Promise<KeyCheckResult> {
-    try {
-      // It should throw an error
-      // Actually the most strict API key permission in Binance (read-only), allows reading the balance of the user.
-      // @todo: Pick another fn that is not allowed with read-only permissions.
-      await this.exchange.fetchBalance();
-
-      // These credentials should not be accepted
-      return { status: 'tooBroad', permissions: [] };
-    } catch (err) {
-      const kind = classifyAndLog(err);
-      if (kind === 'denied') {
-        return { status: 'accepted' };
-      }
-      if (kind === 'unreachable') {
-        return { status: 'unreachable' };
-      }
-      throw new Error(err, { cause: err });
+    const permissions = Object.entries(MUST_BE_OFF)
+      .filter(([field]) => restrictions[field] !== false)
+      .map(([field, name]) => `${name} (${field})`);
+    if (permissions.length > 0) {
+      return { status: 'tooBroad', permissions };
     }
+    if (restrictions.enableReading !== true) {
+      return {
+        status: 'cannotReadTrades',
+        permission: 'Enable Reading (enableReading)',
+      };
+    }
+    return { status: 'accepted' };
   }
 
   private _fetchClosedOrders(

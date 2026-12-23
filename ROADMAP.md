@@ -128,8 +128,8 @@ Found by reading the code, not by running it. Most important first.
 ### Exchange keys: we read trades and nothing else (December 2026)
 
 The promise to users: the app uses their exchange key only to read their trades. The code
-keeps it, and the check on a new Kraken key now tests it (the first two items). The Binance
-and Bitstamp checks do not yet: the only permission they refuse is reading the balance.
+keeps it, and the checks on a new Kraken or Binance key now test it (the first two items and
+the Binance one). The Bitstamp check does not yet: it only refuses reading the balance.
 Permissions below are as Kraken's API docs name them (docs.kraken.com, each endpoint's "API
 Key Permissions Required" line, read 2026-12-23). Most important first.
 
@@ -181,7 +181,7 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
       - a unit test covers both outcomes.
 
       Now each sync runs the check of a new key first, with the client that then fetches.
-- [ ] **Binance: check the key's own permissions.** Today no real Binance key can be added.
+- [x] **Binance: check the key's own permissions.** Today no real Binance key can be added.
       `validateCredentials` calls `fetchStatus`, a public call that never uses the key, so
       it proves nothing. And the balance check refuses every working key, because even a
       read-only Binance key can read the balance (the code's own comment says so). Binance
@@ -196,6 +196,8 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
       - the balance check and `fetchStatus` are gone from the Binance key check;
       - unit tests with ccxt mocked cover a read-only key (accepted), one with trading on,
         one with withdrawals on, and a wrong key.
+
+      Now one call to that endpoint is the whole check, and a missing field counts as on.
 - [ ] **Bitstamp: refuse a key that can do more than read trades.** Its check has the same
       gap as Kraken's: the WebSocket token proves the key is real, and the balance is the
       only permission it refuses. Bitstamp has no call that lists a key's permissions, so

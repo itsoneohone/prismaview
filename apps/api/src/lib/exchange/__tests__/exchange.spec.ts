@@ -1,5 +1,5 @@
 import { faker } from '@faker-js/faker';
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import {
   AccountNotEnabled,
@@ -13,10 +13,29 @@ import {
   PermissionDenied,
   RequestTimeout,
 } from 'ccxt';
+import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { BitstampExchange } from 'src/lib/exchange/bitstamp-exchange';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { ExchangeFactory } from 'src/lib/exchange/exchange.factory';
 import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';
+
+// What Binance answers for a key that can only read. The fields are those of its docs:
+// developers.binance.com/docs/wallet/account/api-key-permission (read 2026-12-23)
+const binanceReadOnlyKey = {
+  ipRestrict: false,
+  createTime: 1698645219000,
+  enableReading: true,
+  enableWithdrawals: false,
+  enableInternalTransfer: false,
+  enableMargin: false,
+  enableFutures: false,
+  permitsUniversalTransfer: false,
+  enableVanillaOptions: false,
+  enableFixApiTrade: false,
+  enableFixReadOnly: false,
+  enableSpotAndMarginTrading: false,
+  enablePortfolioMarginTrading: false,
+};
 
 describe('Exchanges', () => {
   describe('ExchangeFactory', () => {
@@ -465,14 +484,13 @@ describe('Exchanges', () => {
     });
   });
 
-  // Their own checks come later: until then, the balance is the only call that must fail
+  // Its own check comes later: until then, the balance is the only call that must fail
   describe.each([
     [
       ExchangeNameEnum.BITSTAMP,
       'privatePostWebsocketsToken',
       { token: 'token', valid_sec: 60 },
     ],
-    [ExchangeNameEnum.BINANCE, 'fetchStatus', { status: 'ok' }],
   ])('%s key check', (exchange, firstCall, firstAnswer) => {
     let client;
 
@@ -605,9 +623,7 @@ describe('Exchanges', () => {
         account_balances: json({ error: 'No permission found' }),
       },
       [ExchangeNameEnum.BINANCE]: {
-        status: json({ status: 0, msg: 'normal' }),
-        // PermissionDenied in ccxt's table of Binance errors
-        account: json({ code: -3999, msg: 'x' }, 400),
+        apiRestrictions: json(binanceReadOnlyKey),
       },
     };
 
@@ -625,7 +641,7 @@ describe('Exchanges', () => {
       const requested: string[] = [];
       Object.assign(client.exchange, {
         enableRateLimit: false,
-        // The balance call of Binance and Bitstamp would load them first
+        // The balance call of Bitstamp would load them first
         markets: {},
         markets_by_id: {},
         fetchImplementation: (url: string, { headers }) => {
@@ -773,23 +789,226 @@ describe('Exchanges', () => {
     });
   });
 
-  it('should not check a Binance key while Binance reports maintenance', async () => {
-    const client = ExchangeFactory.create({
-      userId: 1,
-      accessKeyId: 1,
-      exchange: ExchangeNameEnum.BINANCE,
-      key: faker.string.alphanumeric({ length: 24 }),
-      secret: faker.string.alphanumeric({ length: 24 }),
-    });
-    // Binance answers this with HTTP 200, and ccxt does not throw on it
-    const fetchSpy = jest
-      .spyOn(client.exchange, 'fetch')
-      .mockResolvedValue({ status: 1, msg: 'system_maintenance' });
+  // Only the request function is faked, so ccxt signs the call and reads the answer. The
+  // result goes through `assertKeyAccepted`, to test the HTTP answer that the user gets.
+  describe('BinanceExchange key check', () => {
+    const mustBeOff = [
+      'enableWithdrawals',
+      'enableInternalTransfer',
+      'permitsUniversalTransfer',
+      'enableSpotAndMarginTrading',
+      'enableMargin',
+      'enableFutures',
+      'enableVanillaOptions',
+      'enablePortfolioMarginTrading',
+      'enableFixApiTrade',
+    ];
 
-    await expect(client.validateCredentials()).resolves.toEqual({
-      status: 'unreachable',
+    const check = async (
+      answer: () => Promise<Response>,
+      secret = faker.string.alphanumeric({ length: 24 }),
+    ) => {
+      const client = ExchangeFactory.create({
+        userId: 1,
+        accessKeyId: 1,
+        exchange: ExchangeNameEnum.BINANCE,
+        key: faker.string.alphanumeric({ length: 24 }),
+        secret,
+      });
+      const requests: { method: string; path: string; signed: boolean }[] = [];
+      Object.assign(client.exchange, {
+        enableRateLimit: false,
+        fetchImplementation: (url: string, { method }) => {
+          const { pathname, searchParams } = new URL(url);
+          requests.push({
+            method,
+            path: pathname,
+            signed: searchParams.has('signature'),
+          });
+          return answer();
+        },
+      });
+      const result = await client.validateCredentials();
+      let error: HttpException;
+      try {
+        assertKeyAccepted(result);
+      } catch (err) {
+        error = err;
+      }
+      return { result, error, requests };
+    };
+    const json =
+      (body: unknown, status = 200) =>
+      async () =>
+        new Response(JSON.stringify(body), { status });
+    const without = (field: string) => {
+      const answer: Record<string, unknown> = { ...binanceReadOnlyKey };
+      delete answer[field];
+      return answer;
+    };
+
+    beforeEach(() => {
+      jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    jest.restoreAllMocks();
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('should accept a read-only key, with one signed request and no other', async () => {
+      // The markets are not loaded here, so a call that needs them would be seen
+      const { result, requests } = await check(json(binanceReadOnlyKey));
+
+      expect(result).toEqual({ status: 'accepted' });
+      expect(requests).toEqual([
+        {
+          method: 'GET',
+          path: '/sapi/v1/account/apiRestrictions',
+          signed: true,
+        },
+      ]);
+    });
+
+    it.each([
+      ['enableFixReadOnly on', { enableFixReadOnly: true }],
+      ['enableFixReadOnly off', { enableFixReadOnly: false }],
+      ['enableFixReadOnly missing', { enableFixReadOnly: undefined }],
+      ['an IP restriction', { ipRestrict: true }],
+    ])('should accept a read-only key with %s', async (_name, fields) => {
+      const { result } = await check(
+        json({ ...binanceReadOnlyKey, ...fields }),
+      );
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    describe.each(mustBeOff)('%s', (field) => {
+      // Only the boolean false is "off"
+      it.each([
+        ['on', { ...binanceReadOnlyKey, [field]: true }],
+        ['missing', without(field)],
+        ['null', { ...binanceReadOnlyKey, [field]: null }],
+        ['the text "false"', { ...binanceReadOnlyKey, [field]: 'false' }],
+        ['the number 0', { ...binanceReadOnlyKey, [field]: 0 }],
+      ])('should refuse the key and name it when %s', async (_name, body) => {
+        const { result, error, requests } = await check(json(body));
+
+        expect(result).toEqual({
+          status: 'tooBroad',
+          permissions: [expect.stringContaining(`(${field})`)],
+        });
+        expect(error.getStatus()).toBe(403);
+        expect(error.message).toContain(`(${field})`);
+        expect(requests).toHaveLength(1);
+      });
+    });
+
+    it.each([
+      ['enableSpotAndMarginTrading', 'Enable Spot & Margin Trading'],
+      ['enableWithdrawals', 'Enable Withdrawals'],
+    ])('should name %s in plain words', async (field, name) => {
+      const { error } = await check(
+        json({ ...binanceReadOnlyKey, [field]: true }),
+      );
+
+      expect(error.message).toContain(`turned off: "${name} (${field})".`);
+    });
+
+    it('should name every permission to turn off, not only the first', async () => {
+      const allOn = Object.fromEntries(mustBeOff.map((field) => [field, true]));
+      const { error } = await check(json({ ...binanceReadOnlyKey, ...allOn }));
+
+      expect(error.getStatus()).toBe(403);
+      expect(error.message.match(/\(\w+\)/g).sort()).toEqual(
+        mustBeOff.map((field) => `(${field})`).sort(),
+      );
+    });
+
+    it.each([
+      ['off', { ...binanceReadOnlyKey, enableReading: false }],
+      ['missing', without('enableReading')],
+      ['the text "true"', { ...binanceReadOnlyKey, enableReading: 'true' }],
+    ])('should ask to turn reading on when it is %s', async (_name, body) => {
+      const { result, error } = await check(json(body));
+
+      expect(result).toEqual({
+        status: 'cannotReadTrades',
+        permission: 'Enable Reading (enableReading)',
+      });
+      expect(error.getStatus()).toBe(403);
+    });
+
+    it('should name what to turn off first when reading is off as well', async () => {
+      const { result } = await check(
+        json({
+          ...binanceReadOnlyKey,
+          enableReading: false,
+          enableWithdrawals: true,
+        }),
+      );
+
+      expect(result).toEqual({
+        status: 'tooBroad',
+        permissions: ['Enable Withdrawals (enableWithdrawals)'],
+      });
+    });
+
+    it.each([
+      // Also what Binance answers when the request comes from an IP that is not allowed
+      [-2015, 'Invalid API-key, IP, or permissions for action.'],
+      [-2014, 'API-key format invalid.'],
+      [-2008, 'Invalid Api-Key ID.'],
+      [-1022, 'Signature for this request is not valid.'],
+      [-1002, 'You are not authorized to execute this request.'],
+    ])(
+      'should answer 403 without the text of Binance on error %i',
+      async (code, msg) => {
+        const { result, error, requests } = await check(
+          json({ code, msg }, 400),
+        );
+
+        expect(result).toEqual({ status: 'wrongKey' });
+        expect(error.getStatus()).toBe(403);
+        expect(error.message).not.toContain(msg);
+        expect(requests).toHaveLength(1);
+      },
+    );
+
+    it('should answer 403 when the secret cannot sign a request', async () => {
+      const { error, requests } = await check(
+        json(binanceReadOnlyKey),
+        '-----BEGIN PRIVATE KEY-----',
+      );
+
+      expect(error.getStatus()).toBe(403);
+      expect(requests).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a network error',
+        () =>
+          Promise.reject(
+            Object.assign(new Error('secret text'), { code: 'ECONNRESET' }),
+          ),
+      ],
+      ['a rate limit', json({ code: -1003, msg: 'Too many requests' }, 429)],
+      ['a clock that is off', json({ code: -1021, msg: 'Timestamp' }, 400)],
+      // Binance can answer this with HTTP 200
+      ['maintenance', json({ code: 1, msg: 'System is under maintenance.' })],
+      ['a system status', json({ status: 1, msg: 'system_maintenance' })],
+      ['an empty object', json({})],
+      ['a list', json([binanceReadOnlyKey])],
+      ['JSON that is not an object', json(true)],
+      [
+        'an object without a permission',
+        json({ ipRestrict: false, createTime: 1698645219000 }),
+      ],
+    ])('should answer 502 on %s', async (_name, answer) => {
+      const { result, error, requests } = await check(answer);
+
+      expect(result).toEqual({ status: 'unreachable' });
+      expect(error.getStatus()).toBe(502);
+      expect(requests).toHaveLength(1);
+    });
   });
 });
