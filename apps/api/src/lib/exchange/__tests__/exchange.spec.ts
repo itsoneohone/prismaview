@@ -6,10 +6,8 @@ import {
   AuthenticationError,
   Dictionary,
   ExchangeError,
-  ExchangeNotAvailable,
   InvalidOrder,
   MarketInterface,
-  NetworkError,
   PermissionDenied,
   RequestTimeout,
 } from 'ccxt';
@@ -35,6 +33,39 @@ const binanceReadOnlyKey = {
   enableFixReadOnly: false,
   enableSpotAndMarginTrading: false,
   enablePortfolioMarginTrading: false,
+};
+
+// The endpoint of a request: what follows the version for Bitstamp, else the last part
+const endpointOf = (url: string): string => {
+  const { pathname } = new URL(url);
+  const [, bitstampEndpoint] = pathname.split('/api/v2/');
+  return (
+    bitstampEndpoint?.replace(/\/$/, '') ??
+    pathname.split('/').filter(Boolean).pop()
+  );
+};
+
+// What Bitstamp answers when the key lacks the permission for a call
+const bitstampNoPermission = {
+  status: 'error',
+  reason: 'No permission found',
+  code: 'API0003',
+};
+// The calls that a Bitstamp key must be denied, with the permission each one stands for
+const bitstampMustFail: Record<string, string> = {
+  account_balances: 'Account balance',
+  cancel_order: 'Cancel orders',
+  'open_orders/all': 'Open orders',
+  'withdrawal-requests': 'Withdrawal requests',
+  'buy/btcusd': 'Buy limit order',
+  'buy/market/btcusd': 'Buy market order',
+  'buy/instant/btcusd': 'Buy instant order',
+  'sell/btcusd': 'Sell limit order',
+  'sell/market/btcusd': 'Sell market order',
+  'sell/instant/btcusd': 'Sell instant order',
+  btc_withdrawal: 'Create crypto withdrawals',
+  'transfer-to-main': 'Transfer to main account',
+  'transfer-from-main': 'Transfer from main account',
 };
 
 describe('Exchanges', () => {
@@ -448,151 +479,371 @@ describe('Exchanges', () => {
     });
   });
 
-  describe('BitstampExchange', () => {
-    let bitstampExchange: BitstampExchange;
+  // Only the request function is faked, so ccxt builds and signs each request and reads each
+  // answer. The result goes through `assertKeyAccepted`, to test the HTTP answer.
+  describe('BitstampExchange key check', () => {
+    type Answer = (signal: AbortSignal) => Promise<Response>;
+    const json =
+      (body: unknown, status = 200): Answer =>
+      async () =>
+        new Response(JSON.stringify(body), { status });
 
-    beforeAll(() => {
-      const exchangeData: GetExchangeDto = {
+    const endpoints = Object.keys(bitstampMustFail);
+    const zeroAmountEndpoints = endpoints.slice(4);
+    const denied = json(bitstampNoPermission, 403);
+    const readOnlyKey: Record<string, Answer> = {
+      user_transactions: json([]),
+      ...Object.fromEntries(endpoints.map((endpoint) => [endpoint, denied])),
+    };
+    const invalidAmount = json(
+      {
+        status: 'error',
+        reason: {
+          amount: ['Ensure this value is greater than 0. secret text'],
+        },
+      },
+      400,
+    );
+
+    let unexpected: string[];
+
+    const createClient = () =>
+      new BitstampExchange({
         userId: 1,
         accessKeyId: 1,
         exchange: ExchangeNameEnum.BITSTAMP,
         key: faker.string.alphanumeric({ length: 24 }),
         secret: faker.string.alphanumeric({ length: 24 }),
-      };
-      bitstampExchange = new BitstampExchange(exchangeData);
-    });
-
-    afterEach(() => {
-      jest.restoreAllMocks();
-    });
-
-    it('should refuse the key if the credentials are invalid', async () => {
-      // Stub the underlying ccxt call so no network request is made: the
-      // exchange refuses the credentials with an authentication error.
-      const tokenSpy = jest
-        .spyOn(bitstampExchange.exchange, 'privatePostWebsocketsToken')
-        .mockRejectedValue(
-          new AuthenticationError(
-            'bitstamp {"status":"error","code":"API0001"}',
-          ),
-        );
-
-      await expect(bitstampExchange.validateCredentials()).resolves.toEqual({
-        status: 'wrongKey',
       });
-      expect(tokenSpy).toHaveBeenCalledTimes(1);
-    });
-  });
 
-  // Its own check comes later: until then, the balance is the only call that must fail
-  describe.each([
-    [
-      ExchangeNameEnum.BITSTAMP,
-      'privatePostWebsocketsToken',
-      { token: 'token', valid_sec: 60 },
-    ],
-  ])('%s key check', (exchange, firstCall, firstAnswer) => {
-    let client;
+    const check = async (
+      answers: Record<string, Answer>,
+      client = createClient(),
+    ) => {
+      const requests: { endpoint: string; method: string; body: string }[] = [];
+      Object.assign(client.exchange, {
+        enableRateLimit: false,
+        timeout: 20,
+        fetchImplementation: (url: string, { method, body, signal }) => {
+          const endpoint = endpointOf(url);
+          requests.push({ endpoint, method, body });
+          if (!answers[endpoint]) {
+            unexpected.push(endpoint);
+            throw new Error(`A test tried to call ${endpoint}`);
+          }
+          return answers[endpoint](signal);
+        },
+      });
+      const result = await client.validateCredentials();
+      let error: HttpException;
+      try {
+        assertKeyAccepted(result);
+      } catch (err) {
+        error = err;
+      }
+      expect(error?.message ?? '').not.toContain('secret text');
+      return {
+        result,
+        error,
+        requests,
+        called: requests.map(({ endpoint }) => endpoint),
+      };
+    };
+
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
-      client = ExchangeFactory.create({
-        userId: 1,
-        accessKeyId: 1,
-        exchange,
-        key: faker.string.alphanumeric({ length: 24 }),
-        secret: faker.string.alphanumeric({ length: 24 }),
-      });
-      // A call that is not stubbed ends here, not at the exchange
-      jest
-        .spyOn(client.exchange, 'fetch')
-        .mockRejectedValue(new Error('A test tried to reach the exchange'));
-      jest
-        .spyOn(client.exchange, firstCall as any)
-        .mockResolvedValue(firstAnswer);
+      unexpected = [];
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
     });
-
     afterEach(() => {
+      const logged = JSON.stringify(warnSpy.mock.calls);
       jest.restoreAllMocks();
+      expect(logged).not.toContain('secret text');
+      // The check catches errors, so a call that has no answer is asserted here
+      expect(unexpected).toEqual([]);
     });
 
-    it('should accept a key that is denied the balance', async () => {
-      jest
-        .spyOn(client.exchange, 'fetchBalance')
-        .mockRejectedValue(new PermissionDenied('denied'));
+    it('should accept a key with only user transactions, with these fourteen calls', async () => {
+      // The markets are not loaded here, so a call that loads them would be seen
+      const { result, error, called } = await check(readOnlyKey);
 
-      await expect(client.validateCredentials()).resolves.toEqual({
-        status: 'accepted',
+      expect(endpoints).toHaveLength(13);
+      expect(result).toEqual({ status: 'accepted' });
+      expect(error).toBeUndefined();
+      expect(called).toEqual(['user_transactions', ...endpoints]);
+    });
+
+    it('should accept a key of a user who has transactions', async () => {
+      const { result } = await check({
+        ...readOnlyKey,
+        user_transactions: json([
+          { id: 1234567894, type: '2', datetime: '2018-09-08 09:00:31' },
+        ]),
+      });
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    it('should read "No permission found" in an HTTP 200 answer as well', async () => {
+      const inOk = json({ error: 'No permission found' });
+      const { result } = await check({
+        ...Object.fromEntries(endpoints.map((endpoint) => [endpoint, inOk])),
+        user_transactions: json([]),
+      });
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    it('should send amount 0 in each of the nine calls, and nothing else that matters', async () => {
+      const { requests } = await check(readOnlyKey);
+      const sent = Object.fromEntries(
+        requests.map(({ endpoint, method, body }) => {
+          expect(method).toBe('POST');
+          return [endpoint, body];
+        }),
+      );
+
+      expect(zeroAmountEndpoints).toHaveLength(9);
+      for (const endpoint of zeroAmountEndpoints) {
+        expect(new URLSearchParams(sent[endpoint]).getAll('amount')).toEqual([
+          '0',
+        ]);
+      }
+      const transfer = 'amount=0&currency=BTC&subAccount=0';
+      expect(sent).toEqual({
+        user_transactions: 'limit=1',
+        // What ccxt sends when there is nothing to send
+        account_balances: 'foo=bar',
+        cancel_order: 'id=0',
+        'open_orders/all': 'foo=bar',
+        'withdrawal-requests': 'foo=bar',
+        // No price in the limit orders
+        'buy/btcusd': 'amount=0',
+        'buy/market/btcusd': 'amount=0',
+        'buy/instant/btcusd': 'amount=0',
+        'sell/btcusd': 'amount=0',
+        'sell/market/btcusd': 'amount=0',
+        'sell/instant/btcusd': 'amount=0',
+        btc_withdrawal: 'amount=0&address=1111111111111111111114oLvT2',
+        'transfer-to-main': transfer,
+        'transfer-from-main': transfer,
       });
     });
 
-    it('should not accept a key if the first answer is not the expected one', async () => {
-      client.exchange[firstCall].mockResolvedValue({});
-      const balanceSpy = jest
-        .spyOn(client.exchange, 'fetchBalance')
-        .mockRejectedValue(new PermissionDenied('denied'));
+    it('should not use the calls of ccxt that could place, move or cancel for real', async () => {
+      const client = createClient();
+      const spies = (
+        [
+          'createOrder',
+          'withdraw',
+          'transfer',
+          'cancelOrder',
+          'cancelAllOrders',
+          'privatePostCancelAllOrders',
+          'privatePostWebsocketsToken',
+          'loadMarkets',
+        ] as const
+      ).map((method) =>
+        jest
+          .spyOn(client.exchange, method)
+          .mockRejectedValue(new Error('Must not be called')),
+      );
 
-      await expect(client.validateCredentials()).resolves.toEqual({
-        status: 'unreachable',
-      });
-      expect(balanceSpy).not.toHaveBeenCalled();
-    });
+      const { result } = await check(readOnlyKey, client);
 
-    it('should refuse a key that can read the balance', async () => {
-      jest.spyOn(client.exchange, 'fetchBalance').mockResolvedValue({});
-
-      await expect(client.validateCredentials()).resolves.toEqual({
-        status: 'tooBroad',
-        permissions: [],
-      });
+      expect(result).toEqual({ status: 'accepted' });
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
     });
 
     it.each([
-      new NetworkError('ccxt text'),
-      new RequestTimeout('ccxt text'),
-      new ExchangeNotAvailable('ccxt text'),
+      [
+        'an unknown key',
+        json({ status: 'error', reason: 'API key not found', code: 'API0001' }),
+      ],
+      [
+        'a wrong secret',
+        json(
+          { status: 'error', reason: 'Invalid signature', code: 'API0005' },
+          403,
+        ),
+      ],
+      ['an error that ccxt does not know', json({ error: 'secret text' })],
+      // ccxt gives the next three the class PermissionDenied
+      [
+        'an IP address that is not allowed',
+        json({ status: 'error', reason: 'IP address not allowed' }, 403),
+      ],
+      ['a frozen account', json({ error: 'Your account is frozen' }, 403)],
+      [
+        'missing tax data',
+        json({
+          error:
+            'Please update your profile with your FATCA information, before using API.',
+        }),
+      ],
     ])(
-      'should say, in either call, that the exchange could not be reached on %p',
-      async (error) => {
-        const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
-        const balanceSpy = jest
-          .spyOn(client.exchange, 'fetchBalance')
-          .mockRejectedValue(error);
-
-        await expect(client.validateCredentials()).resolves.toEqual({
-          status: 'unreachable',
+      'should answer 403 on %s, after one call',
+      async (_name, user_transactions) => {
+        const { result, error, called } = await check({
+          ...readOnlyKey,
+          user_transactions,
         });
-        expect(balanceSpy).toHaveBeenCalledTimes(1);
 
-        client.exchange[firstCall].mockRejectedValue(error);
-        await expect(client.validateCredentials()).resolves.toEqual({
-          status: 'unreachable',
-        });
-        expect(balanceSpy).toHaveBeenCalledTimes(1);
-
-        expect(warnSpy).toHaveBeenCalledTimes(2);
-        const logged = JSON.stringify(warnSpy.mock.calls);
-        expect(logged).toContain(error.constructor.name);
-        expect(logged).not.toContain('ccxt text');
+        expect(result).toEqual({ status: 'wrongKey' });
+        expect(error.getStatus()).toBe(403);
+        expect(called).toEqual(['user_transactions']);
       },
     );
 
-    it.each([new PermissionDenied('denied'), new ExchangeError('other')])(
-      'should refuse the key if the first call fails with %p',
-      async (error) => {
-        client.exchange[firstCall].mockRejectedValue(error);
+    it('should ask to turn on user transactions if the key cannot read them', async () => {
+      const { error, called } = await check({
+        ...readOnlyKey,
+        user_transactions: denied,
+      });
 
-        await expect(client.validateCredentials()).resolves.toEqual({
-          status: 'wrongKey',
+      expect(error.getStatus()).toBe(403);
+      expect(error.message).toContain(
+        'Turn on this permission: "User transactions".',
+      );
+      expect(called).toEqual(['user_transactions']);
+    });
+
+    it.each([
+      ['an object', {}],
+      ['a token', { token: 'token', valid_sec: 60 }],
+      ['a text', 'x'],
+      ['a list of texts', ['x']],
+      ['a list of lists', [[]]],
+      ['a list of other objects', [{ message: 'proxy' }]],
+    ])(
+      'should not take %s for a list of transactions',
+      async (_name, answer) => {
+        const { result, called } = await check({
+          ...readOnlyKey,
+          user_transactions: json(answer),
         });
+
+        expect(result).toEqual({ status: 'unreachable' });
+        expect(called).toEqual(['user_transactions']);
       },
     );
 
-    it('should throw on any other error of the balance call', async () => {
-      jest
-        .spyOn(client.exchange, 'fetchBalance')
-        .mockRejectedValue(new ExchangeError('other'));
+    describe.each(Object.entries(bitstampMustFail))(
+      'when %s is not denied',
+      (endpoint, permission) => {
+        const answers: [string, Answer][] = [
+          ['success', json({ status: 'ok', id: 1 })],
+          ['a list', json([])],
+          ['an error that ccxt does not know', json({ error: 'secret text' })],
+          [
+            'a wrong signature',
+            json({ status: 'error', reason: 'x', code: 'API0005' }, 403),
+          ],
+          // PermissionDenied for ccxt, but not about the permission
+          ['a frozen account', json({ error: 'Your account is frozen' }, 403)],
+          ['an invalid amount', invalidAmount],
+          [
+            'a minimum order size',
+            json({
+              status: 'error',
+              reason: { __all__: ['Minimum order size is 10.0 USD.'] },
+            }),
+          ],
+          ['an unknown order', json({ error: 'Order not found.' }, 404)],
+        ];
 
-      await expect(client.validateCredentials()).rejects.toThrow('other');
+        it.each(answers)(
+          'should refuse the key and name the permission on %s',
+          async (_name, answer) => {
+            const { result, error, called } = await check({
+              ...readOnlyKey,
+              [endpoint]: answer,
+            });
+
+            expect(result).toEqual({
+              status: 'tooBroad',
+              permissions: [permission],
+            });
+            expect(error.getStatus()).toBe(403);
+            expect(error.message).toContain(`turned off: "${permission}".`);
+            // The calls after it are made all the same
+            expect(called).toEqual(['user_transactions', ...endpoints]);
+          },
+        );
+      },
+    );
+
+    it('should name every permission that is on, not only the first', async () => {
+      const { error } = await check({
+        ...readOnlyKey,
+        ...Object.fromEntries(
+          zeroAmountEndpoints.map((endpoint) => [endpoint, invalidAmount]),
+        ),
+        account_balances: json([]),
+        cancel_order: json({ error: 'Order not found.' }),
+        'open_orders/all': json([]),
+        'withdrawal-requests': json([]),
+      });
+
+      expect(error.getStatus()).toBe(403);
+      expect(error.message.match(/"[^"]+"/g)).toEqual(
+        Object.values(bitstampMustFail).map((name) => `"${name}"`),
+      );
+    });
+
+    const outages: [string, Answer][] = [
+      [
+        'a network error',
+        () =>
+          Promise.reject(
+            Object.assign(new Error('secret text'), { code: 'ECONNRESET' }),
+          ),
+      ],
+      [
+        'a timeout',
+        (signal) =>
+          new Promise((_, reject) =>
+            signal.addEventListener('abort', () =>
+              reject(new DOMException('secret text', 'AbortError')),
+            ),
+          ),
+      ],
+      ['an outage', json({ error: 'secret text' }, 503)],
+      [
+        'maintenance in an HTTP 200 answer',
+        json({
+          error:
+            "Bitstamp.net is under scheduled maintenance. We'll be back soon.",
+        }),
+      ],
+    ];
+
+    describe.each(['user_transactions', ...endpoints])('in %s', (endpoint) => {
+      it.each(outages)('should answer 502 on %s', async (_name, answer) => {
+        const { result, error, called } = await check({
+          ...readOnlyKey,
+          [endpoint]: answer,
+        });
+
+        expect(result).toEqual({ status: 'unreachable' });
+        expect(error.getStatus()).toBe(502);
+        // No retry, and nothing after it
+        expect(called.at(-1)).toBe(endpoint);
+        expect(new Set(called).size).toBe(called.length);
+      });
+    });
+
+    it('should let an outage win over a permission already found on', async () => {
+      const { error } = await check({
+        ...readOnlyKey,
+        account_balances: json([]),
+        btc_withdrawal: outages[0][1],
+      });
+
+      expect(error.getStatus()).toBe(502);
     });
   });
 
@@ -619,8 +870,13 @@ describe('Exchanges', () => {
         WithdrawStatus: krakenDenied,
       },
       [ExchangeNameEnum.BITSTAMP]: {
-        websockets_token: json({ token: 'token', valid_sec: 60 }),
-        account_balances: json({ error: 'No permission found' }),
+        user_transactions: json([]),
+        ...Object.fromEntries(
+          Object.keys(bitstampMustFail).map((endpoint) => [
+            endpoint,
+            json(bitstampNoPermission, 403),
+          ]),
+        ),
       },
       [ExchangeNameEnum.BINANCE]: {
         apiRestrictions: json(binanceReadOnlyKey),
@@ -641,16 +897,10 @@ describe('Exchanges', () => {
       const requested: string[] = [];
       Object.assign(client.exchange, {
         enableRateLimit: false,
-        // The balance call of Bitstamp would load them first
-        markets: {},
-        markets_by_id: {},
         fetchImplementation: (url: string, { headers }) => {
           // ccxt cannot handle a connection that drops during a compressed body
           expect(headers['Accept-Encoding']).toBe('identity');
-          const endpoint = new URL(url).pathname
-            .split('/')
-            .filter(Boolean)
-            .pop();
+          const endpoint = endpointOf(url);
           requested.push(endpoint);
           return answers[endpoint]();
         },
@@ -993,6 +1243,11 @@ describe('Exchanges', () => {
       ],
       ['a rate limit', json({ code: -1003, msg: 'Too many requests' }, 429)],
       ['a clock that is off', json({ code: -1021, msg: 'Timestamp' }, 400)],
+      // ccxt gives these the class OperationFailed, not NetworkError
+      ['an unknown error', json({ code: -1000, msg: 'Unknown error' }, 400)],
+      ['disconnected', json({ code: -1001, msg: 'Internal error' }, 400)],
+      ['a bus error', json({ code: -1006, msg: 'Unexpected response' }, 400)],
+      ['a busy server', json({ code: -1008, msg: 'Overloaded' }, 400)],
       // Binance can answer this with HTTP 200
       ['maintenance', json({ code: 1, msg: 'System is under maintenance.' })],
       ['a system status', json({ status: 1, msg: 'system_maintenance' })],

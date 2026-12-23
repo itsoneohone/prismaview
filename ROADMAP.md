@@ -129,9 +129,9 @@ Found by reading the code, not by running it. Most important first.
 
 The promise to users: the app uses their exchange key only to read their trades. The code
 keeps it, and the checks on a new Kraken or Binance key now test it (the first two items and
-the Binance one). The Bitstamp check does not yet: it only refuses reading the balance.
-Permissions below are as Kraken's API docs name them (docs.kraken.com, each endpoint's "API
-Key Permissions Required" line, read 2026-12-23). Most important first.
+the Binance one). The Bitstamp check is built too, but not yet confirmed with real keys.
+Kraken's permissions below are as its API docs name them (docs.kraken.com, each endpoint's
+"API Key Permissions Required" line, read 2026-12-23). Most important first.
 
 - [x] **Kraken: refuse a key that can do more than read trades.** Try one call per
       permission the key must not have; each must come back "permission denied".
@@ -198,20 +198,40 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
         one with withdrawals on, and a wrong key.
 
       Now one call to that endpoint is the whole check, and a missing field counts as on.
-- [ ] **Bitstamp: refuse a key that can do more than read trades.** Its check has the same
-      gap as Kraken's: the WebSocket token proves the key is real, and the balance is the
-      only permission it refuses. Bitstamp has no call that lists a key's permissions, so
-      use the Kraken approach: calls that must come back "permission denied". ccxt maps
-      Bitstamp's "No permission found" to `PermissionDenied`.
+- [ ] **Bitstamp: refuse a key that can do more than read trades.** Bitstamp has no call that
+      lists a key's permissions, and guides by others say they are set per call. So the check
+      tries each call that a read-trades key must not be able to make, and each must come back
+      "No permission found" (`API0003`, ccxt's `PermissionDenied`). Any other answer refuses
+      the key. `user_transactions/`, which reads the user's trades, comes first and shows that
+      the key works. It replaced the WebSocket token.
 
-      Done when:
-      - the calls are chosen from Bitstamp's API docs, one per permission that can trade,
-        withdraw or move funds, each harmless if it does succeed (as with Kraken's
-        `CancelOrder` with an id that cannot exist), and listed here with the permission
-        each one checks;
-      - a key that works is shown by a call that reads the user's trades
-        (`user_transactions`), not the WebSocket token;
-      - the same pass rule, 403 wording and unit tests as the Kraken item.
+      | Must be off | Call | Why it is harmless |
+      |---|---|---|
+      | Account balance | `account_balances/` | only reads |
+      | Cancel orders | `cancel_order/` with an order id that cannot exist | there is nothing to cancel |
+      | Open orders | `open_orders/all/` | only reads |
+      | Withdrawal requests | `withdrawal-requests/` | only reads the list |
+      | Buy limit order | `buy/btcusd/`, amount 0 | an order of zero buys nothing |
+      | Buy market order | `buy/market/btcusd/`, amount 0 | the same |
+      | Buy instant order | `buy/instant/btcusd/`, amount 0 | the same |
+      | Sell limit order | `sell/btcusd/`, amount 0 | an order of zero sells nothing |
+      | Sell market order | `sell/market/btcusd/`, amount 0 | the same |
+      | Sell instant order | `sell/instant/btcusd/`, amount 0 | the same |
+      | Create crypto withdrawals | `btc_withdrawal/`, amount 0 | a withdrawal of zero moves nothing |
+      | Transfer to main account | `transfer-to-main/`, amount 0 | a transfer of zero moves nothing |
+      | Transfer from main account | `transfer-from-main/`, amount 0 | the same |
+
+      The names on the left are ours: the labels on Bitstamp's page may differ. The nine calls
+      with amount 0 are the only exception to the rule that no code places an order or creates
+      a withdrawal or a transfer. The exception covers these calls only, always with amount 0.
+
+      Only BTC is tried, though ccxt lists 101 withdrawal calls, one per coin. This assumes that
+      one permission covers all coins, which the test by hand has to confirm.
+
+      The code and its unit tests are in place. This stays open until the test by hand
+      ("Try the Bitstamp key checks with two real keys", under Check) confirms that Bitstamp
+      checks the permission before the request. If it checks the request first, every Bitstamp
+      key is refused.
 - [ ] **One list of the exchange calls the app may make.** Make the promise something CI
       checks: a new kind of call (placing an order, say) should need a reviewed change to
       one list.
@@ -248,6 +268,11 @@ Key Permissions Required" line, read 2026-12-23). Most important first.
       the permission each call needs but not the exact error a key without it gets, so this
       confirms that each one really comes back as ccxt's `PermissionDenied`. Record the
       outcome here.
+- [ ] **Try the Bitstamp key checks with two real keys** (by hand, not in CI). One with only
+      User transactions on, which must be accepted; one with orders, withdrawals and transfers
+      on, which must be refused, naming them. This confirms that the calls with amount 0 come
+      back "No permission found" on the first key and something else on the second, and shows
+      whether one withdrawal permission covers all coins. Record the outcome here.
 
 - [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one

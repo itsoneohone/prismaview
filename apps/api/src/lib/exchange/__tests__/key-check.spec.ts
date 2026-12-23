@@ -4,6 +4,7 @@ import {
   AccountSuspended,
   AuthenticationError,
   BadResponse,
+  CancelPending,
   ChecksumError,
   DDoSProtection,
   ExchangeError,
@@ -12,6 +13,7 @@ import {
   InvalidOrder,
   NetworkError,
   OnMaintenance,
+  OperationFailed,
   PermissionDenied,
   RateLimitExceeded,
   RequestTimeout,
@@ -37,6 +39,9 @@ describe('classifyKeyCheckError', () => {
     ['unreachable', new RateLimitExceeded('x')],
     ['unreachable', new InvalidNonce('x')],
     ['unreachable', new ChecksumError('x')],
+    // The parent class of NetworkError: how ccxt reports some "server busy" answers
+    ['unreachable', new OperationFailed('x')],
+    ['other', new CancelPending('x')],
     ['other', new ExchangeError('x')],
     ['other', new InvalidOrder('x')],
     ['other', new BadResponse('x')],
@@ -100,6 +105,25 @@ describe('runKeyCheck', () => {
       expect(result).toEqual({ status: 'unreachable' });
       expect(logged).toContain('RequestTimeout');
       expect(logged).not.toContain('secret text');
+    },
+  );
+
+  it.each(['liveness', 'must-fail'])(
+    'should never accept a key on "server busy" in the %s call',
+    async (failing) => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      const busy = () => Promise.reject(new OperationFailed('x'));
+
+      const result = await runKeyCheck({
+        liveness: {
+          call: failing === 'liveness' ? busy : async () => ({}),
+          permission: 'R',
+        },
+        mustFail: [{ call: busy, permissions: ['A'] }],
+      });
+      warnSpy.mockRestore();
+
+      expect(result).toEqual({ status: 'unreachable' });
     },
   );
 

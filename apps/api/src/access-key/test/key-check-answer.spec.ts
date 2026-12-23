@@ -51,12 +51,12 @@ describe('assertKeyAccepted', () => {
     expect(error.message).toContain('turned off: "Query Funds", "Withdraw".');
   });
 
-  it('should answer 403 when the exchange class names no permission', () => {
-    const error = answer({ status: 'tooBroad', permissions: [] });
+  it('should answer 403 and name a single permission to turn off', () => {
+    const error = answer({ status: 'tooBroad', permissions: ['Open orders'] });
 
     expect(error).toBeInstanceOf(ForbiddenException);
     expect(error.message).toBe(
-      'The provided API credentials provide broad permissions.',
+      'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Open orders".',
     );
   });
 

@@ -285,6 +285,21 @@ describe('App e2e', () => {
       Ledgers: denied,
       WithdrawStatus: denied,
     };
+    const bitstampDenied = json(
+      { status: 'error', reason: 'No permission found', code: 'API0003' },
+      403,
+    );
+    const bitstampReadOnlyKey: Record<string, Answer> = {
+      user_transactions: json([]),
+      account_balances: bitstampDenied,
+      cancel_order: bitstampDenied,
+      all: bitstampDenied, // open_orders/all/
+      'withdrawal-requests': bitstampDenied,
+      btcusd: bitstampDenied, // the six order calls
+      btc_withdrawal: bitstampDenied,
+      'transfer-to-main': bitstampDenied,
+      'transfer-from-main': bitstampDenied,
+    };
 
     const outages: [string, Answer][] = [
       [
@@ -456,8 +471,21 @@ describe('App e2e', () => {
       [
         'an unexpected error of Bitstamp',
         ExchangeNameEnum.BITSTAMP,
-        { websockets_token: json({ error: ccxtText }) },
+        { user_transactions: json({ error: ccxtText }) },
         'The exchange did not accept the provided API key and secret.',
+      ],
+      [
+        'a Bitstamp key that may cancel and withdraw',
+        ExchangeNameEnum.BITSTAMP,
+        {
+          ...bitstampReadOnlyKey,
+          cancel_order: json({ error: 'Order not found.', text: ccxtText }),
+          btc_withdrawal: json(
+            { status: 'error', reason: { amount: [ccxtText] } },
+            400,
+          ),
+        },
+        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Cancel orders", "Create crypto withdrawals".',
       ],
     ])(
       'should answer 403 without the text of the exchange on %s',

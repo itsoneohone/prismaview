@@ -19,11 +19,9 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
       );
     case 'tooBroad':
       throw new ForbiddenException(
-        result.permissions.length > 0
-          ? `The provided API key can do more than read your trades. Make sure these permissions are turned off: ${result.permissions
-              .map((permission) => `"${permission}"`)
-              .join(', ')}.`
-          : 'The provided API credentials provide broad permissions.',
+        `The provided API key can do more than read your trades. Make sure these permissions are turned off: ${result.permissions
+          .map((permission) => `"${permission}"`)
+          .join(', ')}.`,
       );
     case 'unreachable':
       // Says nothing about the key: the user has to try again, not change it

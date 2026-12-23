@@ -5,6 +5,7 @@ import {
   Exchange,
   ExchangeNotAvailable,
   NetworkError,
+  OperationFailed,
   PermissionDenied,
 } from 'ccxt';
 
@@ -46,6 +47,15 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
   }
   // Timeouts, outages, maintenance, rate limits and nonce errors all extend NetworkError
   if (error instanceof NetworkError) {
+    return 'unreachable';
+  }
+  // Their parent class is what ccxt throws for some "server busy" and "internal error"
+  // answers (Binance -1000, -1001, -1006, -1008). Exactly that class: its other subclasses
+  // are answers to the request, such as CancelPending
+  if (
+    error instanceof OperationFailed &&
+    error.constructor === OperationFailed
+  ) {
     return 'unreachable';
   }
   return 'other';
@@ -182,7 +192,7 @@ export async function tryCall(
  * Classify the error of a key check call (see `classifyKeyCheckError`), and log it unless
  * it is "denied".
  */
-export function classifyAndLog(error: unknown): KeyCheckErrorKind {
+function classifyAndLog(error: unknown): KeyCheckErrorKind {
   const kind = classifyKeyCheckError(error);
   if (kind !== 'denied') {
     const { description, hasCode } = describeError(error);
