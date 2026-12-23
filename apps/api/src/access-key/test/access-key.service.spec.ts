@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test } from '@nestjs/testing';
@@ -14,6 +15,9 @@ import {
   decryptSecret,
   parseEncryptionKey,
 } from '@access-key/secret-cipher';
+import { ExchangeFactory } from '@lib/exchange/exchange.factory';
+import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import { CryptoExchange } from '@lib/exchange/types';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { userStubStatic } from '@user/stubs';
@@ -73,6 +77,57 @@ describe('AccessKeyService', () => {
 
   it('bootstrap', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('createApiKey() with a key the exchange check refuses', () => {
+    const refuse = (result: KeyCheckResult) =>
+      jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
+        validateCredentials: async () => result,
+      } as unknown as CryptoExchange);
+
+    beforeEach(() => {
+      (prismaService.accessKey.create as jest.Mock).mockClear();
+    });
+
+    it.each<[string, KeyCheckResult, string]>([
+      ['a wrong key', { status: 'wrongKey' }, 'did not accept'],
+      [
+        'a key that cannot read trades',
+        { status: 'cannotReadTrades', permission: 'Query closed orders' },
+        'Query closed orders',
+      ],
+      [
+        'a key that can do more',
+        { status: 'tooBroad', permissions: ['Query Funds', 'Withdraw'] },
+        '"Query Funds", "Withdraw"',
+      ],
+    ])(
+      'should answer 403 and store nothing for %s',
+      async (_, result, text) => {
+        const createSpy = refuse(result);
+
+        const error = await service
+          .createApiKey(user.id, { ...createAccessKeyDtoStubStatic })
+          .catch((err) => err);
+        createSpy.mockRestore();
+
+        expect(error).toBeInstanceOf(ForbiddenException);
+        expect(error.message).toContain(text);
+        expect(error.message).not.toMatch(/websocket/i);
+        expect(prismaService.accessKey.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should store nothing if the exchange cannot be reached', async () => {
+      const createSpy = refuse({ status: 'unreachable' });
+
+      await expect(
+        service.createApiKey(user.id, { ...createAccessKeyDtoStubStatic }),
+      ).rejects.toThrow();
+      createSpy.mockRestore();
+
+      expect(prismaService.accessKey.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('createApiKey()', () => {

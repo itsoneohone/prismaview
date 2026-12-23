@@ -1,10 +1,20 @@
-import { ForbiddenException } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { kraken } from 'ccxt';
+import { ExchangeError, kraken } from 'ccxt';
 import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { BaseExchange } from 'src/lib/exchange/exchange.base';
+import { KeyCheckResult, runKeyCheck } from 'src/lib/exchange/shared/key-check';
 import { FetchDirection } from '@/shared/constants/price';
+
+/**
+ * Sent to `CancelOrder` by the key check. It has the shape of a Kraken order id, but it is
+ * three plain words, and Kraken's order ids are random and start with "O". Letters and dashes
+ * only: never change it to a number (see `validateCredentials`).
+ */
+const IMPOSSIBLE_ORDER_ID = 'NOSUCH-ORDER-EXISTS';
+
+// One second in January 2010, before Kraken existed: no account has orders in it
+const NO_ORDERS_WINDOW = { start: 1262304000, end: 1262304001 };
 
 export class KrakenExchange extends BaseExchange {
   declare public readonly exchange: kraken;
@@ -31,39 +41,81 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Send a sample request to ensure that the provided credentials are correct.
+   * Check that the key can read trades and do nothing else (see `runKeyCheck`).
+   *
+   * Permission names are Kraken's. What each endpoint needs is in its docs, under "API Key
+   * Permissions Required". These are ccxt's raw calls: the unified ones load the markets first.
+   *
+   * None of these calls can change anything on the account. The cancel call is safe because:
+   * - it sends one fixed id that is not an order (see `IMPOSSIBLE_ORDER_ID`), so a key that
+   *   may cancel gets "unknown order" and nothing is cancelled;
+   * - the id is not a number. Kraken reads a number as a user reference and cancels every
+   *   order that carries it, so never send one here;
+   * - `CancelAll` and `CancelAllOrdersAfter`, which need no id, must never be used.
    */
-  async validateCredentials() {
-    try {
-      await this.exchange.privatePostGetWebSocketsToken();
-      return true;
-    } catch (err) {
-      // A PermissionDenied will be thrown if websockets are not enabled on the API credentials
-      if (['AuthenticationError', 'PermissionDenied'].includes(err.name)) {
-        return false;
-      }
-
-      throw new ForbiddenException(err);
-    }
+  async validateCredentials(): Promise<KeyCheckResult> {
+    return runKeyCheck({
+      liveness: {
+        call: async () =>
+          this.throwIfRefused(
+            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW),
+          ),
+        permission: 'Query closed orders & trades',
+      },
+      mustFail: [
+        {
+          call: async () =>
+            this.throwIfRefused(await this.exchange.privatePostBalance()),
+          permissions: ['Query Funds'],
+        },
+        {
+          // Either permission is enough for this call, so both have to be off
+          call: async () =>
+            this.throwIfRefused(
+              await this.exchange.privatePostCancelOrder({
+                txid: IMPOSSIBLE_ORDER_ID,
+              }),
+            ),
+          permissions: ['Create & modify orders', 'Cancel & close orders'],
+        },
+        {
+          call: async () =>
+            this.throwIfRefused(await this.exchange.privatePostLedgers()),
+          permissions: ['Query ledger entries'],
+        },
+        {
+          // "Query ledger entries" lets this call through as well. If that one is on, this
+          // call cannot tell whether Withdraw is, so the answer asks for both to be off.
+          // `WithdrawInfo` and `WithdrawMethods` are no use: they also need Query Funds.
+          call: async () =>
+            this.throwIfRefused(
+              await this.exchange.privatePostWithdrawStatus(),
+            ),
+          permissions: ['Withdraw'],
+        },
+      ],
+    });
   }
 
   /**
-   * Ensure that the provided credentials do not have access to sensitive information.
+   * Throw the ccxt error that a Kraken response stands for, if it holds one.
    *
-   * The `fetchBalance` fn should throw an error.
+   * Kraken answers HTTP 200 with `{"error": ["EGeneral:Permission denied"]}`. ccxt should
+   * throw on that, but 4.5.96 returns it as if the call had succeeded: its Kraken
+   * `handleErrors` looks for the opening brace with `safeString(body, 0)`, which is always
+   * undefined for a string. So ccxt's own table of errors is applied here.
    */
-  async validateCredentialLimitations() {
-    try {
-      // It should throw an error
-      await this.exchange.fetchBalance();
-
-      // These credentials should not be accepted
-      return false;
-    } catch (err) {
-      if (err.name === 'PermissionDenied') {
-        return true;
-      }
-      throw new Error(err, { cause: err });
+  private throwIfRefused(response: { error?: string[] }) {
+    const errors = response?.error ?? [];
+    // Kraken's text stays out of the message, as it does not matter to the check
+    const message = 'Kraken answered with an error';
+    for (const error of errors) {
+      const { exact, broad } = this.exchange.exceptions;
+      this.exchange.throwExactlyMatchedException(exact, error, message);
+      this.exchange.throwBroadlyMatchedException(broad, error, message);
+    }
+    if (errors.length > 0) {
+      throw new ExchangeError(message);
     }
   }
 

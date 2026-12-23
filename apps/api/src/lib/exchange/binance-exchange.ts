@@ -4,6 +4,7 @@ import { binance } from 'ccxt';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
+import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export class BinanceExchange extends BaseExchange {
@@ -33,18 +34,18 @@ export class BinanceExchange extends BaseExchange {
   /**
    * Send a sample request to ensure that the provided credentials are correct.
    */
-  async validateCredentials() {
+  async validateCredentials(): Promise<KeyCheckResult> {
     try {
       await this.exchange.fetchStatus();
-
-      return true;
     } catch (err) {
       // A PermissionDenied will be thrown if websockets are not enabled on the API credentials
       if (['AuthenticationError', 'PermissionDenied'].includes(err.name)) {
-        return false;
+        return { status: 'wrongKey' };
       }
       throw new ForbiddenException(err);
     }
+
+    return this.validateCredentialLimitations();
   }
 
   /**
@@ -52,7 +53,7 @@ export class BinanceExchange extends BaseExchange {
    *
    * The `fetchBalance` fn should throw an error.
    */
-  async validateCredentialLimitations() {
+  private async validateCredentialLimitations(): Promise<KeyCheckResult> {
     try {
       // It should throw an error
       // Actually the most strict API key permission in Binance (read-only), allows reading the balance of the user.
@@ -60,10 +61,10 @@ export class BinanceExchange extends BaseExchange {
       await this.exchange.fetchBalance();
 
       // These credentials should not be accepted
-      return false;
+      return { status: 'tooBroad', permissions: [] };
     } catch (err) {
       if (err.name === 'PermissionDenied') {
-        return true;
+        return { status: 'accepted' };
       }
       throw new Error(err, { cause: err });
     }

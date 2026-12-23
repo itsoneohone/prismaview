@@ -19,6 +19,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { clearPVUserCache } from 'src/shared/cache';
 import { ACCESS_KEY_ROUTE } from 'src/access-key/access-key.constants';
+import { assertKeyAccepted } from 'src/access-key/key-check-answer';
 import { SecretCipherService } from 'src/access-key/secret-cipher.service';
 
 @Injectable()
@@ -101,22 +102,7 @@ export class AccessKeyService {
     };
     const exchange = ExchangeFactory.create(exchangeDto);
 
-    // Ensure the provided API credentials are valid
-    const areCredentialsValid = await exchange.validateCredentials();
-    if (areCredentialsValid === false) {
-      throw new ForbiddenException(
-        'The provided API credentials are incorrect or you have not enabled websocket connections.',
-      );
-    }
-
-    // Ensure the provided API credentials to not give access to sensitive user information
-    const areApiCredentialsLimited =
-      await exchange.validateCredentialLimitations();
-    if (areApiCredentialsLimited === false) {
-      throw new ForbiddenException(
-        'The provided API credentials provide broad permissions.',
-      );
-    }
+    assertKeyAccepted(await exchange.validateCredentials());
   }
 
   async createApiKey(

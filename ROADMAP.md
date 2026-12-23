@@ -128,13 +128,12 @@ Found by reading the code, not by running it. Most important first.
 ### Exchange keys: we read trades and nothing else (December 2026)
 
 The promise to users: the app uses their exchange key only to read their trades. The code
-keeps it (the only private Kraken calls are the WebSocket token, the balance and closed
-orders), but the check on a new key does not prove it. It only proves the key cannot read
-the balance, so a Kraken key that can trade or withdraw, with "Query Funds" off, is
-accepted. Permissions below are as Kraken's API docs name them (docs.kraken.com, each
-endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important first.
+keeps it, and the check on a new Kraken key now tests it (the first two items). The Binance
+and Bitstamp checks do not yet: the only permission they refuse is reading the balance.
+Permissions below are as Kraken's API docs name them (docs.kraken.com, each endpoint's "API
+Key Permissions Required" line, read 2026-12-23). Most important first.
 
-- [ ] **Kraken: refuse a key that can do more than read trades.** Try one call per
+- [x] **Kraken: refuse a key that can do more than read trades.** Try one call per
       permission the key must not have; each must come back "permission denied".
       Nothing can change on the account: no call places, cancels or moves anything real.
 
@@ -156,7 +155,9 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
         "unknown order" from `CancelOrder` (refused, names trading), any other error
         (refused);
       - no code calls `AddOrder`, `Withdraw` or `WithdrawCancel`.
-- [ ] **Kraken: check the key works with closed orders, not the WebSocket token.**
+
+      Now all four calls run on every new key, and the 403 names each permission to turn off.
+- [x] **Kraken: check the key works with closed orders, not the WebSocket token.**
       `GetWebSocketsToken` needs its own permission ("WebSocket interface - On"), which the
       app uses for nothing else, and it says nothing about what else the key can do.
       `ClosedOrders` proves the key is real and can do the one thing the app needs.
@@ -168,6 +169,8 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - a wrong key gets a 403 that no longer mentions websockets;
       - unit tests cover a valid key, a wrong key, and a key without "Query closed orders &
         trades".
+
+      Now asks for the closed orders of one second in 2010; the WebSocket token call is gone.
 - [ ] **Check the key again before each sync.** The check runs only when the key is added,
       and a user can widen the key on Kraken later.
 

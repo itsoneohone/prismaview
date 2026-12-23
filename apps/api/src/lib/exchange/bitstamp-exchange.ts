@@ -3,6 +3,7 @@ import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { bitstamp } from 'ccxt';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
+import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export class BitstampExchange extends BaseExchange {
@@ -30,16 +31,17 @@ export class BitstampExchange extends BaseExchange {
     // this.exchange.verbose = true;
   }
 
-  async validateCredentials() {
+  async validateCredentials(): Promise<KeyCheckResult> {
     try {
       await this.exchange.privatePostWebsocketsToken();
-      return true;
     } catch (err) {
       if (err.name === 'AuthenticationError') {
-        return false;
+        return { status: 'wrongKey' };
       }
       throw new ForbiddenException(err);
     }
+
+    return this.validateCredentialLimitations();
   }
 
   /**
@@ -47,15 +49,15 @@ export class BitstampExchange extends BaseExchange {
    *
    * The `fetchBalance` fn should throw an error.
    */
-  async validateCredentialLimitations() {
+  private async validateCredentialLimitations(): Promise<KeyCheckResult> {
     try {
       // It should throw an error
       await this.exchange.fetchBalance();
       // These credentials should not be accepted
-      return false;
+      return { status: 'tooBroad', permissions: [] };
     } catch (err) {
       if (err.name === 'PermissionDenied') {
-        return true;
+        return { status: 'accepted' };
       }
       throw new Error(err, { cause: err });
     }

@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
+import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export enum SyncMode {
@@ -78,15 +79,13 @@ export class BaseExchange {
     throw new Error('The child class must implement the fn "syncOrders()",');
   }
 
-  validateCredentials() {
+  /**
+   * Check that the key can read the user's trades and do nothing else. The answer is a
+   * result, not an HTTP exception: `assertKeyAccepted` turns it into one.
+   */
+  validateCredentials(): Promise<KeyCheckResult> {
     throw new Error(
       'The child class must implement the fn "validateCredentials()",',
-    );
-  }
-
-  validateCredentialLimitations() {
-    throw new Error(
-      'The child class must implement the fn "validateCredentialLimitations()",',
     );
   }
 }
