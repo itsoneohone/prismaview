@@ -28,6 +28,9 @@ export class BaseExchange {
   // True where `syncOrders` is not built yet. OrderService then refuses the sync without
   // checking the key, so a sync cannot be switched on without its key check
   public readonly orderSyncMissing: boolean = false;
+  // The exchange's name for the permission to read trades, where `syncOrders` is built. The
+  // answer to a sync that is denied names it
+  public readonly tradesPermission?: string;
   protected readonly userId: number;
   protected readonly apiKey: string;
   protected readonly apiSecret: string;

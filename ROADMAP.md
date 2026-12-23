@@ -312,7 +312,7 @@ its docs give it (see Check); none of this was run against Kraken.
       - a sync that fails part of the way does not make a later RECENT sync miss the rest
         (pages come most recent first);
       - unit tests cover an order opened before the newest stored one and closed after it.
-- [ ] **Every sync error is a generic 500.** Both `syncOrders` methods rethrow a plain
+- [x] **Every sync error is a generic 500.** Both `syncOrders` methods rethrow a plain
       `Error`, so the user cannot tell a refused key from an outage or a rate limit.
 
       Done when:
@@ -320,6 +320,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - a network error, timeout or outage answers 502 with the key check's text;
       - a rate limit that outlasts the retries answers 503;
       - no response carries ccxt's text, and unit tests cover each case.
+
+      Now `throwSyncFailureAnswer` answers 403, 502 or 503; only an unknown error is a 500.
 - [x] **The sync also waits after the last page.** The delay follows every page.
 
       Done when:

@@ -383,21 +383,23 @@ describe('KrakenExchange.syncOrders', () => {
 
     it('should count the retries of each sync from zero', async () => {
       const client = createClient();
+      const [first, second] = manyPages(2);
       const requests = fakeNetwork(client.exchange, {
         ...krakenMarketAnswers,
         ClosedOrders: [
           ...[limited, limited, limited],
-          ...[limited, limited, ...manyPages(1)],
+          // Four, all that one sync may have: any retry carried over would be too many
+          ...[limited, limited, first, limited, limited, second],
         ],
       });
       const syncOnce = () => lastValueFrom(client.syncOrders(start, end));
 
       await expect(syncOnce()).rejects.toBeInstanceOf(DDoSProtection);
-      await expect(syncOnce()).resolves.toHaveLength(1);
+      await expect(syncOnce()).resolves.toHaveLength(2);
       expect(requests.map((r) => r.endpoint)).toEqual([
         'Assets',
         'AssetPairs',
-        ...Array(6).fill('ClosedOrders'),
+        ...Array(9).fill('ClosedOrders'),
       ]);
     });
 

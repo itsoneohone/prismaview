@@ -12,7 +12,8 @@ import { sleep } from '@/shared/utils/time';
  */
 const MAXIMUM = 15;
 const DECAY_PER_SECOND = 0.33;
-// `ClosedOrders` is a call for the history of an account, which counts 2
+// Kraken's guide does not say whether `ClosedOrders` counts 1, as most calls do, or 2, as those
+// for the history of an account do. This assumes the worse
 const CLOSED_ORDERS_COST = 2;
 // One point is left as a margin, as the counter is only estimated: a call reaches Kraken some
 // time after it is sent
@@ -27,7 +28,7 @@ const MAX_RETRIES_PER_PAGE = 2;
 const MAX_RETRIES_PER_SYNC = 4;
 
 // Neither class extends the other. Kraken's texts map to both, and HTTP 429 to the second
-const isRateLimitError = (error: unknown) =>
+export const isRateLimitError = (error: unknown) =>
   error instanceof DDoSProtection || error instanceof RateLimitExceeded;
 
 /**

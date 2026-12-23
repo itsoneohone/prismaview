@@ -1,11 +1,13 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { BaseError } from 'ccxt';
 import { catchError, from, map, mergeMap, of, tap, zip } from 'rxjs';
 import {
   CreateOrderDbDto,
@@ -23,6 +25,10 @@ import { describeError } from '@lib/exchange/shared/key-check';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
+import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
+
+/** A failed fetch that is logged already, and that the user gets the generic 500 for */
+class OrderFetchError extends Error {}
 
 @Injectable()
 export class OrderService {
@@ -273,7 +279,8 @@ export class OrderService {
    *
    * The user can change the key's permissions at the exchange at any time, so the key is
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
-   * the exchange cannot be reached), and no order is fetched.
+   * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
+   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
@@ -304,8 +311,8 @@ export class OrderService {
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
-    // Outside the pipe below, whose `catchError` would turn the 403 or 502 into a 500. The
-    // same client checks and fetches, so its nonces cover both. The sync's own pacing counts
+    // Outside the pipe below, which handles only the failures of the sync itself. The same
+    // client checks and fetches, so its nonces cover both. The sync's own pacing counts
     // the calls of this check (see `KrakenPacer`).
     assertKeyAccepted(await exchange.validateCredentials());
 
@@ -316,6 +323,15 @@ export class OrderService {
     return exchange
       .syncOrders(startDateObj, endDateObj)
       .pipe(
+        // Before the steps of our own, whose errors are handled at the end
+        catchError((error: unknown) => {
+          // Only the class and code: a ccxt error may carry what was sent or answered. This
+          // goes for the new error too, as the global filter logs its message
+          const message = `The order sync failed: ${describeError(error).description}`;
+          this.logger.error(message);
+          throwSyncFailureAnswer(error, exchange.tradesPermission);
+          throw new OrderFetchError(message);
+        }),
         // Merge allOrders with the output of the Observable that checks the existing orders
         mergeMap((allOrders) => {
           this.logger.log('Fetching existing orders...');
@@ -420,10 +436,23 @@ export class OrderService {
       )
       .pipe(
         catchError((error: unknown) => {
-          // Only the class and code: a ccxt error may carry what was sent or answered. This
-          // goes for the new error too, as the global filter logs its message
+          if (
+            error instanceof HttpException ||
+            error instanceof OrderFetchError
+          ) {
+            throw error;
+          }
           const message = `The order sync failed: ${describeError(error).description}`;
-          this.logger.error(message);
+          if (error instanceof Error && !(error instanceof BaseError)) {
+            // A mapper or database error: its text and stack are needed to find the fault
+            this.logger.error(
+              `The order sync failed: ${error.name}: ${error.message}`,
+              error.stack,
+            );
+          } else {
+            this.logger.error(message);
+          }
+          // A new error, as the global filter answers some database errors with a 400
           throw new Error(message);
         }),
       );

@@ -27,6 +27,7 @@ export class KrakenExchange extends BaseExchange {
   declare public readonly rateLimit: number;
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
+  public readonly tradesPermission = 'Query closed orders & trades';
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.KRAKEN;
@@ -67,7 +68,7 @@ export class KrakenExchange extends BaseExchange {
             await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW),
           );
         },
-        permission: 'Query closed orders & trades',
+        permission: this.tradesPermission,
       },
       mustFail: [
         {

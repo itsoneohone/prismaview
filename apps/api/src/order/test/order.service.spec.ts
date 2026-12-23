@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { HttpModule } from '@nestjs/axios';
 import {
   ArgumentsHost,
@@ -8,7 +9,10 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
+import { BadSymbol } from 'ccxt';
 import { PaginateDto } from '@shared/dto';
 import { SEARCH_LIMIT } from '@shared/utils/search';
 import { CreateOrderDto, UpdateOrderDto, OrderDtoMappers } from '@order/dto';
@@ -25,7 +29,7 @@ import {
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
-import { defer, lastValueFrom, of } from 'rxjs';
+import { defer, lastValueFrom, of, throwError } from 'rxjs';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
@@ -33,8 +37,10 @@ import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { BaseExchange, SyncMode } from '@lib/exchange/exchange.base';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
+import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 import {
+  droppedAnswer,
   FakeAnswer,
   fakeNetwork,
   jsonAnswer,
@@ -42,7 +48,7 @@ import {
   krakenOrdersPage,
 } from '@lib/exchange/stubs';
 import { CryptoExchange } from '@lib/exchange/types';
-import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
+import { setupPipes } from '@/app/app.config';
 
 // Replace only the sleep helper, so that the retries of a Kraken sync do not wait
 jest.mock('@/shared/utils/time', () => ({
@@ -497,86 +503,390 @@ describe('OrderService', () => {
       );
     });
 
-    describe('a failed fetch from Kraken', () => {
-      const ccxtText = 'text-of-the-exchange';
+    describe('a failed sync', () => {
+      const secretText = 'text-of-the-exchange';
+      // Requests are signed for real, which needs a base64 secret
+      const secret = Buffer.from(plainSecret).toString('base64');
+      let logSpies: jest.SpyInstance[];
 
+      beforeEach(() => {
+        logSpies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
+          (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
+        );
+        prisma.order.findMany.mockReset().mockResolvedValue([]);
+        prisma.order.createManyAndReturn.mockReset().mockResolvedValue([]);
+      });
       afterEach(() => {
         jest.restoreAllMocks();
       });
 
-      it.each<[string, FakeAnswer, string]>([
+      const refuse = (error: string) =>
+        jsonAnswer({ error: [error], text: secretText });
+      const denied = refuse('EGeneral:Permission denied');
+      const page = (cursor?: string) =>
+        jsonAnswer(
+          krakenOrdersPage(
+            { [`O-${cursor}`]: 1700000000 },
+            { cursor: { next: cursor } },
+          ),
+        );
+
+      /**
+       * Sync with a real Kraken client on a faked network. The key check is real too, and
+       * accepts the key.
+       *
+       * @param pages The answers to the sync's own `ClosedOrders` requests
+       * @returns The HTTP answer, as the app's own exception filter makes it from the error,
+       * what was logged on the way, and how often the sync asked for a page
+       */
+      const sync = async (
+        pages: FakeAnswer[],
+        others: Record<string, FakeAnswer> = {},
+      ) => {
+        const client = new KrakenExchange({
+          userId,
+          accessKeyId: 7,
+          exchange: ExchangeNameEnum.KRAKEN,
+          key: 'the-exchange-key',
+          secret,
+        });
+        const requests = fakeNetwork(client.exchange, {
+          ...krakenMarketAnswers,
+          Balance: denied,
+          CancelOrder: denied,
+          Ledgers: denied,
+          WithdrawStatus: denied,
+          // The first one is for the key check
+          ClosedOrders: [jsonAnswer(krakenOrdersPage({})), ...pages],
+          ...others,
+        });
+        createSpy.mockReturnValue(client);
+
+        const error = await service
+          .syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(secret)),
+            SyncMode.ALL,
+          )
+          .then((orders$) => lastValueFrom(orders$))
+          .then(
+            () => {
+              throw new Error('The sync did not fail');
+            },
+            (err: unknown) => err,
+          );
+
+        const useGlobalFilters = jest.fn();
+        setupPipes({
+          useGlobalPipes: jest.fn(),
+          useGlobalFilters,
+        } as unknown as NestExpressApplication);
+        const [filter] = useGlobalFilters.mock.calls[0];
+        const json = jest.fn();
+        const status = jest.fn(() => ({ json }));
+        filter.catch(error, {
+          switchToHttp: () => ({ getResponse: () => ({ status }) }),
+        } as unknown as ArgumentsHost);
+
+        const logged = logSpies.flatMap((spy) => spy.mock.calls.flat());
+        for (const entry of logged) {
+          expect(typeof entry).toBe('string');
+        }
+        const log = logged.join('\n');
+        // Whatever fails, these are never logged
+        expect(log).not.toMatch(/text-of-the-exchange|E[A-Z][A-Za-z]+:/);
+        expect(log).not.toContain(secret);
+        expect(log).not.toContain(plainSecret);
+        expect(status).toHaveBeenCalledTimes(1);
+        return {
+          answer: [...status.mock.calls[0], ...json.mock.calls[0]],
+          log,
+          pageRequests:
+            requests.filter((r) => r.endpoint === 'ClosedOrders').length - 1,
+        };
+      };
+
+      // The answers in full, so that any text added to them fails a test
+      const wrongKey = [
+        403,
+        {
+          statusCode: 403,
+          error: 'Forbidden',
+          message:
+            'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
+        },
+      ];
+      const cannotReadTrades = [
+        403,
+        {
+          statusCode: 403,
+          error: 'Forbidden',
+          message:
+            'The provided API key cannot read your trades. Turn on this permission: "Query closed orders & trades". See "Exchange key permissions" in the README.',
+        },
+      ];
+      const unreachable = [
+        502,
+        {
+          statusCode: 502,
+          error: 'Bad Gateway',
+          message: 'Could not reach the exchange to check the key. Try again.',
+        },
+      ];
+      const rateLimited = [
+        503,
+        {
+          statusCode: 503,
+          error: 'Service Unavailable',
+          message:
+            'The exchange is refusing requests because too many were made. Wait a few minutes, then try again.',
+        },
+      ];
+      const generic = [
+        500,
+        { statusCode: 500, message: 'Internal server error' },
+      ];
+
+      const rejects = (error: Error) => () => Promise.reject(error);
+      // ccxt's own client, which refuses such a header before it connects
+      const undici = createRequire(require.resolve('ccxt'))('undici');
+      const keyThatCannotBeSent = () =>
+        undici.request('https://exchange.invalid', {
+          headers: { 'API-Key': `${secretText}\n` },
+        });
+
+      // With the number of times that the page is asked for: only a rate limit is retried
+      it.each<[string, FakeAnswer, unknown[], string, number]>([
         [
-          'an error in an HTTP 200 answer',
-          jsonAnswer({ error: ['EAPI:Invalid key'], text: ccxtText }),
+          'an invalid key',
+          refuse('EAPI:Invalid key'),
+          wrongKey,
           'AuthenticationError',
+          1,
         ],
         [
-          'an HTTP error, whose answer ccxt puts in its message',
-          jsonAnswer({ text: ccxtText }, 429),
-          'RateLimitExceeded',
+          'HTTP 401',
+          jsonAnswer({ text: secretText }, 401),
+          wrongKey,
+          'AuthenticationError',
+          1,
+        ],
+        [
+          'a locked account',
+          refuse('ETrade:User Locked'),
+          wrongKey,
+          'AccountSuspended',
+          1,
+        ],
+        [
+          'a key that cannot be sent',
+          keyThatCannotBeSent,
+          wrongKey,
+          'InvalidArgumentError UND_ERR_INVALID_ARG',
+          1,
+        ],
+        [
+          'a denied permission',
+          denied,
+          cannotReadTrades,
+          'PermissionDenied',
+          1,
         ],
         [
           'a connection that fails',
-          () => Promise.reject(new TypeError(ccxtText)),
+          rejects(new TypeError(secretText)),
+          unreachable,
           'NetworkError',
+          1,
+        ],
+        [
+          'a connection that drops in the answer',
+          droppedAnswer(new TypeError(secretText)),
+          unreachable,
+          'NetworkError < TypeError',
+          1,
+        ],
+        [
+          'a timeout',
+          rejects(new DOMException(secretText, 'AbortError')),
+          unreachable,
+          'RequestTimeout',
+          1,
+        ],
+        [
+          'an outage',
+          refuse('EService:Unavailable'),
+          unreachable,
+          'ExchangeNotAvailable',
+          1,
+        ],
+        [
+          'HTTP 503',
+          jsonAnswer({ text: secretText }, 503),
+          unreachable,
+          'ExchangeNotAvailable',
+          1,
+        ],
+        [
+          'maintenance',
+          refuse('EService:Market in cancel_only mode'),
+          unreachable,
+          'OnMaintenance',
+          1,
+        ],
+        [
+          'an answer that is not JSON',
+          async () => new Response(`<p>${secretText}</p>`),
+          unreachable,
+          'ExchangeNotAvailable',
+          1,
+        ],
+        [
+          'an invalid nonce',
+          refuse('EAPI:Invalid nonce'),
+          unreachable,
+          'InvalidNonce',
+          1,
+        ],
+        [
+          'a rate limit that ccxt calls DDoSProtection',
+          refuse('EAPI:Rate limit exceeded'),
+          rateLimited,
+          'DDoSProtection',
+          3,
+        ],
+        [
+          'a rate limit that ccxt calls RateLimitExceeded',
+          refuse('EGlobal:Rate limit exceeded'),
+          rateLimited,
+          'RateLimitExceeded',
+          3,
+        ],
+        [
+          'HTTP 429',
+          jsonAnswer({ text: secretText }, 429),
+          rateLimited,
+          'RateLimitExceeded',
+          3,
+        ],
+        [
+          'an error that nobody knows',
+          refuse('EUnknown:Something'),
+          generic,
+          'ExchangeError',
+          1,
         ],
       ])(
-        'should save nothing and log only the class on %s',
-        async (_name, answer, errorClass) => {
-          const logSpies = (['log', 'warn', 'error'] as const).map((level) =>
-            jest.spyOn(Logger.prototype, level).mockReturnValue(),
-          );
-          const client = new KrakenExchange({
-            userId,
-            accessKeyId: 7,
-            exchange: ExchangeNameEnum.KRAKEN,
-            key: 'the-exchange-key',
-            // Requests are signed for real, which needs a base64 secret
-            secret: Buffer.from(plainSecret).toString('base64'),
-          });
-          jest
-            .spyOn(client, 'validateCredentials')
-            .mockImplementation(acceptKey);
-          fakeNetwork(client.exchange, {
-            ...krakenMarketAnswers,
-            ClosedOrders: [
-              jsonAnswer(
-                krakenOrdersPage({ 'O-1': 1 }, { cursor: { next: 'c' } }),
-              ),
-              // More than once, as a rate limit is retried
-              ...Array<FakeAnswer>(3).fill(answer),
-            ],
-          });
-          createSpy.mockReturnValue(client);
-          prisma.order.createManyAndReturn.mockClear();
+        'should answer %s in full, log only its class and save nothing',
+        async (_name, failure, expected, errorClass, attempts) => {
+          const { answer, log, pageRequests } = await sync([
+            page('c'),
+            // More than may be asked for
+            ...Array<FakeAnswer>(5).fill(failure),
+          ]);
 
-          const sync = await service.syncOrders(
-            userId,
-            accessKey(secretCipher.encrypt(plainSecret)),
-            SyncMode.ALL,
+          expect(answer).toEqual(expected);
+          expect(log.split('\n')).toContain(
+            `The order sync failed: ${errorClass}`,
           );
-          const error = await lastValueFrom(sync).catch((err) => err);
-          // The filter logs the message and the stack of what the service throws
-          const json = jest.fn();
-          new GlobalExceptionFilter().catch(error, {
-            switchToHttp: () => ({
-              getResponse: () => ({ status: () => ({ json }) }),
-            }),
-          } as unknown as ArgumentsHost);
-
+          expect(pageRequests).toBe(1 + attempts);
           expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
-          expect(json).toHaveBeenCalledWith({
-            statusCode: 500,
-            message: 'Internal server error',
-          });
-          const logged = logSpies.flatMap((spy) => spy.mock.calls.flat());
-          for (const entry of logged) {
-            expect(typeof entry).toBe('string');
-            expect(entry).not.toMatch(/text-of-the-exchange|EAPI/);
-          }
-          expect(logged).toContain(`The order sync failed: ${errorClass}`);
         },
       );
+
+      it('should answer a failed load of the markets in the same way', async () => {
+        const { answer, pageRequests } = await sync([], {
+          Assets: refuse('EService:Unavailable'),
+        });
+
+        expect(answer).toEqual(unreachable);
+        expect(pageRequests).toBe(0);
+      });
+
+      it('should answer a request that the app may not make with the generic 500', async () => {
+        jest
+          .spyOn(KrakenExchange.prototype, 'syncOrders')
+          .mockReturnValue(
+            throwError(
+              () => new CallNotAllowedError('kraken', 'POST x', 'no reason'),
+            ),
+          );
+
+        const { answer, log } = await sync([]);
+
+        expect(answer).toEqual(generic);
+        expect(log).toContain('The order sync failed: CallNotAllowedError');
+      });
+
+      describe('after the fetch', () => {
+        // Named, so that the stack in the log can be told from any other
+        const databaseError = function failingQuery() {
+          return new Error('the column is missing');
+        };
+        const duplicate = () =>
+          new PrismaClientKnownRequestError('a duplicate row', {
+            code: 'P2002',
+            clientVersion: '0',
+            meta: { target: ['orderId'] },
+          });
+
+        it.each<[string, () => void, string]>([
+          [
+            'the search for stored orders',
+            () => prisma.order.findMany.mockRejectedValue(databaseError()),
+            'Error: the column is missing',
+          ],
+          [
+            'the insert',
+            () =>
+              prisma.order.createManyAndReturn.mockRejectedValue(
+                databaseError(),
+              ),
+            'Error: the column is missing',
+          ],
+          [
+            'the insert, with an error that the filter would answer with a 400',
+            () =>
+              prisma.order.createManyAndReturn.mockRejectedValue(duplicate()),
+            'PrismaClientKnownRequestError: a duplicate row',
+          ],
+          [
+            'the mapper',
+            () =>
+              jest
+                .spyOn(OrderDtoMappers, 'ccxtToCreateOrderDbDto')
+                .mockImplementation(() => {
+                  throw databaseError();
+                }),
+            'Error: the column is missing',
+          ],
+        ])(
+          'should log the message and stack of a failure in %s, and answer the generic 500',
+          async (_name, fail, text) => {
+            fail();
+
+            const { answer, log } = await sync([page()]);
+
+            expect(answer).toEqual(generic);
+            expect(log).toContain(`The order sync failed: ${text}`);
+            // The stack of the error itself, not of the one that replaces it
+            expect(log).toMatch(
+              text.startsWith('Prisma')
+                ? /a duplicate row\n +at duplicate /
+                : /the column is missing\n +at failingQuery /,
+            );
+          },
+        );
+
+        it('should log only the class of a ccxt error', async () => {
+          prisma.order.findMany.mockRejectedValue(new BadSymbol(secretText));
+
+          const { answer, log } = await sync([page()]);
+
+          expect(answer).toEqual(generic);
+          expect(log).toContain('The order sync failed: BadSymbol');
+        });
+      });
     });
 
     describe('odd ccxt orders', () => {

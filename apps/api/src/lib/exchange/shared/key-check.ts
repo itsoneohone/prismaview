@@ -69,6 +69,10 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
  */
 const CANNOT_BE_SENT = 'UND_ERR_INVALID_ARG';
 
+/** Whether a request failed because it cannot be sent (see `CANNOT_BE_SENT`) */
+export const cannotBeSent = (error: unknown) =>
+  (error as { code?: unknown } | undefined)?.code === CANNOT_BE_SENT;
+
 /**
  * Run a key check, or an order sync, with a ccxt client that throws a NetworkError on every
  * request that gets no answer from the exchange's API. By itself, ccxt 4.5.96 does not, in
@@ -107,7 +111,7 @@ export async function withStrictAnswers<T>(
       if (error instanceof BaseError || error instanceof CallNotAllowedError) {
         throw error;
       }
-      if ((error as { code?: unknown } | undefined)?.code === CANNOT_BE_SENT) {
+      if (cannotBeSent(error)) {
         throw error;
       }
       // The cause is for the log (see `classifyAndLog`)

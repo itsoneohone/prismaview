@@ -199,6 +199,19 @@ What the check can answer:
 
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
+`POST /order/sync` answers 201 with the orders it saved and skipped. If it fails, the answer is
+one of these:
+
+- **400:** the sync mode or a date is wrong. The message says which.
+- **401:** you are not signed in, or the access key is not one of yours.
+- **403 or 502:** as above, from the check before the sync or from the sync itself. Trying again
+  can help after a 502, but not after a 403 until you change the key.
+- **503, "The exchange is refusing requests because too many were made. Wait a few minutes, then
+  try again.":** the exchange's rate limit was still reached after the app had waited and
+  retried. If it keeps happening, check that no other program uses this key.
+- **500:** something else went wrong, and the server's log says what failed. If the message says that
+  the secret of the access key cannot be read, delete the key and add it again.
+
 Every request the app may make to an exchange is on a list in
 [`allowed-calls.ts`](apps/api/src/lib/exchange/allowed-calls.ts). Any other request is stopped
 before it is sent. Some requests on the list are there only for the check: the exchange must
