@@ -1,6 +1,10 @@
 import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 
+// Ends each 403. It gives the title of the section, not a path or a link: a client may show the
+// message to its users, who can look for a title but cannot open a path in the repository
+const SEE_README = 'See "Exchange key permissions" in the README.';
+
 /**
  * Turn the result of an exchange's key check into an HTTP answer: return if the key was
  * accepted, throw otherwise. The one place that does so, for every exchange.
@@ -11,17 +15,17 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
       return;
     case 'wrongKey':
       throw new ForbiddenException(
-        'The exchange did not accept the provided API key and secret.',
+        `The exchange did not accept the provided API key and secret. ${SEE_README}`,
       );
     case 'cannotReadTrades':
       throw new ForbiddenException(
-        `The provided API key cannot read your trades. Turn on this permission: "${result.permission}".`,
+        `The provided API key cannot read your trades. Turn on this permission: "${result.permission}". ${SEE_README}`,
       );
     case 'tooBroad':
       throw new ForbiddenException(
         `The provided API key can do more than read your trades. Make sure these permissions are turned off: ${result.permissions
           .map((permission) => `"${permission}"`)
-          .join(', ')}.`,
+          .join(', ')}. ${SEE_README}`,
       );
     case 'unreachable':
       // Says nothing about the key: the user has to try again, not change it

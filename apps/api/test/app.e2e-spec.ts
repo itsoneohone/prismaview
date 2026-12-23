@@ -454,25 +454,25 @@ describe('App e2e', () => {
           ...readOnlyKey,
           ClosedOrders: json({ error: ['EAPI:Invalid key'], text: ccxtText }),
         },
-        'The exchange did not accept the provided API key and secret.',
+        'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
       ],
       [
         'a key that is denied the trades',
         ExchangeNameEnum.KRAKEN,
         { ...readOnlyKey, ClosedOrders: denied },
-        'The provided API key cannot read your trades. Turn on this permission: "Query closed orders & trades".',
+        'The provided API key cannot read your trades. Turn on this permission: "Query closed orders & trades". See "Exchange key permissions" in the README.',
       ],
       [
         'an unexpected error of a must-fail call',
         ExchangeNameEnum.KRAKEN,
         { ...readOnlyKey, Balance: json({ error: [ccxtText] }) },
-        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds".',
+        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds". See "Exchange key permissions" in the README.',
       ],
       [
         'an unexpected error of Bitstamp',
         ExchangeNameEnum.BITSTAMP,
         { user_transactions: json({ error: ccxtText }) },
-        'The exchange did not accept the provided API key and secret.',
+        'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
       ],
       [
         'a Bitstamp key that may cancel and withdraw',
@@ -485,7 +485,7 @@ describe('App e2e', () => {
             400,
           ),
         },
-        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Cancel orders", "Create crypto withdrawals".',
+        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Cancel orders", "Create crypto withdrawals". See "Exchange key permissions" in the README.',
       ],
     ])(
       'should answer 403 without the text of the exchange on %s',
@@ -602,6 +602,12 @@ describe('App e2e', () => {
           expect(synced).toEqual(added);
           expect(synced.status).toBe(status);
           expect(synced.body.message).toContain(message);
+          // A 502 says nothing about the key, so it does not point to the README
+          expect(
+            synced.body.message.endsWith(
+              ' See "Exchange key permissions" in the README.',
+            ),
+          ).toBe(status === HttpStatus.FORBIDDEN);
           expect(fetchSpy).not.toHaveBeenCalled();
           expect(await storedOrders()).toBe(0);
         },

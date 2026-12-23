@@ -113,6 +113,7 @@ describe('AccessKeyService', () => {
 
         expect(error).toBeInstanceOf(ForbiddenException);
         expect(error.message).toContain(text);
+        expect(error.message).toContain('"Exchange key permissions"');
         expect(error.message).not.toMatch(/websocket/i);
         expect(prismaService.accessKey.create).not.toHaveBeenCalled();
       },

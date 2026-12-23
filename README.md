@@ -8,7 +8,8 @@ talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 - **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders
   into the database. Kraken works today; Binance and Bitstamp are listed but their order sync
-  is not built. You can also add, change and delete orders by hand.
+  is not built. You can also add, change and delete orders by hand. For the permissions the key
+  needs, see [Exchange key permissions](#exchange-key-permissions).
 - **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
   example `BTC/USD`) from Binance, Bitstamp or Kraken and saves them.
 - **Accounts:** sign up and sign in with an email and a password. Apart from those and
@@ -111,7 +112,8 @@ Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. The app reads it
 
 The app does not start unless `DATABASE_URL` and `REDIS_URL` are set. It needs no exchange
 keys of its own: markets and price candles are public. A user's own keys, for the order sync,
-are stored in the database when they add them through `POST /access-key`.
+are stored in the database when they add them through `POST /access-key` and the key check
+accepts them (see "Exchange key permissions" below).
 
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
@@ -167,6 +169,119 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
 | `pnpm run lint`      | `turbo run lint:check`       | ESLint, without fixing         |
 | `pnpm run test`      | `turbo run test:run`         | the unit tests, once           |
 | `pnpm run format`    | `prettier --write` on all `.ts`, `.tsx` and `.md` files (no turbo) | |
+
+## Exchange key permissions
+
+The app uses your exchange key only to read your trades. Make a key for this app alone, with
+only the permission named below turned on. A key that is found to do more is refused.
+
+Add the key with `POST /access-key`, giving `name`, `key`, `secret` and `exchange` (`KRAKEN`,
+`BINANCE` or `BITSTAMP`). The app checks the key at the exchange before saving it. It checks a
+Kraken key again before each order sync, because you can change a key's permissions at any time.
+
+Order sync works for Kraken only. You can add a Binance or Bitstamp key, but until their order
+sync is built the app uses it for nothing except the check when you add it.
+
+What the check can answer:
+
+- **403, the key was not accepted:** the key or the secret is wrong, or the exchange refused
+  the key for another reason.
+- **403, the key cannot read your trades:** the message names the permission to turn on.
+- **403, the key can do more than read your trades:** the message names each permission to
+  turn off. For Kraken and Bitstamp, it also names a permission if the exchange gave an answer
+  that does not prove it is off.
+- **502, "Could not reach the exchange to check the key. Try again.":** this says nothing about
+  your key. There is no need to change it.
+
+In all these cases a new key is not saved, and a sync fetches and saves no orders.
+
+Every request the app may make to an exchange is on a list in
+[`allowed-calls.ts`](apps/api/src/lib/exchange/allowed-calls.ts). Any other request is stopped
+before it is sent. Some requests on the list are there only for the check: the exchange must
+deny them, which proves that a permission is off. They are described below.
+
+### Kraken
+
+Turn on only **Query closed orders & trades**. Leave everything else off. The names here are
+those of Kraken's API docs.
+
+The check asks for the closed orders of one second in 2010, which must work. Then it makes four
+requests that Kraken must deny:
+
+| Must be off | What the check asks for |
+| --- | --- |
+| Query Funds | your balance |
+| Create & modify orders, Cancel & close orders | to cancel an order with an id that cannot exist, so nothing is cancelled |
+| Query ledger entries | your ledger |
+| Withdraw | the status of your withdrawals |
+
+Query ledger entries also allows the last request. So if it is on, the message names Withdraw
+too, even if that is off.
+
+The check does not test Kraken's other permissions, such as Deposit, Earn, Export data, Query
+open orders & trades and the WebSocket interface. It will not tell you if one is on, so make
+sure yourself that they are off.
+
+We also advise you to restrict the key to the IP address of the server that runs the app, as
+Kraken's key guide recommends. A stolen key is then of no use from another address. The app does
+not check this setting.
+
+### Binance
+
+Turn on only reading: **Enable Reading** (`enableReading`). All of these must be off:
+
+- Enable Withdrawals (`enableWithdrawals`)
+- Enable Internal Transfer (`enableInternalTransfer`)
+- Permits Universal Transfer (`permitsUniversalTransfer`)
+- Enable Spot & Margin Trading (`enableSpotAndMarginTrading`)
+- Enable Margin Loan, Repay & Transfer (`enableMargin`)
+- Enable Futures (`enableFutures`)
+- Enable European Options (`enableVanillaOptions`)
+- Enable Portfolio Margin Trading (`enablePortfolioMarginTrading`)
+- Enable FIX API Trading (`enableFixApiTrade`)
+
+The names in plain words are ours, and Binance's page may use others. The name in brackets is
+the field in Binance's API.
+
+The check is one request, which asks Binance what the key may do. It tries no order, withdrawal
+or transfer. A permission that is missing from Binance's answer counts as on. `enableFixReadOnly`
+only reads, so it may be on or off.
+
+### Bitstamp
+
+Turn on only **User transactions**. Leave everything else off. The check tests that these are
+off:
+
+- Account balance
+- Open orders
+- Cancel orders
+- Buy limit order, Buy market order, Buy instant order
+- Sell limit order, Sell market order, Sell instant order
+- Withdrawal requests
+- Create crypto withdrawals
+- Transfer to main account, Transfer from main account
+
+We have not checked these names against Bitstamp's own page, so its labels may differ.
+
+Bitstamp has no request that lists what a key may do. So the check reads one of your
+transactions, which must work, and then tries what the key must not be able to do. Bitstamp must
+answer each of these with "No permission found":
+
+- **Reading:** your balances, your open orders and your withdrawal requests.
+- **Cancelling:** an order with an id that cannot exist, so nothing is cancelled.
+- **Orders, a withdrawal and transfers, all of amount 0:** six orders (the buy and sell orders
+  above, on BTC/USD), one BTC withdrawal, and one BTC transfer to and one from the main account.
+  The amount is always 0, so nothing is bought, sold or moved, even if the key has the permission.
+
+Two things are **not yet confirmed**. Both wait for a test by hand with real keys (see
+[`ROADMAP.md`](ROADMAP.md)):
+
+- **That Bitstamp checks the permission before the request itself.** If it does not, it answers
+  with another error, and the app refuses the key even though it is correct. So if your key has
+  only User transactions on and is still refused, the key may not be at fault.
+- **That one withdrawal permission covers all coins.** Only a BTC withdrawal is tried. If
+  Bitstamp has a permission per coin, the check does not see the others, so make sure yourself
+  that all withdrawals are off.
 
 ## Fetching prices
 

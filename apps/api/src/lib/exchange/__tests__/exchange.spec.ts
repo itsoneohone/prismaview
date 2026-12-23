@@ -789,9 +789,11 @@ describe('Exchanges', () => {
       });
 
       expect(error.getStatus()).toBe(403);
-      expect(error.message.match(/"[^"]+"/g)).toEqual(
-        Object.values(bitstampMustFail).map((name) => `"${name}"`),
-      );
+      // The last one is the section of the README that the message points to
+      expect(error.message.match(/"[^"]+"/g)).toEqual([
+        ...Object.values(bitstampMustFail).map((name) => `"${name}"`),
+        '"Exchange key permissions"',
+      ]);
     });
 
     const outages: [string, Answer][] = [

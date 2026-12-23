@@ -128,8 +128,10 @@ Found by reading the code, not by running it. Most important first.
 ### Exchange keys: we read trades and nothing else (December 2026)
 
 The promise to users: the app uses their exchange key only to read their trades. The code
-keeps it, and the checks on a new Kraken or Binance key now test it (the first two items and
-the Binance one). The Bitstamp check is built too, but not yet confirmed with real keys.
+keeps it: each exchange has a list of the requests the app may make, and a key that is found to
+do more is refused when it is added, and again before each order sync (Kraken only today). The
+Kraken and Bitstamp checks still have to be tried with real keys (see Check), and the Bitstamp
+item stays open until then. `README.md` tells users which permissions to turn on.
 Kraken's permissions below are as its API docs name them (docs.kraken.com, each endpoint's
 "API Key Permissions Required" line, read 2026-12-23). Most important first.
 
@@ -254,13 +256,15 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       - a unit test covers it.
 
       Now both answer that 502; the log names the error's class and code, not its text.
-- [ ] **Tell users which permissions to turn on.** Today they find out from a 403.
+- [x] **Tell users which permissions to turn on.** Today they find out from a 403.
 
       Done when:
       - `README.md` has a section on adding a Kraken key: turn on "Query closed orders &
         trades" only, everything else off; and restrict the key to the server's IP address,
         as Kraken's key guide recommends;
       - the 403s from the key checks point to that section.
+
+      Now "Exchange key permissions" in `README.md` covers all three exchanges; each 403 names it.
 
 ## Check
 

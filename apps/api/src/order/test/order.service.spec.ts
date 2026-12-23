@@ -411,19 +411,19 @@ describe('OrderService', () => {
           'a wrong key',
           { status: 'wrongKey' },
           ForbiddenException,
-          'The exchange did not accept the provided API key and secret.',
+          'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
         ],
         [
           'a key that cannot read trades',
           { status: 'cannotReadTrades', permission: 'Query closed orders' },
           ForbiddenException,
-          'The provided API key cannot read your trades. Turn on this permission: "Query closed orders".',
+          'The provided API key cannot read your trades. Turn on this permission: "Query closed orders". See "Exchange key permissions" in the README.',
         ],
         [
           'a key that can do more',
           { status: 'tooBroad', permissions: ['Query Funds', 'Withdraw'] },
           ForbiddenException,
-          'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds", "Withdraw".',
+          'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds", "Withdraw". See "Exchange key permissions" in the README.',
         ],
         [
           'an exchange that cannot be reached',
