@@ -220,7 +220,8 @@ export class OrderService {
       // newest stored order was opened.
       // Limit: older gaps stay. There can be one after a RANGE sync over a later period, for
       // orders that earlier versions of RECENT missed, or if the date of a stored order was
-      // edited. One ALL sync repairs them.
+      // edited. One ALL sync repairs them, but an edited date that is in the future must first be
+      // corrected: ALL leaves it as it is, and while it is in the future, RECENT finds nothing.
       const lastOrder = await this.prisma.order.findFirst({
         where: { userId, accessKeyId: accessKey.id },
         orderBy: {

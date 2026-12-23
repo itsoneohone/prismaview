@@ -293,8 +293,9 @@ its docs give it (see Check); none of this was run against Kraken.
       Done when:
       - the time between calls suits a Starter key, counting a `ClosedOrders` call as 2 and
         the calls of the key check just before;
-      - a rate-limit error is retried after a wait, a limited number of times; then the sync
-        fails;
+      - a rate-limit error on a page of orders is retried after a wait, a limited number of
+        times, and then the sync fails; one while the markets load fails it at once with a 503,
+        as those are public requests, which do not count against the key;
       - unit tests cover a retry that succeeds and retries that run out.
 
       Now `KrakenPacer` spaces the calls for a Starter key and retries 2 times a page, 4 a sync.
@@ -307,7 +308,9 @@ its docs give it (see Check); none of this was run against Kraken.
 
       Done when:
       - the sync selects orders by their close time (`closetime: close`), and RECENT starts
-        where no order closed since the last sync can be left out;
+        where no order closed since the last sync can be left out, unless the user changed the
+        date of a stored order, which one `ALL` sync repairs (after the date is corrected, if
+        it is in the future);
       - ALL asks for the whole history up to now, and skips the orders already stored;
       - a sync that fails part of the way does not make a later RECENT sync miss the rest
         (pages come most recent first);
@@ -323,7 +326,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - a rate limit that outlasts the retries answers 503;
       - no response carries ccxt's text, and unit tests cover each case.
 
-      Now `throwSyncFailureAnswer` answers 403, 502 or 503; only an unknown error is a 500.
+      Now `throwSyncFailureAnswer` answers a failed fetch with 403, 502 or 503, and it is a
+      500 only if the error is of none of these kinds.
 - [x] **The sync also waits after the last page.** The delay follows every page.
 
       Done when:
@@ -340,7 +344,8 @@ its docs give it (see Check); none of this was run against Kraken.
         `error` array, using the key check's own code;
       - a unit test covers an error on the first page, on a later page and on the markets.
 
-      Now every answer goes through `throwIfRefused`, and one failure fails the whole sync.
+      Now every answer goes through `throwIfRefused`. A failure fails the whole sync, but a
+      page refused for the rate limit is first asked for again.
 - [x] **A dropped connection inside a compressed answer hangs the sync.** ccxt reads the body
       through a decompressor that never learns the connection is gone, and the timeout has been
       cleared by then. Seen offline with gzip: the call neither returns nor fails. No uncaught
@@ -369,7 +374,8 @@ its docs give it (see Check); none of this was run against Kraken.
       Done when:
       - a `filled` of 0 is stored as 0, and a unit test covers a cancelled order with no fill.
 
-      Now every amount is stored as reported, 0 included; one with no value is never guessed.
+      Now amounts are stored as reported, 0 included, and never guessed. A price that is an
+      offset is not stored (see the last entry here).
 - [x] **A cancelled market order with no fill fails the whole sync.** It has no price (none
       was ordered and there is no average), ccxt leaves `price` and `cost` undefined, and the
       database requires both, so no order of the batch is saved.
@@ -388,7 +394,7 @@ its docs give it (see Check); none of this was run against Kraken.
         unit test covers it;
       - the schema holds Kraken's order types, and each order is stored with its own.
 
-      Parked: storing the real type needs a schema change; until then each case is logged.
+      Parked: needs a schema change. Logged meanwhile, but not a type ccxt calls market or limit.
 - [x] **One order the mapper cannot map fails the whole sync.** An unknown pair, for example,
       makes `getTickerSymbols` throw.
 
@@ -402,8 +408,8 @@ its docs give it (see Check); none of this was run against Kraken.
       first second.
 
       Done when:
-      - `start` and `end` are whole seconds, and an order opened or closed in the first or
-        last second of a RANGE is included;
+      - `start` and `end` are whole seconds, and an order closed in the first or last second
+        of a RANGE is included;
       - unit tests check the values sent.
 
       Now `start` is rounded down, less 1 second, and `end` up; RANGE goes by close time only.
@@ -411,10 +417,12 @@ its docs give it (see Check); none of this was run against Kraken.
       to the logger, with whatever it holds of the request and the answer.
 
       Done when:
-      - the log names the error's class and code, as the key check's does, and not its text;
+      - for a ccxt error and for any failed fetch, the log names the class and code, as the key
+        check's does, and not the text; a mapper or database error is logged with its message
+        and stack, to find the fault;
       - a unit test covers it.
 
-      Now `KrakenExchange` and `OrderService` log only the classes and codes (`describeError`).
+      Now a failed fetch logs only classes and codes; a mapper or database error, its text too.
 - [x] **A trailing order's offset is stored as its price.** Kraken describes the price of a
       `trailing-stop` or `trailing-stop-limit` order as an offset from the market, such as
       `+50.0` or `+5.0000%`. ccxt makes the plain number 50 of the first and gives it as the
@@ -424,7 +432,8 @@ its docs give it (see Check); none of this was run against Kraken.
       Done when:
       - an offset, absolute or in percent, is never stored as a price: an order with a fill
         gets its average fill price, and one with no fill is left out and logged;
-      - orders with an ordinary price are stored as before;
+      - limit and market orders with an ordinary price get the same price as before; a filled
+        order of a type with no match, such as `iceberg`, now gets its average fill price;
       - unit tests with ccxt's own parser cover both types, filled, partly filled and
         cancelled with no fill, and a limit and a market order.
 
@@ -487,9 +496,13 @@ its docs give it (see Check); none of this was run against Kraken.
 - [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
       `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
       ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
-      out both `limitprice` and `price` on a `trailing-stop-limit` with percent prices? ccxt's
-      parser then throws and the whole sync fails (seen only offline, with a made-up order).
-      Record the outcome here.
+      out both `limitprice` and `price` on an order whose `descr.price` and `descr.price2` are
+      both in percent, such as a `trailing-stop-limit`? ccxt's parser then throws, whatever the
+      order type, and the whole sync fails (seen only offline, with made-up orders).
+      It also throws, filled or not, on an order of any type whose `descr.price` starts with
+      `#` and is not in percent, and on a stop-loss or take-profit type, `-limit` or not, whose
+      `descr.price2` is in percent or starts with `#` (also only offline). Does Kraken report
+      closed orders that way? Record the outcome here.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.

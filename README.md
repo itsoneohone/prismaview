@@ -208,7 +208,9 @@ Each mode goes by the time an order was closed, and skips the orders that are al
 - **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
   now. If there is none, it fetches everything. It does not fill older gaps, which you can have
   after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
-  after you changed the date of a stored order. One `ALL` sync repairs them.
+  after you changed the date of a stored order. One `ALL` sync repairs them, but if the changed
+  date is in the future, correct it first, so that it is no longer in the future. `ALL` leaves the
+  date of a stored order as it is, and while that date is in the future, `RECENT` finds nothing.
 - **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
   that period but closed after it is not included. A date without a time means midnight UTC at the
   start of that day, so to include the whole of the last day, give the day after it as `endDate`.
@@ -219,6 +221,10 @@ you have deleted, if it was closed in the period fetched. `ALL` brings back ever
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
 is left out, and the server's log gives its id and the reason. It is not remembered, so every sync
 that covers its period logs it again. It is not in the answer, neither as saved nor as skipped.
+
+Kraken gives the price of a trailing order as an offset from the market, which is never stored as
+the price. Such an order is stored with the average price it was filled at, and one with no fill
+is left out.
 
 `POST /order/sync` answers 201 with the orders it saved and skipped. If it fails, the answer is
 one of these:
