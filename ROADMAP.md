@@ -415,6 +415,20 @@ its docs give it (see Check); none of this was run against Kraken.
       - a unit test covers it.
 
       Now `KrakenExchange` and `OrderService` log only the classes and codes (`describeError`).
+- [x] **A trailing order's offset is stored as its price.** Kraken describes the price of a
+      `trailing-stop` or `trailing-stop-limit` order as an offset from the market, such as
+      `+50.0` or `+5.0000%`. ccxt makes the plain number 50 of the first and gives it as the
+      order's price, so an order filled at 99.5 can be stored with price 50. ccxt calls a
+      `trailing-stop-limit` simply `limit`, so nothing shows in the log.
+
+      Done when:
+      - an offset, absolute or in percent, is never stored as a price: an order with a fill
+        gets its average fill price, and one with no fill is left out and logged;
+      - orders with an ordinary price are stored as before;
+      - unit tests with ccxt's own parser cover both types, filled, partly filled and
+        cancelled with no fill, and a limit and a market order.
+
+      Now the mapper reads Kraken's raw `descr` to recognise an offset, and never stores it.
 
 ## Check
 
@@ -470,6 +484,12 @@ its docs give it (see Check); none of this was run against Kraken.
 - [ ] **Try cursor paging by hand** (not in CI), once, with a real key that has more than 50
       closed orders: every order comes back once, and the last answer has no next cursor.
       Does Kraken accept 0 as `start`, which an ALL sync sends? Record the outcome here.
+- [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
+      `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
+      ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
+      out both `limitprice` and `price` on a `trailing-stop-limit` with percent prices? ccxt's
+      parser then throws and the whole sync fails (seen only offline, with a made-up order).
+      Record the outcome here.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.

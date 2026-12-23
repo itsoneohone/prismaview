@@ -1306,7 +1306,9 @@ describe('OrderService', () => {
         jest.restoreAllMocks();
       });
 
-      type RawOrder = Partial<ReturnType<typeof krakenOrder>>;
+      type RawOrder = Partial<
+        ReturnType<typeof krakenOrder> & { limitprice: string }
+      >;
       const rawOrder = (
         { descr, ...fields }: Omit<RawOrder, 'descr'> & { descr?: object } = {},
         order = krakenOrder(),
@@ -1483,6 +1485,123 @@ describe('OrderService', () => {
           ]);
         },
       );
+
+      describe('whose price is an offset from the market', () => {
+        const trailing = {
+          'trailing-stop, absolute': ofType('trailing-stop', '+50.0'),
+          'trailing-stop, in percent': ofType('trailing-stop', '+5.0000%'),
+          'trailing-stop-limit, absolute': {
+            ...ofType('trailing-stop-limit', '+50.0'),
+            price2: '-1.0',
+          },
+          'trailing-stop-limit, in percent': {
+            ...ofType('trailing-stop-limit', '+5.0000%'),
+            price2: '-1.0000%',
+          },
+        };
+        const each = Object.entries(trailing);
+        const partFilled = {
+          status: 'canceled',
+          vol_exec: '0.40000000',
+          cost: '39.80000',
+        };
+
+        it.each(each)(
+          'should store a filled one with its average fill price (%s)',
+          async (_name, descr) => {
+            const { stored } = await sync({
+              FULL: rawOrder({ descr, price: '99.5' }),
+              PARTIAL: rawOrder({ ...partFilled, descr, price: '99.5' }),
+              // Not the limit price either: it is not what the order was filled at
+              LIMIT: rawOrder({ descr, price: '99.5', limitprice: '120.0' }),
+            });
+
+            expect(
+              stored.map(({ orderId, filled, price, cost }) => ({
+                orderId,
+                filled,
+                price,
+                cost,
+              })),
+            ).toEqual([
+              { orderId: 'FULL', filled: 1, price: 99.5, cost: 99.5 },
+              { orderId: 'PARTIAL', filled: 0.4, price: 99.5, cost: 39.8 },
+              { orderId: 'LIMIT', filled: 1, price: 99.5, cost: 99.5 },
+            ]);
+          },
+        );
+
+        it.each(each)(
+          'should leave out and log a cancelled one with no fill (%s)',
+          async (_name, descr) => {
+            const { stored, warnings } = await sync({
+              'O-1': rawOrder({ ...noFill, descr }),
+              // A `limitprice` does not prove that a limit order was ever placed
+              'O-2': rawOrder({ ...noFill, descr, limitprice: '120.0' }),
+              LAST: rawOrder(),
+            });
+
+            expect(stored.map((o) => o.orderId)).toEqual(['LAST']);
+            expect(warnings).toEqual([
+              'Order "O-1" is not saved: it has no price',
+              'Order "O-2" is not saved: it has no price',
+            ]);
+          },
+        );
+
+        it('should look at the limit price of a stop-loss-limit order, not at its trigger price', async () => {
+          const type = ofType('stop-loss-limit', '+5.0');
+          const { stored, warnings } = await sync({
+            LIMIT: rawOrder({ ...noFill, descr: { ...type, price2: '90.0' } }),
+            OFFSET: rawOrder({ ...noFill, descr: { ...type, price2: '-2.0' } }),
+            FILLED: rawOrder({
+              descr: { ...type, price2: '+2.0' },
+              price: '99.5',
+            }),
+          });
+
+          expect(stored.map(({ orderId, price }) => [orderId, price])).toEqual([
+            ['LIMIT', 90],
+            ['FILLED', 99.5],
+          ]);
+          expect(warnings).toEqual([
+            'Order "OFFSET" is not saved: it has no price',
+          ]);
+        });
+      });
+
+      it('should store a limit order with its limit price, and a market order with its average fill price', async () => {
+        const { stored, warnings } = await sync({
+          LIMIT: rawOrder({ price: '99.5' }),
+          MARKET: rawOrder({ descr: ofType('market'), price: '99.5' }),
+        });
+
+        expect(
+          stored.map(({ orderId, type, filled, price, cost }) => ({
+            orderId,
+            type,
+            filled,
+            price,
+            cost,
+          })),
+        ).toEqual([
+          {
+            orderId: 'LIMIT',
+            type: 'LIMIT',
+            filled: 1,
+            price: 100,
+            cost: 99.5,
+          },
+          {
+            orderId: 'MARKET',
+            type: 'MARKET',
+            filled: 1,
+            price: 99.5,
+            cost: 99.5,
+          },
+        ]);
+        expect(warnings).toEqual([]);
+      });
 
       it('should not log the type of limit and market orders', async () => {
         const { stored, warnings } = await sync({

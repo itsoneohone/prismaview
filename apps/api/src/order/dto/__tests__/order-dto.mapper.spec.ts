@@ -317,6 +317,17 @@ describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
     );
   });
 
+  it.each([
+    ['no raw answer', undefined],
+    [
+      'a raw answer with no `descr`',
+      { price: '+50', ordertype: 'trailing-stop' },
+    ],
+    ['a `descr` that is a text', { descr: 'trailing-stop +50' }],
+  ])('keeps the price of an order with %s', (_, info) => {
+    expect(map({ info, price: 50, average: 99.5 }).price).toBe(50);
+  });
+
   it.each<[object, string]>([
     [{ filled: undefined }, 'it has no filled amount'],
     [{ cost: undefined }, 'it has no cost'],

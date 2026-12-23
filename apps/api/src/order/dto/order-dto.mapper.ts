@@ -93,7 +93,8 @@ export function toUpdateOrderDbDto(
 
 /**
  * An order of an exchange that cannot be stored. The message is the reason, which the order
- * sync logs: it is in our own words and holds nothing else of the order.
+ * sync logs: it is in our own words. The only value of the order it can hold is the status, as
+ * ccxt gives it, if that has no match.
  */
 export class UnmappableOrderError extends Error {}
 
@@ -135,10 +136,31 @@ const requireTickerSymbols = (symbol: unknown) => {
 };
 
 /**
+ * Whether Kraken describes the price of this order as an offset from the market, such as "+50.0"
+ * or "+5.0000%". ccxt drops the sign and gives 50 as the order's price.
+ *
+ * It goes by `info`, the raw answer. ccxt takes the price of the stop-loss and take-profit types
+ * from `descr.price2` (their `descr.price` is the trigger), and of all others from `descr.price`.
+ * The price of a trailing order is always an offset. Of the exchanges here, only
+ * Kraken's raw orders have a `descr`, so this is false for the others.
+ */
+const isPriceAnOffset = (info: any): boolean => {
+  const { ordertype, price, price2 } = info?.descr ?? {};
+  const type = String(ordertype);
+  if (type.startsWith('trailing-stop')) {
+    return true;
+  }
+  const reported = /^(stop-loss|take-profit)/.test(type) ? price2 : price;
+  return typeof reported === 'string' && /^[+#-]|%$/.test(reported);
+};
+
+/**
  * Prepare an Order DTO using a ccxt order object
  *
  * - Amounts are stored as reported, and 0 is a reported amount: a cancelled order with no fill
  *   has `filled` 0.
+ * - A price that is an offset from the market (see `isPriceAnOffset`) is never stored: such an
+ *   order has its average fill price, or no price if it has no fill.
  * - An order with no fee (no `fee`, or a `fee` without a `cost`) gets a `null` fee.
  * - A type with no matching OrderTypeEnum value becomes MARKET (see `toOrderType`).
  * - An order that lacks what the database requires, or whose values it cannot hold, is refused
@@ -173,12 +195,15 @@ export const ccxtToCreateOrderDbDto = (
   const type = toOrderType(ccxtOrder.type);
   const filled = requireAmount(ccxtOrder.filled, 'filled amount');
   // ccxt gives a filled market order its average as the price, but not a filled order of a
-  // type it passes through: that one has no price, or the offset of a trailing stop. So the
-  // average comes first for those, and for the others only if there is no price.
+  // type it passes through. So the average comes first for those, and for the others only if
+  // there is no price.
   const average = filled > 0 ? ccxtOrder.average : undefined;
-  const price = type
-    ? (ccxtOrder.price ?? average)
-    : (average ?? ccxtOrder.price);
+  // With an offset, ccxt's price is the offset or Kraken's `limitprice`. Neither is used: in
+  // ccxt's sample of an open trailing stop, `limitprice` is set though no limit was ordered.
+  const orderPrice = isPriceAnOffset(ccxtOrder.info)
+    ? undefined
+    : ccxtOrder.price;
+  const price = type ? (orderPrice ?? average) : (average ?? orderPrice);
   const fee = ccxtOrder.fee?.cost ?? null;
 
   return {
