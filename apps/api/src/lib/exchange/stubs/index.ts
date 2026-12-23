@@ -1,7 +1,10 @@
 import { Exchange } from 'ccxt';
 
-/** What a faked exchange does with one request: it answers, or rejects as the network would */
-export type FakeAnswer = () => Promise<Response>;
+/**
+ * What a faked exchange does with one request: it answers, or rejects as the network would.
+ * It may look at the `params` of the request (see `FakeRequest`)
+ */
+export type FakeAnswer = (params?: Record<string, string>) => Promise<Response>;
 
 /** A request as it reached the faked network */
 export interface FakeRequest {
@@ -65,7 +68,7 @@ export function fakeNetwork(
       if (!answer) {
         throw new Error(`No answer for request ${earlier + 1} to ${endpoint}`);
       }
-      return answer();
+      return answer(params);
     },
   });
   return requests;
@@ -98,12 +101,12 @@ export const krakenMarketAnswers = {
 };
 
 /** A closed order as Kraken's API gives it. Its id is the key it is listed under */
-export const krakenOrder = (opentm = 1700000000) => ({
+export const krakenOrder = (opentm = 1700000000, closetm = opentm + 60) => ({
   refid: null,
   userref: null,
   status: 'closed',
   opentm,
-  closetm: opentm + 60,
+  closetm,
   descr: {
     pair: 'XBTUSD',
     type: 'buy',
@@ -142,3 +145,43 @@ export const krakenOrdersPage = (
     ...rest,
   },
 });
+
+/**
+ * Kraken's `ClosedOrders` for an account with these orders. It gives only those in the period
+ * asked for, by the rules of Kraken's docs, most recent first and with a cursor to the next page:
+ * - `start` is exclusive and `end` inclusive;
+ * - `closetime` says which times they are compared with. Without it, that is `both`.
+ *
+ * @param orders Order id => its open and close times, in seconds
+ */
+export const krakenAccount =
+  (
+    orders: Record<string, { opentm: number; closetm: number }>,
+    pageSize = 50,
+  ): FakeAnswer =>
+  async ({ start, end, closetime = 'both', cursor }) => {
+    const found = Object.entries(orders)
+      .filter(([, { opentm, closetm }]) => {
+        const from = closetime === 'close' ? closetm : opentm;
+        const to = closetime === 'open' ? opentm : closetm;
+        return Number(start) < from && to <= Number(end);
+      })
+      .sort(([, a], [, b]) => b.closetm - a.closetm);
+    const first = Number(cursor?.replace('after-', '') ?? 0);
+    const next = first + pageSize;
+    return jsonAnswer({
+      error: [],
+      result: {
+        closed: Object.fromEntries(
+          found
+            .slice(first, next)
+            .map(([id, { opentm, closetm }]) => [
+              id,
+              krakenOrder(opentm, closetm),
+            ]),
+        ),
+        count: found.length,
+        ...(next < found.length && { cursor: { next: `after-${next}` } }),
+      },
+    })();
+  };

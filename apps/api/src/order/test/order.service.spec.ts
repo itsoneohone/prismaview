@@ -44,6 +44,7 @@ import {
   FakeAnswer,
   fakeNetwork,
   jsonAnswer,
+  krakenAccount,
   krakenMarketAnswers,
   krakenOrdersPage,
 } from '@lib/exchange/stubs';
@@ -372,6 +373,360 @@ describe('OrderService', () => {
           expect(startDate.toISOString()).toBe('1970-01-01T00:00:00.000Z');
         },
       );
+
+      it('hands the dates of a RANGE to the exchange class as they are', async () => {
+        const dates = [
+          new Date('2024-01-01T00:00:00.250Z'),
+          new Date('2024-02-01T00:00:00.750Z'),
+        ];
+
+        await service.syncOrders(
+          userId,
+          accessKey(secretCipher.encrypt(plainSecret)),
+          SyncMode.RANGE,
+          ...dates,
+        );
+
+        // The rounding is for Kraken, so it is not done here
+        expect(exchangeSyncOrders.mock.calls).toEqual([dates]);
+      });
+    });
+
+    // The real Kraken client on a faked network, which applies Kraken's rules for a period
+    describe('the period of each mode', () => {
+      const secret = Buffer.from(plainSecret).toString('base64');
+      const now = '2024-03-01T12:00:00.250Z';
+      // `now`, rounded up
+      const nowSent = '1709294401';
+      const seconds = (time: string) => new Date(time).getTime() / 1000;
+
+      type StoredOrder = {
+        userId: number;
+        accessKeyId: number;
+        orderId: string;
+        datetime: Date;
+      };
+      const storedOrder = (
+        orderId: string,
+        datetime: string,
+        owner: Partial<StoredOrder> = {},
+      ): StoredOrder => ({
+        userId,
+        accessKeyId: 7,
+        orderId,
+        datetime: new Date(datetime),
+        ...owner,
+      });
+      const oldest = storedOrder('OLDEST', '2024-01-10T00:00:00.000Z');
+      const newest = storedOrder('NEWEST', '2024-02-10T10:00:00.703Z');
+      // The open time of `newest`, rounded down, minus 1
+      const newestSent = '1707559199';
+
+      beforeEach(() => {
+        jest.useFakeTimers({
+          now: new Date(now),
+          doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+        });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      /** Answer the queries of a sync from these rows, by what each query asks for */
+      const store = (rows: StoredOrder[]) => {
+        prisma.order.findFirst.mockImplementation((({ where, orderBy }) => {
+          const sign = orderBy.datetime === 'desc' ? -1 : 1;
+          const [first = null] = rows
+            .filter((row) =>
+              Object.entries(where).every(([field, v]) => row[field] === v),
+            )
+            .sort(
+              (a, b) => sign * (a.datetime.getTime() - b.datetime.getTime()),
+            );
+          return Promise.resolve(first);
+        }) as any);
+        prisma.order.findMany.mockImplementation((({ where }) =>
+          Promise.resolve(
+            rows.filter(
+              (row) =>
+                row.userId === where.userId &&
+                where.orderId.in.includes(row.orderId),
+            ),
+          )) as any);
+        prisma.order.createManyAndReturn.mockImplementation((({ data }) =>
+          Promise.resolve(data)) as any);
+      };
+
+      /**
+       * Sync an account that has these orders.
+       *
+       * @param account Order id => its open and close times
+       * @returns The orders saved and skipped, and the period of each page asked for
+       */
+      const sync = async (
+        syncMode: SyncMode,
+        {
+          stored = [],
+          account = {},
+          dates = [],
+          pageSize,
+        }: {
+          stored?: StoredOrder[];
+          account?: Record<string, [string, string]>;
+          dates?: string[];
+          pageSize?: number;
+        },
+      ) => {
+        store(stored);
+        const client = new KrakenExchange({
+          userId,
+          accessKeyId: 7,
+          exchange: ExchangeNameEnum.KRAKEN,
+          key: 'the-exchange-key',
+          secret,
+        });
+        const denied = jsonAnswer({ error: ['EGeneral:Permission denied'] });
+        const requests = fakeNetwork(client.exchange, {
+          ...krakenMarketAnswers,
+          Balance: denied,
+          CancelOrder: denied,
+          Ledgers: denied,
+          WithdrawStatus: denied,
+          ClosedOrders: krakenAccount(
+            Object.fromEntries(
+              Object.entries(account).map(([id, [opened, closed]]) => [
+                id,
+                { opentm: seconds(opened), closetm: seconds(closed) },
+              ]),
+            ),
+            pageSize,
+          ),
+        });
+        createSpy.mockReturnValue(client);
+
+        const [startDate, endDate] = dates.map((date) => new Date(date));
+        const { saved, skipped } = await lastValueFrom(
+          await service.syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(secret)),
+            syncMode,
+            startDate,
+            endDate,
+          ),
+        );
+        const [keyCheck, ...pages] = requests
+          .filter((r) => r.endpoint === 'ClosedOrders')
+          .map((r) => r.params);
+        // The key check's own request, which stays as it is
+        expect(keyCheck).toEqual({ start: '1262304000', end: '1262304001' });
+        return {
+          saved: saved.orders.sort(),
+          skipped: skipped.orders.sort(),
+          periods: pages.map(({ start, end, closetime }) => ({
+            start,
+            end,
+            closetime,
+          })),
+        };
+      };
+
+      const range = ['2024-01-15T00:00:00.000Z', '2024-01-20T00:00:00.000Z'];
+      const rangeSent = { start: '1705276799', end: '1705708800' };
+
+      it.each([
+        [SyncMode.ALL, 'nothing', [], { start: '0', end: nowSent }],
+        [
+          SyncMode.ALL,
+          'orders',
+          [oldest, newest],
+          { start: '0', end: nowSent },
+        ],
+        [SyncMode.RECENT, 'nothing', [], { start: '0', end: nowSent }],
+        [
+          SyncMode.RECENT,
+          'orders',
+          [oldest, newest],
+          { start: newestSent, end: nowSent },
+        ],
+        [SyncMode.RANGE, 'nothing', [], rangeSent],
+        [SyncMode.RANGE, 'orders', [oldest, newest], rangeSent],
+      ])(
+        'should ask for the period of %s by close time, with %s stored',
+        async (syncMode, _name, stored, period) => {
+          const { periods } = await sync(syncMode, { stored, dates: range });
+
+          expect(periods).toEqual([{ ...period, closetime: 'close' }]);
+
+          // Only RANGE needs the dates; the others ignore them
+          if (syncMode !== SyncMode.RANGE) {
+            const withoutDates = await sync(syncMode, { stored });
+
+            expect(withoutDates.periods).toEqual(periods);
+          }
+        },
+      );
+
+      it.each([
+        [SyncMode.ALL, { start: '0', end: nowSent }],
+        [SyncMode.RECENT, { start: newestSent, end: nowSent }],
+        [SyncMode.RANGE, { start: '1707523199', end: '1709251200' }],
+      ])(
+        'should ask for the same period on every page of %s',
+        async (syncMode, period) => {
+          const { saved, periods } = await sync(syncMode, {
+            stored: [newest],
+            account: {
+              A: ['2024-02-11T00:00:00Z', '2024-02-12T00:00:00Z'],
+              B: ['2024-02-13T00:00:00Z', '2024-02-14T00:00:00Z'],
+              C: ['2024-02-15T00:00:00Z', '2024-02-16T00:00:00Z'],
+            },
+            dates: ['2024-02-10T00:00:00Z', '2024-03-01T00:00:00Z'],
+            pageSize: 1,
+          });
+
+          expect(saved).toEqual(['A', 'B', 'C']);
+          expect(periods).toEqual(
+            Array(3).fill({ ...period, closetime: 'close' }),
+          );
+        },
+      );
+
+      // Opened before the newest stored order, and closed after it
+      it.each([SyncMode.RECENT, SyncMode.ALL])(
+        'should fetch and save with %s an order that was still open at the last sync, and skip the stored one',
+        async (syncMode) => {
+          const { saved, skipped, periods } = await sync(syncMode, {
+            stored: [newest],
+            account: {
+              NEWEST: ['2024-02-10T10:00:00.703Z', '2024-02-10T11:00:00Z'],
+              'LONG-OPEN': ['2024-02-01T00:00:00Z', '2024-02-20T00:00:00Z'],
+            },
+          });
+
+          // What makes Kraken give the order: with `both`, its open time would leave it out
+          expect(periods).toEqual([
+            {
+              start: syncMode === SyncMode.ALL ? '0' : newestSent,
+              end: nowSent,
+              closetime: 'close',
+            },
+          ]);
+          expect(saved).toEqual(['LONG-OPEN']);
+          expect(skipped).toEqual(['NEWEST']);
+        },
+      );
+
+      it('should recover with ALL, but not with RECENT, an order missed between the stored ones', async () => {
+        const stored = [oldest, newest];
+        const account: Record<string, [string, string]> = {
+          MISSED: ['2024-01-20T00:00:00Z', '2024-01-21T00:00:00Z'],
+        };
+
+        expect(
+          (await sync(SyncMode.RECENT, { stored, account })).saved,
+        ).toEqual([]);
+        expect((await sync(SyncMode.ALL, { stored, account })).saved).toEqual([
+          'MISSED',
+        ]);
+      });
+
+      it('should include with RECENT an order closed in the second that the newest one was opened in', async () => {
+        const { saved } = await sync(SyncMode.RECENT, {
+          stored: [newest],
+          account: {
+            'SAME-SECOND': ['2024-02-09T00:00:00Z', '2024-02-10T10:00:00Z'],
+            'SECOND-BEFORE': ['2024-02-09T00:00:00Z', '2024-02-10T09:59:59Z'],
+          },
+        });
+
+        expect(saved).toEqual(['SAME-SECOND']);
+      });
+
+      it('should start RECENT at the newest order of this user and this key', async () => {
+        const later = '2024-02-25T00:00:00.000Z';
+        const { periods } = await sync(SyncMode.RECENT, {
+          stored: [
+            storedOrder('OTHER-USER', later, { userId: userId + 1 }),
+            storedOrder('OTHER-KEY', later, { accessKeyId: 8 }),
+            storedOrder('BY-HAND', later, { accessKeyId: null }),
+            oldest,
+            newest,
+          ],
+        });
+
+        expect(periods).toEqual([
+          { start: newestSent, end: nowSent, closetime: 'close' },
+        ]);
+      });
+
+      it('should hold the start of RECENT at now if the newest order is dated in the future', async () => {
+        const { periods } = await sync(SyncMode.RECENT, {
+          stored: [storedOrder('EDITED', '2030-01-01T00:00:00.000Z')],
+        });
+
+        expect(periods).toEqual([
+          { start: nowSent, end: nowSent, closetime: 'close' },
+        ]);
+      });
+
+      it('should give with RANGE the orders closed from its first to its last second', async () => {
+        const { saved } = await sync(SyncMode.RANGE, {
+          dates: range,
+          account: {
+            'CLOSED-BEFORE': ['2024-01-14T00:00:00Z', '2024-01-14T23:59:59Z'],
+            'AT-START': ['2024-01-14T00:00:00Z', '2024-01-15T00:00:00Z'],
+            INSIDE: ['2024-01-16T00:00:00Z', '2024-01-17T00:00:00Z'],
+            'OPENED-BEFORE': ['2024-01-01T00:00:00Z', '2024-01-17T00:00:00Z'],
+            'AT-END': ['2024-01-19T00:00:00Z', '2024-01-20T00:00:00Z'],
+            'CLOSED-AFTER': ['2024-01-19T00:00:00Z', '2024-01-20T00:00:01Z'],
+          },
+        });
+
+        expect(saved).toEqual([
+          'AT-END',
+          'AT-START',
+          'INSIDE',
+          'OPENED-BEFORE',
+        ]);
+      });
+
+      it.each([
+        [
+          'fractions of a second',
+          ['2024-01-15T00:00:00.400Z', '2024-01-20T00:00:00.400Z'],
+          { start: '1705276799', end: '1705708801' },
+        ],
+        [
+          'an end in the future',
+          ['2024-01-15T00:00:00.000Z', '2030-01-01T00:00:00.000Z'],
+          { start: '1705276799', end: '1893456000' },
+        ],
+        [
+          'a start equal to the end',
+          ['2024-01-15T00:00:00.000Z', '2024-01-15T00:00:00.000Z'],
+          { start: '1705276799', end: '1705276800' },
+        ],
+      ])('should accept a RANGE with %s', async (_name, dates, period) => {
+        const { periods } = await sync(SyncMode.RANGE, { dates });
+
+        expect(periods).toEqual([{ ...period, closetime: 'close' }]);
+      });
+
+      it.each([
+        ['no start', undefined, new Date(range[1])],
+        ['no end', new Date(range[0]), undefined],
+        ['a start after its end', new Date(range[1]), new Date(range[0])],
+      ])('should refuse a RANGE with %s', async (_name, startDate, endDate) => {
+        await expect(
+          service.syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(secret)),
+            SyncMode.RANGE,
+            startDate,
+            endDate,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
     });
 
     describe('key check', () => {

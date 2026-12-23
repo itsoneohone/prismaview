@@ -20,6 +20,32 @@ import { FetchDirection } from '@/shared/constants/price';
 // One second in January 2010, before Kraken existed: no account has orders in it
 const NO_ORDERS_WINDOW = { start: 1262304000, end: 1262304001 };
 
+/** The period of a sync, as `ClosedOrders` takes it */
+interface ClosedOrdersWindow {
+  start: number;
+  end: number;
+  closetime: 'close';
+}
+
+/**
+ * Give the parameters that make Kraken return every order closed from one time to another, both
+ * included.
+ *
+ * - `closetime: 'close'` compares only the close time: start < closetm <= end. The default,
+ *   `both`, also wants the order opened after `start`, so it leaves out an order that was opened
+ *   before the period and closed in it.
+ * - Whole seconds are sent, as Kraken's docs do not say how it compares fractions. Both are
+ *   rounded outwards, so the period can be up to a second longer at each end, never shorter.
+ * - `start` is one second less, as Kraken leaves out the start itself. It is never below 0.
+ * - `start` is never after `end`. It would be if a stored order, where a RECENT sync starts, was
+ *   given a date in the future.
+ */
+const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
+  const end = Math.max(0, Math.ceil(to.getTime() / 1000));
+  const start = Math.max(0, Math.floor(from.getTime() / 1000) - 1);
+  return { start: Math.min(start, end), end, closetime: 'close' };
+};
+
 const GuardedKraken = guardClient(kraken, KRAKEN_CALLS);
 
 export class KrakenExchange extends BaseExchange {
@@ -193,7 +219,7 @@ export class KrakenExchange extends BaseExchange {
    * is the last page
    */
   private async readClosedOrdersPage(
-    window: { start: number; end: number },
+    window: ClosedOrdersWindow,
     cursor?: string,
   ): Promise<{ orders: Order[]; nextCursor?: string }> {
     // https://docs.kraken.com/api/docs/rest-api/get-closed-orders
@@ -226,10 +252,7 @@ export class KrakenExchange extends BaseExchange {
     endDateObj: Date,
     pacer: KrakenPacer,
   ) {
-    const window = {
-      start: startDateObj.getTime() / 1000,
-      end: endDateObj.getTime() / 1000,
-    };
+    const window = closedOrdersWindow(startDateObj, endDateObj);
     const orders: Order[] = [];
     const usedCursors = new Set<string>();
     let cursor: string | undefined;
@@ -269,9 +292,11 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Fetch the closed orders of a user in a window of time, all of them or none: a failure
-   * of a request fails the sync, with ccxt's own error. Only a page that Kraken refuses for its
-   * rate limit is asked for again, a limited number of times (see `KrakenPacer`).
+   * Fetch the orders of a user that were closed in a window of time (see `closedOrdersWindow`),
+   * all of them or none: a failure of a request fails the sync, with ccxt's own error. Only a
+   * page that Kraken refuses for its rate limit is asked for again, a limited number of times
+   * (see `KrakenPacer`). The pacing makes a long window slow: about 6 seconds per page of 50
+   * orders after the first pages.
    *
    * The requests are made when the Observable is subscribed to. The markets and every page are
    * read with the strict handling of the key check (see `withStrictAnswers`).

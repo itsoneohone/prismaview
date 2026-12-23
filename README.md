@@ -199,6 +199,23 @@ What the check can answer:
 
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
+`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
+Each mode goes by the time an order was closed, and skips the orders that are already stored:
+
+- **`ALL`:** every closed order, up to now. Use it for the first sync, and to repair gaps. It
+  takes long on a large account: about 6 seconds for every 50 orders after the first pages, and
+  the request stays open until it ends.
+- **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
+  now. If there is none, it fetches everything. It does not fill older gaps, which you can have
+  after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
+  after you changed the date of a stored order. One `ALL` sync repairs them.
+- **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
+  that period but closed after it is not included. A date without a time means midnight UTC at the
+  start of that day, so to include the whole of the last day, give the day after it as `endDate`.
+
+`ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
+you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
+
 `POST /order/sync` answers 201 with the orders it saved and skipped. If it fails, the answer is
 one of these:
 
@@ -207,8 +224,9 @@ one of these:
 - **403 or 502:** as above, from the check before the sync or from the sync itself. Trying again
   can help after a 502, but not after a 403 until you change the key.
 - **503, "The exchange is refusing requests because too many were made. Wait a few minutes, then
-  try again.":** the exchange's rate limit was still reached after the app had waited and
-  retried. If it keeps happening, check that no other program uses this key.
+  try again.":** the exchange's rate limit was reached. While it reads your orders, the app
+  waits and tries again a few times before it answers this; while it loads the exchange's list of
+  markets, it does not. If it keeps happening, check that no other program uses this key.
 - **500:** something else went wrong, and the server's log says what failed. If the message says that
   the secret of the access key cannot be read, delete the key and add it again.
 

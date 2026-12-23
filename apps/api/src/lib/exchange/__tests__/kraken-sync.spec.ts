@@ -44,8 +44,10 @@ const end = new Date('2024-02-01T00:00:00.000Z');
 
 const firstPageParams = {
   trades: 'true',
-  start: '1704067200',
+  // One second before `start`, as Kraken leaves out the start itself
+  start: '1704067199',
   end: '1706745600',
+  closetime: 'close',
   with_cursor: 'true',
 };
 
@@ -92,6 +94,7 @@ describe('KrakenExchange.syncOrders', () => {
     pages: FakeAnswer[],
     others: Record<string, FakeAnswer> = {},
     prepare: (exchange: kraken) => void = () => {},
+    [from, to] = [start, end],
   ) => {
     const client = createClient();
     const { exchange } = client;
@@ -117,7 +120,7 @@ describe('KrakenExchange.syncOrders', () => {
     let orders: any[];
     let error: any;
     try {
-      orders = await lastValueFrom(client.syncOrders(start, end));
+      orders = await lastValueFrom(client.syncOrders(from, to));
     } catch (err) {
       error = err;
     }
@@ -239,6 +242,64 @@ describe('KrakenExchange.syncOrders', () => {
 
       expect(requests).toEqual([]);
     });
+  });
+
+  describe('period', () => {
+    it.each([
+      [
+        'whole seconds',
+        ['2024-01-01T00:00:00.000Z', '2024-02-01T00:00:00.000Z'],
+        ['1704067199', '1706745600'],
+      ],
+      [
+        'the first and last fraction of a second',
+        ['2024-01-01T00:00:00.001Z', '2024-02-01T00:00:00.001Z'],
+        ['1704067199', '1706745601'],
+      ],
+      [
+        'the last fraction of a second',
+        ['2024-01-01T00:00:00.999Z', '2024-02-01T00:00:00.999Z'],
+        ['1704067199', '1706745601'],
+      ],
+      [
+        'one moment',
+        ['2024-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z'],
+        ['1704067199', '1704067200'],
+      ],
+      [
+        'the epoch',
+        ['1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'],
+        ['0', '0'],
+      ],
+      [
+        'the first second after the epoch',
+        ['1970-01-01T00:00:00.500Z', '1970-01-01T00:00:01.000Z'],
+        ['0', '1'],
+      ],
+      [
+        'times before the epoch',
+        ['1960-01-01T00:00:00.000Z', '1965-01-01T00:00:00.000Z'],
+        ['0', '0'],
+      ],
+      [
+        'a start after the end, held at the end',
+        ['2030-01-01T00:00:00.000Z', '2024-01-01T00:00:00.500Z'],
+        ['1704067201', '1704067201'],
+      ],
+    ])(
+      'should send whole seconds that leave nothing out, for %s',
+      async (_name, [from, to], [sentStart, sentEnd]) => {
+        const { pageParams } = await sync(
+          [jsonAnswer(pageOne), jsonAnswer(pageTwo)],
+          {},
+          undefined,
+          [new Date(from), new Date(to)],
+        );
+
+        const params = { ...firstPageParams, start: sentStart, end: sentEnd };
+        expect(pageParams).toEqual([params, { ...params, cursor: 'cursor-2' }]);
+      },
+    );
   });
 
   describe('rate limit', () => {

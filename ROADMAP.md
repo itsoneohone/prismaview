@@ -298,7 +298,7 @@ its docs give it (see Check); none of this was run against Kraken.
       - unit tests cover a retry that succeeds and retries that run out.
 
       Now `KrakenPacer` spaces the calls for a Starter key and retries 2 times a page, 4 a sync.
-- [ ] **The RECENT sync can miss orders.** It starts at the open time of the newest stored
+- [x] **The RECENT sync can miss orders.** It starts at the open time of the newest stored
       order, and Kraken's default `closetime` (`both`) asks for orders opened after `start`
       and closed by `end`. An order opened before that start and closed since is never
       fetched. RANGE leaves out orders opened before its start and closed inside it. ALL has
@@ -312,6 +312,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - a sync that fails part of the way does not make a later RECENT sync miss the rest
         (pages come most recent first);
       - unit tests cover an order opened before the newest stored one and closed after it.
+
+      Now all modes go by close time, and ALL runs to now; a failed sync saves nothing.
 - [x] **Every sync error is a generic 500.** Both `syncOrders` methods rethrow a plain
       `Error`, so the user cannot tell a refused key from an outage or a rate limit.
 
@@ -389,7 +391,7 @@ its docs give it (see Check); none of this was run against Kraken.
       Done when:
       - such an order is left out, its id and the reason are logged, and the rest is saved;
       - a unit test covers it.
-- [ ] **The sync sends times with fractions of a second.** `start` and `end` are
+- [x] **The sync sends times with fractions of a second.** `start` and `end` are
       `getTime() / 1000`, and Kraken's `start` is exclusive, so RANGE can drop an order at its
       first second.
 
@@ -397,6 +399,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - `start` and `end` are whole seconds, and an order opened or closed in the first or
         last second of a RANGE is included;
       - unit tests check the values sent.
+
+      Now `start` is rounded down, less 1 second, and `end` up; RANGE goes by close time only.
 - [x] **The sync logs the whole ccxt error.** Both `catchError` blocks pass the error object
       to the logger, with whatever it holds of the request and the answer.
 
@@ -459,7 +463,7 @@ its docs give it (see Check); none of this was run against Kraken.
       "Kraken order sync".
 - [ ] **Try cursor paging by hand** (not in CI), once, with a real key that has more than 50
       closed orders: every order comes back once, and the last answer has no next cursor.
-      Record the outcome here.
+      Does Kraken accept 0 as `start`, which an ALL sync sends? Record the outcome here.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.

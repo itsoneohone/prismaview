@@ -184,6 +184,9 @@ export class OrderService {
   /**
    * Determine a START and END date depending on the selected syncrhonization mode.
    *
+   * The sync is to fetch the orders closed from START to END, both included. How an exchange
+   * is asked for them is up to its class. ALL and RECENT ignore the dates of the user.
+   *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
@@ -203,37 +206,34 @@ export class OrderService {
 
     // Determine startDate and endDate based on the sync mode
     if (syncMode === SyncMode.ALL) {
-      // Ensure a previous sync all operation has completed.
-      // - Find the oldest order and start syncing any orders before this one.
-      // - If there are no orders, it means that this is the first sync, so we fetch all
-      const firstOrder = await this.prisma.order.findFirst({
-        // select: { id: true, orderId: true, datetime: true, timestamp: true },
-        where: { userId, accessKeyId: accessKey.id },
-        orderBy: {
-          datetime: 'asc',
-        },
-      });
-
-      // The Unix epoch: fetch from the start of time
+      // The whole history, from the Unix epoch to now, on every run. The orders already stored
+      // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
+      // there is never a half-done one to resume.
+      // Limits: it brings back synced orders that the user has deleted, and it takes long on a
+      // large account, inside the HTTP request (see `syncOrders` of the exchange's class).
       startDateObj = new Date(0);
-      endDateObj = firstOrder ? new Date(firstOrder.datetime) : new Date();
+      endDateObj = new Date();
     } else if (syncMode === SyncMode.RECENT) {
-      // Find the most recent and start syncing any order after this one.
-      // - If there are no orders, it means that this is the first sync, so we fetch all
+      // From the open time of the newest order stored for this user and key (the epoch if there
+      // is none) to now. An order not stored yet was closed after the last sync, so after the
+      // newest stored order was opened.
+      // Limit: older gaps stay. There can be one after a RANGE sync over a later period, for
+      // orders that earlier versions of RECENT missed, or if the date of a stored order was
+      // edited. One ALL sync repairs them.
       const lastOrder = await this.prisma.order.findFirst({
-        // select: { id: true, orderId: true, datetime: true, timestamp: true },
         where: { userId, accessKeyId: accessKey.id },
         orderBy: {
           datetime: 'desc',
         },
       });
 
-      startDateObj = lastOrder
-        ? new Date(lastOrder.datetime)
-        : // The Unix epoch: fetch from the start of time
-          new Date(0);
+      startDateObj = lastOrder ? new Date(lastOrder.datetime) : new Date(0);
       endDateObj = new Date();
     } else if (syncMode === SyncMode.RANGE) {
+      // The orders closed within the user's dates, which are taken as given: an end in the
+      // future and a start equal to the end are fine.
+      // Limits: an order opened in the range and closed after it is not included. A date
+      // without a time means midnight UTC at the start of that day.
       startDateObj = new Date(startDate);
       endDateObj = new Date(endDate);
 
