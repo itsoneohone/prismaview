@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { faker } from '@faker-js/faker';
 import { HttpException, Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
@@ -1038,6 +1039,87 @@ describe('Exchanges', () => {
       const logged = JSON.stringify(errorSpy.mock.calls);
       expect(logged).toContain('RangeError');
       expect(logged).not.toContain('secret text');
+    });
+  });
+
+  // The key goes into a header, and undici (what ccxt sends with) refuses some characters
+  // there before it connects. So this uses the real undici, but one that cannot connect.
+  describe('Key checks with a key that cannot be sent', () => {
+    const undici = createRequire(require.resolve('ccxt'))('undici');
+
+    const check = async (exchange: ExchangeNameEnum, key: string) => {
+      const client = ExchangeFactory.create({
+        userId: 1,
+        accessKeyId: 1,
+        exchange,
+        key,
+        secret: faker.string.alphanumeric({ length: 24 }),
+      });
+      const connect = jest.fn((_options, callback) =>
+        callback(
+          Object.assign(new Error('No network in tests'), {
+            code: 'ECONNREFUSED',
+          }),
+        ),
+      );
+      const dispatcher = new undici.Agent({ connect });
+      const request = jest.fn((url: string, { method, headers, body }) =>
+        undici.request(url, { method, headers, body, dispatcher }),
+      );
+      Object.assign(client.exchange, {
+        enableRateLimit: false,
+        fetchImplementation: request,
+      });
+      const result = await client.validateCredentials();
+      let error: HttpException;
+      try {
+        assertKeyAccepted(result);
+      } catch (err) {
+        error = err;
+      }
+      return {
+        status: error?.getStatus(),
+        requests: request.mock.calls.length,
+        connections: connect.mock.calls.length,
+      };
+    };
+
+    let warnSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    describe.each([
+      ExchangeNameEnum.KRAKEN,
+      ExchangeNameEnum.BINANCE,
+      ExchangeNameEnum.BITSTAMP,
+    ])('%s', (exchange) => {
+      it.each([
+        ['a line break at the end', 'abc123\n'],
+        ['a line break inside', 'abc\r\n123'],
+        ['a zero-width space', 'abc\u200b123'],
+      ])('should answer 403, not 502, to a key with %s', async (_name, key) => {
+        await expect(check(exchange, key)).resolves.toEqual({
+          status: 403,
+          requests: 1,
+          connections: 0,
+        });
+        const logged = JSON.stringify(warnSpy.mock.calls);
+        expect(logged).toContain('UND_ERR_INVALID_ARG');
+        expect(logged).not.toContain('abc');
+      });
+
+      it('should still answer 502 to a key that can be sent when the connection fails', async () => {
+        await expect(check(exchange, 'abc123')).resolves.toEqual({
+          status: 502,
+          requests: 1,
+          connections: 1,
+        });
+      });
     });
   });
 

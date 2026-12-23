@@ -28,7 +28,8 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
           .join(', ')}. ${SEE_README}`,
       );
     case 'unreachable':
-      // Says nothing about the key: the user has to try again, not change it
+      // Does not say that the key is wrong, so the user is asked to try again. The README
+      // says what to do if that keeps failing
       throw new BadGatewayException(
         'Could not reach the exchange to check the key. Try again.',
       );

@@ -63,13 +63,21 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
 }
 
 /**
+ * The code of the error that undici, which ccxt sends with, throws for a request that it
+ * refuses to send. A line break or an invisible character in the key causes it, as the key
+ * goes into a header. Trying again cannot help, so it is no network failure.
+ */
+const CANNOT_BE_SENT = 'UND_ERR_INVALID_ARG';
+
+/**
  * Run a key check with a ccxt client that throws a NetworkError on every request that gets
  * no answer from the exchange's API. By itself, ccxt 4.5.96 does not, in three cases:
  *
  * - its `fetch` turns only a fixed list of failure codes into a NetworkError. The others
  *   (EHOSTUNREACH), and a connection lost while the body is read, come out as they are. So
- *   whatever leaves `fetch` and is not ccxt's own error becomes one here. The signing of a
- *   request happens outside `fetch`: a secret that cannot be decoded is not affected;
+ *   whatever leaves `fetch` and is not ccxt's own error becomes one here, except for a
+ *   request that cannot be sent (see `CANNOT_BE_SENT`). The signing of a request happens
+ *   outside `fetch`: a secret that cannot be decoded is not affected;
  * - it returns the text of a page that is not JSON as if it were a result, unless the HTTP
  *   status is one that it knows (523 and 524 are not);
  * - a connection lost while it reads a compressed body raises an uncaught exception, which
@@ -95,6 +103,9 @@ export async function withStrictAnswers<T>(
     } catch (error) {
       // A request that the app may not make is a mistake in the code, not in the network
       if (error instanceof BaseError || error instanceof CallNotAllowedError) {
+        throw error;
+      }
+      if ((error as { code?: unknown } | undefined)?.code === CANNOT_BE_SENT) {
         throw error;
       }
       // The cause is for the log (see `classifyAndLog`)

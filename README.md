@@ -190,8 +190,12 @@ What the check can answer:
 - **403, the key can do more than read your trades:** the message names each permission to
   turn off. For Kraken and Bitstamp, it also names a permission if the exchange gave an answer
   that does not prove it is off.
-- **502, "Could not reach the exchange to check the key. Try again.":** this says nothing about
-  your key. There is no need to change it.
+- **502, "Could not reach the exchange to check the key. Try again.":** the app got no
+  answer that tells it anything about your key, for example because the exchange is down or
+  busy. Try again later. If it keeps happening, check that no other program uses this key. Each
+  request to Kraken must carry a higher number (a nonce) than the key's last one, and another
+  program can push that number ahead of the app's. If one does, make a new key for this app
+  alone.
 
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
