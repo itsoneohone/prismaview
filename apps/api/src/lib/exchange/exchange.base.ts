@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
+import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 import {
   KeyCheckResult,
   withStrictAnswers,
@@ -53,6 +54,9 @@ export class BaseExchange {
       const markets = await this.exchange.loadMarkets();
       return markets;
     } catch (error) {
+      if (error instanceof CallNotAllowedError) {
+        throw error;
+      }
       return {
         exception: error.name,
         description: error.toString(),

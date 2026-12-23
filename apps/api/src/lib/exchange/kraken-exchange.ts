@@ -1,20 +1,20 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { ExchangeError, ExchangeNotAvailable, kraken } from 'ccxt';
 import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
+import {
+  KRAKEN_CALLS,
+  KRAKEN_IMPOSSIBLE_ORDER_ID,
+} from 'src/lib/exchange/allowed-calls';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { BaseExchange } from 'src/lib/exchange/exchange.base';
+import { guardClient } from 'src/lib/exchange/shared/guarded-client';
 import { KeyCheckResult, runKeyCheck } from 'src/lib/exchange/shared/key-check';
 import { FetchDirection } from '@/shared/constants/price';
 
-/**
- * Sent to `CancelOrder` by the key check. It has the shape of a Kraken order id, but it is
- * three plain words, and Kraken's order ids are random and start with "O". Letters and dashes
- * only: never change it to a number (see `checkKey`).
- */
-const IMPOSSIBLE_ORDER_ID = 'NOSUCH-ORDER-EXISTS';
-
 // One second in January 2010, before Kraken existed: no account has orders in it
 const NO_ORDERS_WINDOW = { start: 1262304000, end: 1262304001 };
+
+const GuardedKraken = guardClient(kraken, KRAKEN_CALLS);
 
 export class KrakenExchange extends BaseExchange {
   declare public readonly exchange: kraken;
@@ -28,7 +28,7 @@ export class KrakenExchange extends BaseExchange {
     this.rateLimit = 1000;
     this.fetchLimit = 720;
     this.fetchDirection = FetchDirection.DESC;
-    this.exchange = new kraken({
+    this.exchange = new GuardedKraken({
       apiKey: this.apiKey,
       secret: this.apiSecret,
       // Rate limit config
@@ -47,8 +47,8 @@ export class KrakenExchange extends BaseExchange {
    * Permissions Required". These are ccxt's raw calls: the unified ones load the markets first.
    *
    * None of these calls can change anything on the account. The cancel call is safe because:
-   * - it sends one fixed id that is not an order (see `IMPOSSIBLE_ORDER_ID`), so a key that
-   *   may cancel gets "unknown order" and nothing is cancelled;
+   * - it sends one fixed id that is not an order (see `KRAKEN_IMPOSSIBLE_ORDER_ID`), so a key
+   *   that may cancel gets "unknown order" and nothing is cancelled;
    * - the id is not a number. Kraken reads a number as a user reference and cancels every
    *   order that carries it, so never send one here;
    * - `CancelAll` and `CancelAllOrdersAfter`, which need no id, must never be used.
@@ -79,7 +79,7 @@ export class KrakenExchange extends BaseExchange {
           call: async () =>
             this.throwIfRefused(
               await this.exchange.privatePostCancelOrder({
-                txid: IMPOSSIBLE_ORDER_ID,
+                txid: KRAKEN_IMPOSSIBLE_ORDER_ID,
               }),
             ),
           permissions: ['Create & modify orders', 'Cancel & close orders'],

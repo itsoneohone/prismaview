@@ -8,6 +8,7 @@ import {
   OperationFailed,
   PermissionDenied,
 } from 'ccxt';
+import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 
 /**
  * What an exchange says about an API key. The app promises to use a key only to read the
@@ -92,7 +93,8 @@ export async function withStrictAnswers<T>(
         body,
       );
     } catch (error) {
-      if (error instanceof BaseError) {
+      // A request that the app may not make is a mistake in the code, not in the network
+      if (error instanceof BaseError || error instanceof CallNotAllowedError) {
         throw error;
       }
       // The cause is for the log (see `classifyAndLog`)
@@ -176,6 +178,8 @@ export async function runKeyCheck({
 
 /**
  * Make a call of a key check and say how it ended. A failure is logged, except "denied".
+ *
+ * A call that the app may not make is thrown on: it says nothing about the key.
  */
 export async function tryCall(
   call: () => Promise<unknown>,
@@ -184,6 +188,9 @@ export async function tryCall(
     await call();
     return 'success';
   } catch (error) {
+    if (error instanceof CallNotAllowedError) {
+      throw error;
+    }
     return classifyAndLog(error);
   }
 }

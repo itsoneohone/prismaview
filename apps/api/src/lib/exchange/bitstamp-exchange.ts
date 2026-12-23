@@ -5,8 +5,17 @@ import {
   ExchangeNotAvailable,
   PermissionDenied,
 } from 'ccxt';
+import {
+  BITSTAMP_CALLS,
+  BITSTAMP_IMPOSSIBLE_ORDER_ID,
+  NO_SUB_ACCOUNT,
+  NOBODYS_BTC_ADDRESS,
+  PAIR,
+  ZERO_AMOUNT,
+} from '@lib/exchange/allowed-calls';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
+import { guardClient } from '@lib/exchange/shared/guarded-client';
 import {
   KeyCheck,
   KeyCheckResult,
@@ -14,27 +23,7 @@ import {
 } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
-/**
- * The amount of every order, withdrawal and transfer that the key check sends. Never change
- * it, and never take it from a caller: that it is zero is what makes those calls safe (see
- * `checkKey`). A text, unlike the number 0, is never taken for an empty value and left out.
- */
-const ZERO_AMOUNT = '0';
-
-// A real market: an unknown one could be refused before the permission is looked at
-const PAIR = 'btcusd';
-
-/**
- * Sent to `cancel_order/` by the key check. Bitstamp's order ids are large positive numbers
- * (ccxt's sample is 1453282316578816), so 0 is never the id of an order.
- */
-const IMPOSSIBLE_ORDER_ID = '0';
-
-// The address of the all-zero public key hash. It is valid, but nobody has a key for it
-const NOBODYS_BTC_ADDRESS = '1111111111111111111114oLvT2';
-
-// The transfers need a sub-account. Like an order id, 0 is not the id of a real one
-const NO_SUB_ACCOUNT = '0';
+const GuardedBitstamp = guardClient(bitstamp, BITSTAMP_CALLS);
 
 export class BitstampExchange extends BaseExchange {
   declare public exchange: bitstamp;
@@ -50,7 +39,7 @@ export class BitstampExchange extends BaseExchange {
     this.rateLimit = 1500;
     this.fetchLimit = 1000;
     this.fetchDirection = FetchDirection.ASC;
-    this.exchange = new bitstamp({
+    this.exchange = new GuardedBitstamp({
       apiKey: this.apiKey,
       secret: this.apiSecret,
       // Rate limit config
@@ -80,8 +69,8 @@ export class BitstampExchange extends BaseExchange {
    *   be filled, and an order without one cannot be placed either.
    *
    * The cancel call is safe because it sends one fixed id that no order has (see
-   * `IMPOSSIBLE_ORDER_ID`), so there is nothing to cancel. `cancel_all_orders/`, which needs
-   * no id, must never be used.
+   * `BITSTAMP_IMPOSSIBLE_ORDER_ID`), so there is nothing to cancel. `cancel_all_orders/`,
+   * which needs no id, must never be used.
    *
    * Only the BTC withdrawal is tried, though ccxt lists 101 withdrawal calls, one per coin.
    * This assumes that one permission ("Create crypto withdrawals" in guides by others) covers
@@ -96,7 +85,9 @@ export class BitstampExchange extends BaseExchange {
       },
       {
         call: () =>
-          this.exchange.privatePostCancelOrder({ id: IMPOSSIBLE_ORDER_ID }),
+          this.exchange.privatePostCancelOrder({
+            id: BITSTAMP_IMPOSSIBLE_ORDER_ID,
+          }),
         permissions: ['Cancel orders'],
       },
       {

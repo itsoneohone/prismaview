@@ -232,7 +232,7 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       ("Try the Bitstamp key checks with two real keys", under Check) confirms that Bitstamp
       checks the permission before the request. If it checks the request first, every Bitstamp
       key is refused.
-- [ ] **One list of the exchange calls the app may make.** Make the promise something CI
+- [x] **One list of the exchange calls the app may make.** Make the promise something CI
       checks: a new kind of call (placing an order, say) should need a reviewed change to
       one list.
 
@@ -240,6 +240,8 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       - one list in code names every ccxt method `KrakenExchange` calls;
       - calling a method that is not on it fails at run time, and a test shows it;
       - a test asserts the exact list, so adding a method shows up in review.
+
+      Now each exchange class has its own list of requests; any other fails before it is sent.
 - [x] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
       unexpected error in `validateCredentials` becomes a 403 whose body is built from the ccxt error object,
       and one in `validateCredentialLimitations` becomes a generic 500.

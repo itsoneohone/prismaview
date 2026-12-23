@@ -1,8 +1,10 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { binance, ExchangeNotAvailable } from 'ccxt';
 import { Observable } from 'rxjs';
+import { BINANCE_CALLS } from '@lib/exchange/allowed-calls';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
+import { guardClient } from '@lib/exchange/shared/guarded-client';
 import { KeyCheckResult, tryCall } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
@@ -25,6 +27,8 @@ const MUST_BE_OFF = {
   enableFixApiTrade: 'Enable FIX API Trading',
 };
 
+const GuardedBinance = guardClient(binance, BINANCE_CALLS);
+
 export class BinanceExchange extends BaseExchange {
   declare public exchange: binance;
   declare public readonly rateLimit: number;
@@ -38,7 +42,7 @@ export class BinanceExchange extends BaseExchange {
     this.rateLimit = 3000;
     this.fetchLimit = 500;
     this.fetchDirection = FetchDirection.ASC;
-    this.exchange = new binance({
+    this.exchange = new GuardedBinance({
       apiKey: this.apiKey,
       secret: this.apiSecret,
       // Rate limit config
