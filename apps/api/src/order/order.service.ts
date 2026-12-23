@@ -14,8 +14,9 @@ import {
   CreateOrderDto,
   UpdateOrderDto,
   OrderDtoMappers,
+  UnmappableOrderError,
 } from '@order/dto';
-import { toOrderStatus } from '@order/common/utils';
+import { toOrderType } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { AccessKey, Order } from '@/generated/prisma/client';
@@ -274,13 +275,56 @@ export class OrderService {
       endDateObj,
     };
   }
+
+  /**
+   * Map the orders of an exchange to rows. An order that cannot be mapped is left out and
+   * logged, so that it does not stop the others from being saved.
+   *
+   * An order left out is not remembered: a later sync that covers its period meets it again
+   * and logs it again. It counts neither as saved nor as skipped.
+   *
+   * @param userId
+   * @param accessKeyId
+   * @param ccxtOrders Orders that are not stored yet
+   * @returns
+   */
+  private _mapOrders(
+    userId: number,
+    accessKeyId: number,
+    ccxtOrders: any[],
+  ): CreateOrderDbDto[] {
+    return ccxtOrders.flatMap((order) => {
+      try {
+        const dto = OrderDtoMappers.ccxtToCreateOrderDbDto(
+          userId,
+          accessKeyId,
+          order,
+        );
+        if (!toOrderType(order.type)) {
+          this.logger.warn(
+            `Order "${order.id}" is stored as ${dto.type}: its type "${order.type}" has no match`,
+          );
+        }
+        return [dto];
+      } catch (error) {
+        // Any other error is a fault of ours, and fails the sync
+        if (!(error instanceof UnmappableOrderError)) {
+          throw error;
+        }
+        this.logger.warn(`Order "${order.id}" is not saved: ${error.message}`);
+        return [];
+      }
+    });
+  }
+
   /**
    * Sync orders with an exchange
    *
    * The user can change the key's permissions at the exchange at any time, so the key is
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
    * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
-   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500.
+   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
+   * that cannot be stored is not a failure: it is left out and logged (see `_mapOrders`).
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
@@ -370,27 +414,11 @@ export class OrderService {
             delete allOrdersDict[order.orderId];
           });
 
-          // Leave out the orders whose ccxt status has no match (for example
-          // `rejected`): they are not saved, so no invalid status is written
-          // (see toOrderStatus).
-          Object.values(allOrdersDict).forEach((curr: any) => {
-            if (!toOrderStatus(curr.status)) {
-              this.logger.warn(
-                `Order "${curr.id}" is not saved: its ccxt status "${curr.status}" has no match`,
-              );
-              delete allOrdersDict[curr.id];
-            }
-          });
-
-          // Prepare the order DTOs;
-          const dtos: CreateOrderDbDto[] = Object.values(allOrdersDict).map(
-            (curr: any) => {
-              return OrderDtoMappers.ccxtToCreateOrderDbDto(
-                userId,
-                accessKey.id,
-                curr,
-              );
-            },
+          // Prepare the order DTOs
+          const dtos = this._mapOrders(
+            userId,
+            accessKey.id,
+            Object.values(allOrdersDict),
           );
 
           return zip(

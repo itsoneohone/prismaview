@@ -3,6 +3,7 @@ import {
   ccxtToCreateOrderDbDto,
   toCreateOrderDbDto,
   toUpdateOrderDbDto,
+  UnmappableOrderError,
 } from '@order/dto';
 import {
   createOrderDtoStubStatic,
@@ -286,6 +287,60 @@ describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
       expect(() =>
         ccxtToCreateOrderDbDto(userId, accessKeyId, ccxtOrder),
       ).toThrow(/status/);
+    },
+  );
+
+  const map = (fields: object) =>
+    ccxtToCreateOrderDbDto(userId, accessKeyId, {
+      ...ccxtOrderStatic,
+      ...fields,
+    });
+
+  it('stores a reported 0 as 0, in every amount', () => {
+    expect(
+      map({ filled: 0, price: 0, cost: 0, fee: { cost: 0 } }),
+    ).toMatchObject({ filled: 0, price: 0, cost: 0, fee: 0 });
+  });
+
+  it.each([
+    ['a limit order without a price', 'limit', undefined, 1, 99.5],
+    ['a limit order with a price', 'limit', 100, 1, 100],
+    ['a type with no match', 'trailing-stop', 50, 1, 99.5],
+    ['a type with no match and no fill', 'iceberg', 100, 0, 100],
+  ])('takes the right price for %s', (_, type, price, filled, expected) => {
+    expect(map({ type, price, filled, average: 99.5 }).price).toBe(expected);
+  });
+
+  it('does not take the average of an order with no fill as its price', () => {
+    expect(() => map({ price: undefined, filled: 0, average: 0 })).toThrow(
+      new UnmappableOrderError('it has no price'),
+    );
+  });
+
+  it.each<[object, string]>([
+    [{ filled: undefined }, 'it has no filled amount'],
+    [{ cost: undefined }, 'it has no cost'],
+    [{ price: undefined, average: undefined }, 'it has no price'],
+    [{ price: NaN }, 'its price cannot be stored'],
+    [{ cost: 1e12 }, 'its cost cannot be stored'],
+    [{ fee: { cost: '100000000' } }, 'its fee cannot be stored'],
+    [{ timestamp: undefined }, 'it has no date'],
+    [{ datetime: undefined }, 'it has no date'],
+    [{ side: undefined }, 'its side is not buy or sell'],
+    [{ side: 'other' }, 'its side is not buy or sell'],
+    [{ symbol: undefined }, 'its symbol is not a base and a quote currency'],
+    [{ symbol: 'XBTEUR' }, 'its symbol is not a base and a quote currency'],
+    [{ symbol: 'BTC/' }, 'its symbol is not a base and a quote currency'],
+    [{ symbol: 'NINECHARS/EUR' }, 'its symbol is too long'],
+    [{ symbol: 'EUR/NINECHARS' }, 'its symbol is too long'],
+  ])('refuses an order with %j: %s', (fields, reason) => {
+    expect(() => map(fields)).toThrow(new UnmappableOrderError(reason));
+  });
+
+  it.each(['trailing-stop', 'iceberg', 'settle-position', undefined])(
+    'maps the type %s to MARKET',
+    (type) => {
+      expect(map({ type }).type).toBe(OrderTypeEnum.MARKET);
     },
   );
 });

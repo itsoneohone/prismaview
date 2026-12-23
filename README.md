@@ -216,6 +216,10 @@ Each mode goes by the time an order was closed, and skips the orders that are al
 `ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
 you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
 
+An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
+is left out, and the server's log gives its id and the reason. It is not remembered, so every sync
+that covers its period logs it again. It is not in the answer, neither as saved nor as skipped.
+
 `POST /order/sync` answers 201 with the orders it saved and skipped. If it fails, the answer is
 one of these:
 

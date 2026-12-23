@@ -1408,6 +1408,61 @@ describe('App e2e', () => {
         ]);
       });
 
+      it('stores a cancelled order with no fill as filled 0, and succeeds when no order can be stored', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-cancelled-user@mailinator.com', password: 'qwerty1!' },
+          'syncCancelledUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const cancelledLimit = {
+          ...ccxtOrderStatic,
+          id: `E2E-CANCELLED-LIMIT-${Date.now()}`,
+          status: 'canceled',
+          filled: 0,
+          cost: 0,
+          average: undefined,
+        };
+        const cancelledMarket = {
+          ...cancelledLimit,
+          id: `E2E-CANCELLED-MARKET-${Date.now()}`,
+          type: 'market',
+          price: undefined,
+          cost: undefined,
+        };
+
+        exchangeSyncSpy.mockImplementation(() => of([cancelledMarket]));
+        const none = await sync('syncCancelledUser', key.id);
+        expect(none.saved).toEqual({ orders: [], count: 0 });
+        expect(none.skipped).toEqual({ orders: [], count: 0 });
+
+        exchangeSyncSpy.mockImplementation(() =>
+          of([cancelledMarket, cancelledLimit]),
+        );
+        const one = await sync('syncCancelledUser', key.id);
+        expect(one.saved).toEqual({ orders: [cancelledLimit.id], count: 1 });
+
+        const stored = await prisma.order.findMany({ where: { userId } });
+        expect(
+          stored.map(({ orderId, status, filled, price, cost }) => ({
+            orderId,
+            status,
+            filled: filled.toNumber(),
+            price: price.toNumber(),
+            cost: cost.toNumber(),
+          })),
+        ).toEqual([
+          {
+            orderId: cancelledLimit.id,
+            status: 'CANCELED',
+            filled: 0,
+            price: cancelledLimit.price,
+            cost: 0,
+          },
+        ]);
+      });
+
       it('answers a key whose stored secret cannot be read with an HTTP error that does not carry it', async () => {
         const userId: number = await signUpAndIn(
           { email: 'sync-plain-user@mailinator.com', password: 'qwerty1!' },

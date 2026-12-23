@@ -46,6 +46,7 @@ import {
   jsonAnswer,
   krakenAccount,
   krakenMarketAnswers,
+  krakenOrder,
   krakenOrdersPage,
 } from '@lib/exchange/stubs';
 import { CryptoExchange } from '@lib/exchange/types';
@@ -1282,6 +1283,215 @@ describe('OrderService', () => {
         expect(saved[0].fee).toBeNull();
         expect(response.saved.orders).not.toContain('REJECTED');
         expect(response.saved.orders).not.toContain('NO-STATUS');
+      });
+    });
+
+    describe('orders as Kraken reports them', () => {
+      const secret = Buffer.from(plainSecret).toString('base64');
+      let warnSpy: jest.SpyInstance;
+      let logSpies: jest.SpyInstance[];
+
+      beforeEach(() => {
+        logSpies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
+          (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
+        );
+        warnSpy = logSpies[1];
+        prisma.order.findMany.mockReset().mockResolvedValue([]);
+        prisma.order.createManyAndReturn
+          .mockReset()
+          .mockImplementation((({ data }) =>
+            Promise.resolve(data.map(({ orderId }) => ({ orderId })))) as any);
+      });
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      type RawOrder = Partial<ReturnType<typeof krakenOrder>>;
+      const rawOrder = (
+        { descr, ...fields }: Omit<RawOrder, 'descr'> & { descr?: object } = {},
+        order = krakenOrder(),
+      ) => ({ ...order, ...fields, descr: { ...order.descr, ...descr } });
+      const noFill = {
+        status: 'canceled',
+        vol_exec: '0.00000000',
+        cost: '0.00000',
+        fee: '0.00000',
+        price: '0.00000',
+        limitprice: '0.00000',
+        misc: 'SENTINEL-MISC',
+        trades: [],
+      };
+      const ofType = (ordertype: string, price = '0') => ({
+        ordertype,
+        price,
+        order: `buy 1.00000000 XBTUSD @ ${ordertype}`,
+      });
+
+      /** Sync these orders of Kraken, with only the network faked, so that ccxt parses them */
+      const sync = async (closed: Record<string, object>) => {
+        const client = new KrakenExchange({
+          userId,
+          accessKeyId: 7,
+          exchange: ExchangeNameEnum.KRAKEN,
+          key: 'the-exchange-key',
+          secret,
+        });
+        jest.spyOn(client, 'validateCredentials').mockImplementation(acceptKey);
+        fakeNetwork(client.exchange, {
+          ...krakenMarketAnswers,
+          ClosedOrders: jsonAnswer({ error: [], result: { closed } }),
+        });
+        createSpy.mockReturnValue(client);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(
+            userId,
+            accessKey(secretCipher.encrypt(secret)),
+            SyncMode.ALL,
+          ),
+        );
+        const log = logSpies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
+        // Nothing of an order but its id and the reason
+        expect(log).not.toMatch(/SENTINEL|TAAAAA|XBTUSD|BTC\/USD|descr/);
+        return {
+          response,
+          stored: prisma.order.createManyAndReturn.mock.calls.flatMap(
+            ([{ data }]) => data as any[],
+          ),
+          warnings: warnSpy.mock.calls.flat(),
+        };
+      };
+
+      it('should store a cancelled limit order with no fill as filled 0, with its limit price', async () => {
+        const { stored, warnings } = await sync({ 'O-1': rawOrder(noFill) });
+
+        expect(stored).toEqual([
+          expect.objectContaining({
+            orderId: 'O-1',
+            status: 'CANCELED',
+            type: 'LIMIT',
+            filled: 0,
+            price: 100,
+            cost: 0,
+          }),
+        ]);
+        expect(Number(stored[0].fee)).toBe(0);
+        expect(warnings).toEqual([]);
+      });
+
+      it('should keep the partial amount of a cancelled order, and a full fill as it is', async () => {
+        const { stored, warnings } = await sync({
+          PARTIAL: rawOrder({
+            status: 'canceled',
+            vol_exec: '0.40000000',
+            cost: '40.00000',
+          }),
+          FULL: rawOrder(),
+        });
+
+        expect(
+          stored.map(({ orderId, filled, price, cost }) => ({
+            orderId,
+            filled,
+            price,
+            cost,
+          })),
+        ).toEqual([
+          { orderId: 'PARTIAL', filled: 0.4, price: 100, cost: 40 },
+          { orderId: 'FULL', filled: 1, price: 100, cost: 100 },
+        ]);
+        expect(warnings).toEqual([]);
+      });
+
+      it.each([
+        [
+          'a cancelled market order with no fill',
+          { ...noFill, descr: ofType('market') },
+          'it has no price',
+        ],
+        [
+          'an order of an unknown pair',
+          { descr: { pair: 'SENTINELUSD' } },
+          'its symbol is not a base and a quote currency',
+        ],
+      ])(
+        'should leave out %s, log it, and save the others',
+        async (_name, order, reason) => {
+          const { response, stored, warnings } = await sync({
+            FIRST: rawOrder(),
+            MIDDLE: rawOrder(order),
+            LAST: rawOrder(),
+          });
+
+          expect(stored.map((o) => o.orderId)).toEqual(['FIRST', 'LAST']);
+          expect(warnings).toEqual([`Order "MIDDLE" is not saved: ${reason}`]);
+          expect(response).toEqual({
+            saved: { orders: ['FIRST', 'LAST'], count: 2 },
+            skipped: { orders: [], count: 0 },
+          });
+        },
+      );
+
+      it('should succeed and save nothing if no order can be mapped, and log them again in the next sync', async () => {
+        const orders = {
+          'O-1': rawOrder({ ...noFill, descr: ofType('market') }),
+          'O-2': rawOrder({ ...noFill, descr: ofType('settle-position') }),
+        };
+        const expected = [
+          'Order "O-1" is not saved: it has no price',
+          'Order "O-2" is not saved: it has no price',
+        ];
+
+        const first = await sync(orders);
+        expect(first.response).toEqual({
+          saved: { orders: [], count: 0 },
+          skipped: { orders: [], count: 0 },
+        });
+        expect(first.stored).toEqual([]);
+        expect(first.warnings).toEqual(expected);
+
+        const second = await sync(orders);
+        expect(second.warnings).toEqual([...expected, ...expected]);
+      });
+
+      it.each([
+        ['trailing-stop', '+50.0000%'],
+        ['trailing-stop', '+50.0'],
+        ['iceberg', '100.0'],
+        ['settle-position', '0'],
+      ])(
+        'should store a filled %s order (price %s) as MARKET, with the price it was filled at, and log it',
+        async (ordertype, price) => {
+          const { stored, warnings } = await sync({
+            'O-1': rawOrder({
+              descr: ofType(ordertype, price),
+              price: '99.5',
+              cost: '99.50000',
+            }),
+          });
+
+          expect(stored).toEqual([
+            expect.objectContaining({
+              type: 'MARKET',
+              filled: 1,
+              price: 99.5,
+              cost: 99.5,
+            }),
+          ]);
+          expect(warnings).toEqual([
+            `Order "O-1" is stored as MARKET: its type "${ordertype}" has no match`,
+          ]);
+        },
+      );
+
+      it('should not log the type of limit and market orders', async () => {
+        const { stored, warnings } = await sync({
+          LIMIT: rawOrder(),
+          MARKET: rawOrder({ descr: ofType('market') }),
+        });
+
+        expect(stored.map((o) => o.type)).toEqual(['LIMIT', 'MARKET']);
+        expect(warnings).toEqual([]);
       });
     });
 

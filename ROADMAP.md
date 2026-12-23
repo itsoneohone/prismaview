@@ -363,34 +363,40 @@ its docs give it (see Check); none of this was run against Kraken.
       - a unit test covers a failed load.
 
       Now the sync loads the markets first, with ccxt's own call, and a failure ends it.
-- [ ] **A cancelled order with no fill is stored as fully filled.** The mapper takes
+- [x] **A cancelled order with no fill is stored as fully filled.** The mapper takes
       `filled || amount`, so a `filled` of 0 becomes the ordered amount.
 
       Done when:
       - a `filled` of 0 is stored as 0, and a unit test covers a cancelled order with no fill.
-- [ ] **A cancelled market order with no fill fails the whole sync.** It has no price (none
+
+      Now every amount is stored as reported, 0 included; one with no value is never guessed.
+- [x] **A cancelled market order with no fill fails the whole sync.** It has no price (none
       was ordered and there is no average), ccxt leaves `price` and `cost` undefined, and the
       database requires both, so no order of the batch is saved.
 
       Done when:
       - such an order does not stop the others from being saved, and a unit test covers it.
+
+      Now it is left out and logged, as it has no price to store; the others are saved.
 - [ ] **An order type other than limit or market is stored as MARKET without notice.** ccxt
       passes `trailing-stop`, `iceberg` and `settle-position` through, the mapper finds no
       match, and the database's default applies. ccxt also turns the stop-loss and
       take-profit types into `market` or `limit`; only `info.descr.ordertype` keeps them.
-      Parked: keeping the real type needs a schema change. Until then MARKET is kept; logging
-      each such case is still to be done.
 
       Done when:
       - until the schema changes, each such case is logged with the order's id and type, and a
         unit test covers it;
       - the schema holds Kraken's order types, and each order is stored with its own.
-- [ ] **One order the mapper cannot map fails the whole sync.** An unknown pair, for example,
+
+      Parked: storing the real type needs a schema change; until then each case is logged.
+- [x] **One order the mapper cannot map fails the whole sync.** An unknown pair, for example,
       makes `getTickerSymbols` throw.
 
       Done when:
       - such an order is left out, its id and the reason are logged, and the rest is saved;
       - a unit test covers it.
+
+      Now the mapper refuses it with an `UnmappableOrderError`, which the sync logs and passes.
 - [x] **The sync sends times with fractions of a second.** `start` and `end` are
       `getTime() / 1000`, and Kraken's `start` is exclusive, so RANGE can drop an order at its
       first second.
@@ -554,3 +560,5 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
   timeout, and the user then sees a failure and no result although the sync may go on.
 - **Two syncs of one key at the same time share Kraken's rate-limit counter,** so each can
   push the other over the limit.
+- **Tell the user how many orders a sync left out.** An order that cannot be stored is only
+  logged, so the user does not learn from the sync's response that their history lacks it.

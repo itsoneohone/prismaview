@@ -7,12 +7,13 @@ import {
 import {
   calculateOrderAmounts,
   getTickerSymbols,
+  toOrderSide,
   toOrderStatus,
+  toOrderType,
 } from '@order/common/utils';
 import {
   Order,
   OrderTypeEnum,
-  OrderSideEnum,
   OrderCreatedByEnum,
 } from '@/generated/prisma/client';
 
@@ -91,11 +92,58 @@ export function toUpdateOrderDbDto(
 }
 
 /**
+ * An order of an exchange that cannot be stored. The message is the reason, which the order
+ * sync logs: it is in our own words and holds nothing else of the order.
+ */
+export class UnmappableOrderError extends Error {}
+
+// What the columns of the Order model can hold. A Decimal(20, 8) has 12 digits before the point
+// and a Decimal(16, 8), the fee, has 8. The lengths are in characters
+const AMOUNT_LIMIT = 1e12;
+const FEE_LIMIT = 1e8;
+const SYMBOL_LENGTH = 16;
+const CURRENCY_LENGTH = 8;
+
+/** Give an amount as it was reported, 0 included, or refuse the order if it has none */
+const requireAmount = (amount: any, name: string, limit = AMOUNT_LIMIT) => {
+  if (amount === undefined || amount === null) {
+    throw new UnmappableOrderError(`it has no ${name}`);
+  }
+  // Also false for NaN
+  if (!(Math.abs(Number(amount)) < limit)) {
+    throw new UnmappableOrderError(`its ${name} cannot be stored`);
+  }
+  return amount;
+};
+
+const requireTickerSymbols = (symbol: unknown) => {
+  // `getTickerSymbols` throws the symbol in its message, and takes an empty currency
+  if (typeof symbol !== 'string' || !/^[^/]+\/[^/]+$/.test(symbol)) {
+    throw new UnmappableOrderError(
+      'its symbol is not a base and a quote currency',
+    );
+  }
+  const tickerSymbols = getTickerSymbols(symbol);
+  if (
+    symbol.length > SYMBOL_LENGTH ||
+    tickerSymbols.base.length > CURRENCY_LENGTH ||
+    tickerSymbols.quote.length > CURRENCY_LENGTH
+  ) {
+    throw new UnmappableOrderError('its symbol is too long');
+  }
+  return tickerSymbols;
+};
+
+/**
  * Prepare an Order DTO using a ccxt order object
  *
+ * - Amounts are stored as reported, and 0 is a reported amount: a cancelled order with no fill
+ *   has `filled` 0.
  * - An order with no fee (no `fee`, or a `fee` without a `cost`) gets a `null` fee.
- * - An order whose ccxt status has no matching OrderStatusEnum value is refused with an
- *   error (see `toOrderStatus`); the order sync leaves such orders out before mapping.
+ * - A type with no matching OrderTypeEnum value becomes MARKET (see `toOrderType`).
+ * - An order that lacks what the database requires, or whose values it cannot hold, is refused
+ *   with an `UnmappableOrderError`. Examples are a status with no match (see `toOrderStatus`),
+ *   an unknown symbol, and a cancelled market order with no fill, which has no price.
  *
  * @param userId
  * @param accessKey
@@ -107,13 +155,31 @@ export const ccxtToCreateOrderDbDto = (
   accessKeyId: number,
   ccxtOrder,
 ): CreateOrderDbDto => {
-  const { base, quote, currency } = getTickerSymbols(ccxtOrder.symbol);
+  const { base, quote, currency } = requireTickerSymbols(ccxtOrder.symbol);
   const status = toOrderStatus(ccxtOrder.status);
   if (!status) {
-    throw new Error(
-      `Order "${ccxtOrder.id}" has the ccxt status "${ccxtOrder.status}", which has no match`,
+    throw new UnmappableOrderError(
+      `its ccxt status "${ccxtOrder.status}" has no match`,
     );
   }
+  const side = toOrderSide(ccxtOrder.side);
+  if (!side) {
+    throw new UnmappableOrderError('its side is not buy or sell');
+  }
+  if (!ccxtOrder.timestamp || !ccxtOrder.datetime) {
+    throw new UnmappableOrderError('it has no date');
+  }
+
+  const type = toOrderType(ccxtOrder.type);
+  const filled = requireAmount(ccxtOrder.filled, 'filled amount');
+  // ccxt gives a filled market order its average as the price, but not a filled order of a
+  // type it passes through: that one has no price, or the offset of a trailing stop. So the
+  // average comes first for those, and for the others only if there is no price.
+  const average = filled > 0 ? ccxtOrder.average : undefined;
+  const price = type
+    ? (ccxtOrder.price ?? average)
+    : (average ?? ccxtOrder.price);
+  const fee = ccxtOrder.fee?.cost ?? null;
 
   return {
     orderId: ccxtOrder.id,
@@ -124,12 +190,12 @@ export const ccxtToCreateOrderDbDto = (
     base,
     quote,
     currency,
-    type: OrderTypeEnum[ccxtOrder.type.toUpperCase()],
-    side: OrderSideEnum[ccxtOrder.side.toUpperCase()],
-    price: ccxtOrder.price,
-    filled: ccxtOrder.filled || ccxtOrder.amount,
-    cost: ccxtOrder.cost,
-    fee: ccxtOrder.fee?.cost ?? null,
+    type: type ?? OrderTypeEnum.MARKET,
+    side,
+    price: requireAmount(price, 'price'),
+    filled,
+    cost: requireAmount(ccxtOrder.cost, 'cost'),
+    fee: fee === null ? null : requireAmount(fee, 'fee', FEE_LIMIT),
     accessKeyId: accessKeyId,
     userId,
     createdBy: OrderCreatedByEnum.SCRIPT,
