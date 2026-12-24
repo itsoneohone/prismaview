@@ -2,6 +2,11 @@ import { Logger } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { Observable } from 'rxjs';
 import { GetExchangeDto } from '@lib/exchange/dto';
+import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
+import {
+  KeyCheckResult,
+  withStrictAnswers,
+} from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 export enum SyncMode {
@@ -20,6 +25,9 @@ export class BaseExchange {
   public readonly exchange;
   public readonly fetchLimit: number = 500;
   public readonly fetchDirection: FetchDirection = FetchDirection.ASC;
+  // True where `syncOrders` is not built yet. OrderService then refuses the sync without
+  // checking the key, so a sync cannot be switched on without its key check
+  public readonly orderSyncMissing: boolean = false;
   protected readonly userId: number;
   protected readonly apiKey: string;
   protected readonly apiSecret: string;
@@ -46,6 +54,9 @@ export class BaseExchange {
       const markets = await this.exchange.loadMarkets();
       return markets;
     } catch (error) {
+      if (error instanceof CallNotAllowedError) {
+        throw error;
+      }
       return {
         exception: error.name,
         description: error.toString(),
@@ -78,15 +89,19 @@ export class BaseExchange {
     throw new Error('The child class must implement the fn "syncOrders()",');
   }
 
-  validateCredentials() {
-    throw new Error(
-      'The child class must implement the fn "validateCredentials()",',
-    );
+  /**
+   * Check that the key can read the user's trades and do nothing else. The answer is a
+   * result, not an HTTP exception: `assertKeyAccepted` turns it into one.
+   */
+  validateCredentials(): Promise<KeyCheckResult> {
+    return withStrictAnswers(this.exchange, () => this.checkKey());
   }
 
-  validateCredentialLimitations() {
-    throw new Error(
-      'The child class must implement the fn "validateCredentialLimitations()",',
-    );
+  /**
+   * The calls of `validateCredentials`, which are the exchange's own. A request that gets no
+   * answer from the exchange's API throws a NetworkError here (see `withStrictAnswers`).
+   */
+  protected checkKey(): Promise<KeyCheckResult> {
+    throw new Error('The child class must implement the fn "checkKey()",');
   }
 }

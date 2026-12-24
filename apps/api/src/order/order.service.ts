@@ -20,6 +20,7 @@ import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
+import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 
 @Injectable()
@@ -269,6 +270,10 @@ export class OrderService {
   /**
    * Sync orders with an exchange
    *
+   * The user can change the key's permissions at the exchange at any time, so the key is
+   * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
+   * the exchange cannot be reached), and no order is fetched.
+   *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
@@ -294,6 +299,13 @@ export class OrderService {
       startDate,
       endDate,
     );
+
+    if (exchange.orderSyncMissing) {
+      throw new Error(`The order sync of ${accessKey.exchange} is not built`);
+    }
+    // Outside the pipe below, whose `catchError` would turn the 403 or 502 into a 500. The
+    // same client checks and fetches, so its rate limit and nonces cover both.
+    assertKeyAccepted(await exchange.validateCredentials());
 
     this.logger.log(
       `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,

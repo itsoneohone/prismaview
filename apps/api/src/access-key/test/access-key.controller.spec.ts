@@ -91,8 +91,7 @@ describe('AccessKeyController', () => {
     controller = module.get(AccessKeyController);
     // No exchange is reached: the credentials check gets a stub client
     createSpy = jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
-      validateCredentials: async () => true,
-      validateCredentialLimitations: async () => true,
+      validateCredentials: async () => ({ status: 'accepted' }),
     } as unknown as CryptoExchange);
   });
 

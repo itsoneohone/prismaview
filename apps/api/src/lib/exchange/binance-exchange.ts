@@ -1,16 +1,40 @@
-import { ForbiddenException } from '@nestjs/common';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { binance } from 'ccxt';
+import { binance, ExchangeNotAvailable } from 'ccxt';
 import { Observable } from 'rxjs';
+import { BINANCE_CALLS } from '@lib/exchange/allowed-calls';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
+import { guardClient } from '@lib/exchange/shared/guarded-client';
+import { KeyCheckResult, tryCall } from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
+
+/**
+ * The permissions of a Binance key that must be off, by their field in Binance's answer
+ * (developers.binance.com/docs/wallet/account/api-key-permission, read 2026-12-23).
+ *
+ * The names are not from those docs, and may differ from the labels of Binance's API
+ * management page. So the field is shown next to each name, to leave no doubt.
+ */
+const MUST_BE_OFF = {
+  enableWithdrawals: 'Enable Withdrawals',
+  enableInternalTransfer: 'Enable Internal Transfer',
+  permitsUniversalTransfer: 'Permits Universal Transfer',
+  enableSpotAndMarginTrading: 'Enable Spot & Margin Trading',
+  enableMargin: 'Enable Margin Loan, Repay & Transfer',
+  enableFutures: 'Enable Futures',
+  enableVanillaOptions: 'Enable European Options',
+  enablePortfolioMarginTrading: 'Enable Portfolio Margin Trading',
+  enableFixApiTrade: 'Enable FIX API Trading',
+};
+
+const GuardedBinance = guardClient(binance, BINANCE_CALLS);
 
 export class BinanceExchange extends BaseExchange {
   declare public exchange: binance;
   declare public readonly rateLimit: number;
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
+  public readonly orderSyncMissing = true;
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.BINANCE;
@@ -18,7 +42,7 @@ export class BinanceExchange extends BaseExchange {
     this.rateLimit = 3000;
     this.fetchLimit = 500;
     this.fetchDirection = FetchDirection.ASC;
-    this.exchange = new binance({
+    this.exchange = new GuardedBinance({
       apiKey: this.apiKey,
       secret: this.apiSecret,
       // Rate limit config
@@ -31,42 +55,47 @@ export class BinanceExchange extends BaseExchange {
   }
 
   /**
-   * Send a sample request to ensure that the provided credentials are correct.
-   */
-  async validateCredentials() {
-    try {
-      await this.exchange.fetchStatus();
-
-      return true;
-    } catch (err) {
-      // A PermissionDenied will be thrown if websockets are not enabled on the API credentials
-      if (['AuthenticationError', 'PermissionDenied'].includes(err.name)) {
-        return false;
-      }
-      throw new ForbiddenException(err);
-    }
-  }
-
-  /**
-   * Ensure that the provided credentials do not have access to sensitive information.
+   * Check that the key can read and do nothing else. Binance says so itself, in one call that
+   * needs a valid key and signature, so the call also proves that the key works.
    *
-   * The `fetchBalance` fn should throw an error.
+   * Only the boolean `false` counts as off, and only `true` as on for reading: a field that
+   * is missing or odd refuses the key. `enableFixReadOnly` only reads, so it may be either.
    */
-  async validateCredentialLimitations() {
-    try {
-      // It should throw an error
-      // Actually the most strict API key permission in Binance (read-only), allows reading the balance of the user.
-      // @todo: Pick another fn that is not allowed with read-only permissions.
-      await this.exchange.fetchBalance();
-
-      // These credentials should not be accepted
-      return false;
-    } catch (err) {
-      if (err.name === 'PermissionDenied') {
-        return true;
+  protected async checkKey(): Promise<KeyCheckResult> {
+    let restrictions: Record<string, unknown> = {};
+    const outcome = await tryCall(async () => {
+      // A raw call of ccxt: it does not load the markets first
+      restrictions = await this.exchange.sapiGetAccountApiRestrictions();
+      // Without a single permission in it, the answer says nothing about the key
+      if (
+        !this.exchange.isDictionary(restrictions) ||
+        !['enableReading', ...Object.keys(MUST_BE_OFF)].some(
+          (field) => field in restrictions,
+        )
+      ) {
+        throw new ExchangeNotAvailable('The answer holds no permissions');
       }
-      throw new Error(err, { cause: err });
+    });
+    if (outcome === 'unreachable') {
+      return { status: 'unreachable' };
     }
+    if (outcome !== 'success') {
+      return { status: 'wrongKey' };
+    }
+
+    const permissions = Object.entries(MUST_BE_OFF)
+      .filter(([field]) => restrictions[field] !== false)
+      .map(([field, name]) => `${name} (${field})`);
+    if (permissions.length > 0) {
+      return { status: 'tooBroad', permissions };
+    }
+    if (restrictions.enableReading !== true) {
+      return {
+        status: 'cannotReadTrades',
+        permission: 'Enable Reading (enableReading)',
+      };
+    }
+    return { status: 'accepted' };
   }
 
   private _fetchClosedOrders(

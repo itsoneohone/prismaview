@@ -128,13 +128,14 @@ Found by reading the code, not by running it. Most important first.
 ### Exchange keys: we read trades and nothing else (December 2026)
 
 The promise to users: the app uses their exchange key only to read their trades. The code
-keeps it (the only private Kraken calls are the WebSocket token, the balance and closed
-orders), but the check on a new key does not prove it. It only proves the key cannot read
-the balance, so a Kraken key that can trade or withdraw, with "Query Funds" off, is
-accepted. Permissions below are as Kraken's API docs name them (docs.kraken.com, each
-endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important first.
+keeps it: each exchange has a list of the requests the app may make, and a key that is found to
+do more is refused when it is added, and again before each order sync (Kraken only today). The
+Kraken and Bitstamp checks still have to be tried with real keys (see Check), and the Bitstamp
+item stays open until then. `README.md` tells users which permissions to turn on.
+Kraken's permissions below are as its API docs name them (docs.kraken.com, each endpoint's
+"API Key Permissions Required" line, read 2026-12-23). Most important first.
 
-- [ ] **Kraken: refuse a key that can do more than read trades.** Try one call per
+- [x] **Kraken: refuse a key that can do more than read trades.** Try one call per
       permission the key must not have; each must come back "permission denied".
       Nothing can change on the account: no call places, cancels or moves anything real.
 
@@ -156,7 +157,9 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
         "unknown order" from `CancelOrder` (refused, names trading), any other error
         (refused);
       - no code calls `AddOrder`, `Withdraw` or `WithdrawCancel`.
-- [ ] **Kraken: check the key works with closed orders, not the WebSocket token.**
+
+      Now all four calls run on every new key, and the 403 names each permission to turn off.
+- [x] **Kraken: check the key works with closed orders, not the WebSocket token.**
       `GetWebSocketsToken` needs its own permission ("WebSocket interface - On"), which the
       app uses for nothing else, and it says nothing about what else the key can do.
       `ClosedOrders` proves the key is real and can do the one thing the app needs.
@@ -168,7 +171,9 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - a wrong key gets a 403 that no longer mentions websockets;
       - unit tests cover a valid key, a wrong key, and a key without "Query closed orders &
         trades".
-- [ ] **Check the key again before each sync.** The check runs only when the key is added,
+
+      Now asks for the closed orders of one second in 2010; the WebSocket token call is gone.
+- [x] **Check the key again before each sync.** The check runs only when the key is added,
       and a user can widen the key on Kraken later.
 
       Done when:
@@ -176,7 +181,9 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - a key that fails them gets a 403 naming the permission to turn off, and no order is
         fetched or saved;
       - a unit test covers both outcomes.
-- [ ] **Binance: check the key's own permissions.** Today no real Binance key can be added.
+
+      Now each sync runs the check of a new key first, with the client that then fetches.
+- [x] **Binance: check the key's own permissions.** Today no real Binance key can be added.
       `validateCredentials` calls `fetchStatus`, a public call that never uses the key, so
       it proves nothing. And the balance check refuses every working key, because even a
       read-only Binance key can read the balance (the code's own comment says so). Binance
@@ -191,21 +198,43 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - the balance check and `fetchStatus` are gone from the Binance key check;
       - unit tests with ccxt mocked cover a read-only key (accepted), one with trading on,
         one with withdrawals on, and a wrong key.
-- [ ] **Bitstamp: refuse a key that can do more than read trades.** Its check has the same
-      gap as Kraken's: the WebSocket token proves the key is real, and the balance is the
-      only permission it refuses. Bitstamp has no call that lists a key's permissions, so
-      use the Kraken approach: calls that must come back "permission denied". ccxt maps
-      Bitstamp's "No permission found" to `PermissionDenied`.
 
-      Done when:
-      - the calls are chosen from Bitstamp's API docs, one per permission that can trade,
-        withdraw or move funds, each harmless if it does succeed (as with Kraken's
-        `CancelOrder` with an id that cannot exist), and listed here with the permission
-        each one checks;
-      - a key that works is shown by a call that reads the user's trades
-        (`user_transactions`), not the WebSocket token;
-      - the same pass rule, 403 wording and unit tests as the Kraken item.
-- [ ] **One list of the exchange calls the app may make.** Make the promise something CI
+      Now one call to that endpoint is the whole check, and a missing field counts as on.
+- [ ] **Bitstamp: refuse a key that can do more than read trades.** Bitstamp has no call that
+      lists a key's permissions, and guides by others say they are set per call. So the check
+      tries each call that a read-trades key must not be able to make, and each must come back
+      "No permission found" (`API0003`, ccxt's `PermissionDenied`). Any other answer refuses
+      the key. `user_transactions/`, which reads the user's trades, comes first and shows that
+      the key works. It replaced the WebSocket token.
+
+      | Must be off | Call | Why it is harmless |
+      |---|---|---|
+      | Account balance | `account_balances/` | only reads |
+      | Cancel orders | `cancel_order/` with an order id that cannot exist | there is nothing to cancel |
+      | Open orders | `open_orders/all/` | only reads |
+      | Withdrawal requests | `withdrawal-requests/` | only reads the list |
+      | Buy limit order | `buy/btcusd/`, amount 0 | an order of zero buys nothing |
+      | Buy market order | `buy/market/btcusd/`, amount 0 | the same |
+      | Buy instant order | `buy/instant/btcusd/`, amount 0 | the same |
+      | Sell limit order | `sell/btcusd/`, amount 0 | an order of zero sells nothing |
+      | Sell market order | `sell/market/btcusd/`, amount 0 | the same |
+      | Sell instant order | `sell/instant/btcusd/`, amount 0 | the same |
+      | Create crypto withdrawals | `btc_withdrawal/`, amount 0 | a withdrawal of zero moves nothing |
+      | Transfer to main account | `transfer-to-main/`, amount 0 | a transfer of zero moves nothing |
+      | Transfer from main account | `transfer-from-main/`, amount 0 | the same |
+
+      The names on the left are ours: the labels on Bitstamp's page may differ. The nine calls
+      with amount 0 are the only exception to the rule that no code places an order or creates
+      a withdrawal or a transfer. The exception covers these calls only, always with amount 0.
+
+      Only BTC is tried, though ccxt lists 101 withdrawal calls, one per coin. This assumes that
+      one permission covers all coins, which the test by hand has to confirm.
+
+      The code and its unit tests are in place. This stays open until the test by hand
+      ("Try the Bitstamp key checks with two real keys", under Check) confirms that Bitstamp
+      checks the permission before the request. If it checks the request first, every Bitstamp
+      key is refused.
+- [x] **One list of the exchange calls the app may make.** Make the promise something CI
       checks: a new kind of call (placing an order, say) should need a reviewed change to
       one list.
 
@@ -213,7 +242,9 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       - one list in code names every ccxt method `KrakenExchange` calls;
       - calling a method that is not on it fails at run time, and a test shows it;
       - a test asserts the exact list, so adding a method shows up in review.
-- [ ] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
+
+      Now each exchange class has its own list of requests; any other fails before it is sent.
+- [x] **An exchange that cannot be reached is a 502, not a 403 or a 500.** Today an
       unexpected error in `validateCredentials` becomes a 403 whose body is built from the ccxt error object,
       and one in `validateCredentialLimitations` becomes a generic 500.
 
@@ -223,13 +254,17 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
         again.";
       - the response carries no ccxt error text; the error is logged;
       - a unit test covers it.
-- [ ] **Tell users which permissions to turn on.** Today they find out from a 403.
+
+      Now both answer that 502; the log names the error's class and code, not its text.
+- [x] **Tell users which permissions to turn on.** Today they find out from a 403.
 
       Done when:
       - `README.md` has a section on adding a Kraken key: turn on "Query closed orders &
         trades" only, everything else off; and restrict the key to the server's IP address,
         as Kraken's key guide recommends;
       - the 403s from the key checks point to that section.
+
+      Now "Exchange key permissions" in `README.md` covers all three exchanges; each 403 names it.
 
 ## Check
 
@@ -239,6 +274,11 @@ endpoint's "API Key Permissions Required" line, read 2026-12-23). Most important
       the permission each call needs but not the exact error a key without it gets, so this
       confirms that each one really comes back as ccxt's `PermissionDenied`. Record the
       outcome here.
+- [ ] **Try the Bitstamp key checks with two real keys** (by hand, not in CI). One with only
+      User transactions on, which must be accepted; one with orders, withdrawals and transfers
+      on, which must be refused, naming them. This confirms that the calls with amount 0 come
+      back "No permission found" on the first key and something else on the second, and shows
+      whether one withdrawal permission covers all coins. Record the outcome here.
 
 - [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one
