@@ -82,6 +82,55 @@ describe('runKeyCheck', () => {
     ]);
   });
 
+  it.each([
+    [
+      'Bitstamp',
+      'bitstamp {"status": "error", "reason": "API key not found", "code": "API0001", "key": "secret"}',
+      'AuthenticationError "API0001 / API key not found"',
+    ],
+    [
+      'Bitstamp, by request field',
+      'bitstamp {"status": "error", "reason": {"amount": ["Ensure this value is greater than 0."], "__all__": ["Order could not be placed."], "price": [""]}, "code": "", "key": "secret"}',
+      'AuthenticationError "amount: Ensure this value is greater than 0. / Order could not be placed."',
+    ],
+    [
+      'Binance',
+      'binance {"code":-2015,"msg":"Invalid API-key, IP, or permissions for action.","key":"secret"}',
+      'AuthenticationError "-2015 / Invalid API-key, IP, or permissions for action."',
+    ],
+  ])(
+    "should log %s's code and reason from ccxt's error, and no other field",
+    async (_exchange, message, logged) => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      const error = new AuthenticationError(message);
+
+      await runKeyCheck({
+        liveness: { call: () => Promise.reject(error), permission: 'R' },
+        mustFail: [],
+      });
+      const calls = warnSpy.mock.calls;
+      warnSpy.mockRestore();
+
+      expect(calls).toEqual([[`A key check call failed: ${logged}`]]);
+    },
+  );
+
+  it('should leave out an answer that is not a short code or reason', async () => {
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+    const error = new AuthenticationError(
+      'bitstamp {"reason": "key=\\"abc\\" not found"}',
+    );
+
+    await runKeyCheck({
+      liveness: { call: () => Promise.reject(error), permission: 'R' },
+      mustFail: [],
+    });
+    const calls = warnSpy.mock.calls;
+    warnSpy.mockRestore();
+
+    expect(calls).toEqual([['A key check call failed: AuthenticationError']]);
+  });
+
   it.each(['liveness', 'must-fail'])(
     'should log an unreachable exchange in the %s call, without the error text',
     async (failing) => {

@@ -465,13 +465,16 @@ describe('App e2e', () => {
       [
         'an unexpected error of a must-fail call',
         ExchangeNameEnum.KRAKEN,
-        { ...readOnlyKey, Balance: json({ error: [ccxtText] }) },
+        {
+          ...readOnlyKey,
+          Balance: json({ error: ['EGeneral:Something new'], text: ccxtText }),
+        },
         'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds". See "Exchange key permissions" in the README.',
       ],
       [
         'an unexpected error of Bitstamp',
         ExchangeNameEnum.BITSTAMP,
-        { user_transactions: json({ error: ccxtText }) },
+        { user_transactions: json({ error: 'Something new', text: ccxtText }) },
         'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
       ],
       [
@@ -481,7 +484,11 @@ describe('App e2e', () => {
           ...bitstampReadOnlyKey,
           cancel_order: json({ error: 'Order not found.', text: ccxtText }),
           btc_withdrawal: json(
-            { status: 'error', reason: { amount: [ccxtText] } },
+            {
+              status: 'error',
+              reason: { amount: ['Ensure this value is greater than 0.'] },
+              text: ccxtText,
+            },
             400,
           ),
         },

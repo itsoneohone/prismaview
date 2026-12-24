@@ -4,6 +4,7 @@ import {
   BadGatewayException,
   ForbiddenException,
   HttpException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
@@ -28,6 +29,15 @@ describe('assertKeyAccepted', () => {
     expect(error).toBeInstanceOf(ForbiddenException);
     expect(error.message).toBe(
       'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
+    );
+  });
+
+  it("should answer 500 when the exchange refused the app's request, not blame the key", () => {
+    const error = answer({ status: 'appError' });
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(error.message).toBe(
+      'The exchange refused the request the app sent to check the key. This is a fault in the app, not in your key.',
     );
   });
 
