@@ -196,6 +196,10 @@ What the check can answer:
   request to Kraken must carry a higher number (a nonce) than the key's last one, and another
   program can push that number ahead of the app's. If one does, make a new key for this app
   alone.
+- **500, "The exchange refused the request the app sent to check the key. This is a fault in
+  the app, not in your key.":** the exchange said the app's request was malformed. Nothing is
+  wrong with the key; the server log names the exchange's answer (for Kraken, such as
+  "EGeneral:Invalid arguments").
 
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
@@ -209,8 +213,8 @@ deny them, which proves that a permission is off. They are described below.
 Turn on only **Query closed orders & trades**. Leave everything else off. The names here are
 those of Kraken's API docs.
 
-The check asks for the closed orders of one second in 2010, which must work. Then it makes four
-requests that Kraken must deny:
+The check asks for your latest closed orders, which must work. Then it makes four requests that
+Kraken must deny:
 
 | Must be off | What the check asks for |
 | --- | --- |
@@ -253,8 +257,9 @@ only reads, so it may be on or off.
 
 ### Bitstamp
 
-Turn on only **User transactions**. Leave everything else off. The check tests that these are
-off:
+Turn on only **User transactions**. Leave everything else off. Bitstamp sends an email to
+activate each new key: until you do, the check answers that the exchange did not accept the key.
+The check tests that these are off:
 
 - Account balance
 - Open orders

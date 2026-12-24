@@ -12,11 +12,13 @@ import { AllowedCall } from '@lib/exchange/shared/guarded-client';
  */
 
 /**
- * Sent to Kraken's `CancelOrder` by the key check. It has the shape of a Kraken order id, but
- * it is three plain words, and Kraken's order ids are random and start with "O". Letters and
- * dashes only: never change it to a number (see `KrakenExchange.checkKey`).
+ * Sent to Kraken's `CancelOrder` by the key check. It has the exact shape of a Kraken order id
+ * ("O", then 5, 5 and 6 capital letters or digits), so that Kraken gets as far as checking the
+ * key's permission. An id of another shape gets "EOrder:Invalid order" even from a key that may
+ * not cancel (seen with a real key, December 2026). Kraken's ids are random, so none is all "A".
+ * Letters and dashes only: never change it to a number (see `KrakenExchange.checkKey`).
  */
-export const KRAKEN_IMPOSSIBLE_ORDER_ID = 'NOSUCH-ORDER-EXISTS';
+export const KRAKEN_IMPOSSIBLE_ORDER_ID = 'OAAAAA-AAAAA-AAAAAA';
 
 /**
  * Sent to Bitstamp's `cancel_order/` by the key check. Bitstamp's order ids are large positive

@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import {
   AuthenticationError,
+  BadRequest,
   BaseError,
   Exchange,
   ExchangeNotAvailable,
@@ -25,10 +26,12 @@ export type KeyCheckResult =
   // The key can do more than read trades: `permissions` have to be off
   | { status: 'tooBroad'; permissions: string[] }
   // The exchange could not be reached, so nothing is known about the key
-  | { status: 'unreachable' };
+  | { status: 'unreachable' }
+  // The exchange refused the request itself, as malformed: a fault in the app, not in the key
+  | { status: 'appError' };
 
 export type KeyCheckErrorKind =
-  'denied' | 'authentication' | 'unreachable' | 'other';
+  'denied' | 'authentication' | 'badRequest' | 'unreachable' | 'other';
 
 /**
  * Say what a failed ccxt call means for a key check.
@@ -45,6 +48,11 @@ export function classifyKeyCheckError(error: unknown): KeyCheckErrorKind {
   }
   if (error instanceof AuthenticationError) {
     return 'authentication';
+  }
+  // The exchange says the request is malformed (Kraken "EGeneral:Invalid arguments"). That is
+  // the app's request, whatever the key
+  if (error instanceof BadRequest) {
+    return 'badRequest';
   }
   // Timeouts, outages, maintenance, rate limits and nonce errors all extend NetworkError
   if (error instanceof NetworkError) {
@@ -162,6 +170,8 @@ export async function runKeyCheck({
       return { status: 'cannotReadTrades', permission: liveness.permission };
     case 'unreachable':
       return { status: 'unreachable' };
+    case 'badRequest':
+      return { status: 'appError' };
     // 'other' too: a wrong secret is not always an AuthenticationError. ccxt has no mapping
     // for Kraken's "EAPI:Invalid signature", and throws a plain Error if it cannot decode it
     default:
@@ -179,6 +189,13 @@ export async function runKeyCheck({
     // Only "permission denied" proves that a permission is off
     if (outcome !== 'denied') {
       check.permissions.forEach((permission) => permissions.add(permission));
+    }
+    // A failure is logged by `tryCall`; a call that went through is logged here, so that the
+    // log says why each permission is named
+    if (outcome === 'success') {
+      logger.warn(
+        `A key check call that must be denied went through: ${check.permissions.join(', ')}`,
+      );
     }
   }
 
@@ -216,7 +233,10 @@ function classifyAndLog(error: unknown): KeyCheckErrorKind {
     const { description, hasCode } = describeError(error);
     const message = `A key check call failed: ${description}`;
     const isWrapped = error instanceof BaseError && error.cause !== undefined;
-    if (isWrapped && !hasCode) {
+    if (kind === 'badRequest') {
+      // The exchange refused the app's own request: a mistake in the code
+      logger.error(`${message} (the exchange refused the request itself)`);
+    } else if (isWrapped && !hasCode) {
       // Network failures carry a code. Without one, it may be a mistake in the code
       logger.error(`${message} (not a known network failure)`);
     } else {
@@ -227,8 +247,86 @@ function classifyAndLog(error: unknown): KeyCheckErrorKind {
 }
 
 /**
+ * The exchange's own error code, as an exchange class attaches it to an error it throws (see
+ * `withExchangeAnswer`). Only a short text of letters, digits and a few signs is kept: an
+ * error code such as "EGeneral:Invalid arguments", never something that could carry a key.
+ */
+const EXCHANGE_ANSWER = /^[A-Za-z0-9 :._/,()'-]{1,120}$/;
+
+/**
+ * Fields of an exchange's error body that hold its code or reason: Bitstamp's `code` and
+ * `reason`, Binance's `code` and `msg`, and the like.
+ */
+const ANSWER_FIELDS = ['code', 'reason', 'msg', 'message', 'error'];
+
+/**
+ * The texts in a field of an error body: a text or number, a list of them, or, one level
+ * down, an object of them by request field, as Bitstamp sends
+ * `{"reason": {"amount": ["Ensure this value is greater than 0."]}}` ("amount: Ensure ...").
+ * Bitstamp's `__all__` is not a request field, so its texts stand alone.
+ */
+function textsOf(value: unknown, field?: string): string[] {
+  if (value === '') {
+    return [];
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    return [
+      field && field !== '__all__' ? `${field}: ${value}` : String(value),
+    ];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) =>
+      typeof item === 'object' ? [] : textsOf(item, field),
+    );
+  }
+  if (field === undefined && typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([key, item]) => textsOf(item, key));
+  }
+  return [];
+}
+
+/**
+ * The exchange's own code and reason, from an error that ccxt threw on its answer. ccxt's
+ * message is the exchange's id, a space and the body, such as 'bitstamp {"status": "error",
+ * "reason": "API key not found", "code": "API0001"}'. Only the fields in `ANSWER_FIELDS` are
+ * read, never the rest of the body.
+ */
+function answerInCcxtMessage(error: BaseError): string | undefined {
+  const start = error.message.indexOf(' {');
+  if (start < 0) {
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(error.message.slice(start + 1));
+  } catch {
+    return undefined;
+  }
+  if (typeof body !== 'object' || body === null) {
+    return undefined;
+  }
+  const parts = ANSWER_FIELDS.flatMap((field) =>
+    textsOf((body as Record<string, unknown>)[field]),
+  );
+  return parts.length > 0 ? parts.join(' / ') : undefined;
+}
+
+/**
+ * Attach the exchange's error code to an error, so that the log names it (see
+ * `describeError`). The error's message stays as it is.
+ */
+export function withExchangeAnswer<T extends Error>(
+  error: T,
+  answer: string,
+): T {
+  return Object.assign(error, { exchangeAnswer: answer });
+}
+
+/**
  * Name an error and its causes, by class and code, such as "NetworkError < Error
- * EHOSTUNREACH". Never the messages, nor the errors: they may carry what was sent.
+ * EHOSTUNREACH", and the exchange's error code if one was attached, such as
+ * 'BadRequest "EGeneral:Invalid arguments"'. Never the messages, nor the errors: they may
+ * carry what was sent.
  */
 function describeError(error: unknown) {
   const names: string[] = [];
@@ -243,7 +341,14 @@ function describeError(error: unknown) {
     const { code } = current as { code?: unknown };
     const isCode = typeof code === 'string' && /^\w{1,40}$/.test(code);
     hasCode ||= isCode;
-    names.push(current.constructor.name + (isCode ? ` ${code}` : ''));
+    const exchangeAnswer =
+      (current as { exchangeAnswer?: unknown }).exchangeAnswer ??
+      (current instanceof BaseError ? answerInCcxtMessage(current) : undefined);
+    const answer =
+      typeof exchangeAnswer === 'string' && EXCHANGE_ANSWER.test(exchangeAnswer)
+        ? ` "${exchangeAnswer}"`
+        : '';
+    names.push(current.constructor.name + (isCode ? ` ${code}` : '') + answer);
     current = current.cause;
   }
   return { description: names.join(' < '), hasCode };

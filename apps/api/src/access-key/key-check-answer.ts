@@ -1,4 +1,8 @@
-import { BadGatewayException, ForbiddenException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ForbiddenException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
 
 // Ends each 403. It gives the title of the section, not a path or a link: a client may show the
@@ -32,6 +36,11 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
       // says what to do if that keeps failing
       throw new BadGatewayException(
         'Could not reach the exchange to check the key. Try again.',
+      );
+    case 'appError':
+      // The server log names the exchange's answer (see `describeError` in key-check.ts)
+      throw new InternalServerErrorException(
+        'The exchange refused the request the app sent to check the key. This is a fault in the app, not in your key.',
       );
     default:
       // Never accept a key on a result this function does not know

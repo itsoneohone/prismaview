@@ -305,7 +305,7 @@ describe('Allowed calls', () => {
           method: 'POST',
           api: 'private',
           path: 'CancelOrder',
-          params: { txid: 'NOSUCH-ORDER-EXISTS' },
+          params: { txid: 'OAAAAA-AAAAA-AAAAAA' },
         },
         { method: 'POST', api: 'private', path: 'Ledgers' },
         { method: 'POST', api: 'private', path: 'WithdrawStatus' },
