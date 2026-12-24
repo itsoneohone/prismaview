@@ -79,6 +79,9 @@ export class BinanceExchange extends BaseExchange {
     if (outcome === 'unreachable') {
       return { status: 'unreachable' };
     }
+    if (outcome === 'badRequest') {
+      return { status: 'appError' };
+    }
     if (outcome !== 'success') {
       return { status: 'wrongKey' };
     }

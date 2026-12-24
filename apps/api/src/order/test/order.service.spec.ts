@@ -518,8 +518,8 @@ describe('OrderService', () => {
         const [keyCheck, ...pages] = requests
           .filter((r) => r.endpoint === 'ClosedOrders')
           .map((r) => r.params);
-        // The key check's own request, which stays as it is
-        expect(keyCheck).toEqual({ start: '1262304000', end: '1262304001' });
+        // The key check's own request asks for no window
+        expect(keyCheck).toEqual({});
         return {
           saved: saved.orders.sort(),
           skipped: skipped.orders.sort(),
@@ -950,7 +950,8 @@ describe('OrderService', () => {
         }
         const log = logged.join('\n');
         // Whatever fails, these are never logged
-        expect(log).not.toMatch(/text-of-the-exchange|E[A-Z][A-Za-z]+:/);
+        // Kraken's error code may be named (see `describeError`); its other text never
+        expect(log).not.toMatch(/text-of-the-exchange/);
         expect(log).not.toContain(secret);
         expect(log).not.toContain(plainSecret);
         expect(status).toHaveBeenCalledTimes(1);
@@ -1140,7 +1141,7 @@ describe('OrderService', () => {
           1,
         ],
       ])(
-        'should answer %s in full, log only its class and save nothing',
+        'should answer %s in full, log its class and save nothing',
         async (_name, failure, expected, errorClass, attempts) => {
           const { answer, log, pageRequests } = await sync([
             page('c'),
@@ -1149,8 +1150,11 @@ describe('OrderService', () => {
           ]);
 
           expect(answer).toEqual(expected);
-          expect(log.split('\n')).toContain(
-            `The order sync failed: ${errorClass}`,
+          // The class, and Kraken's error code where it has one (see `describeError`)
+          expect(log.split('\n')).toContainEqual(
+            expect.stringMatching(
+              new RegExp(`^The order sync failed: ${errorClass}( "[^"]+")?$`),
+            ),
           );
           expect(pageRequests).toBe(1 + attempts);
           expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();

@@ -172,7 +172,9 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       - unit tests cover a valid key, a wrong key, and a key without "Query closed orders &
         trades".
 
-      Now asks for the closed orders of one second in 2010; the WebSocket token call is gone.
+      Now asks for the latest closed orders; the WebSocket token call is gone. (It first asked
+      for one second in 2010, which Kraken refuses as "Invalid arguments": found with a real
+      key, December 2026.)
 - [x] **Check the key again before each sync.** The check runs only when the key is added,
       and a user can widen the key on Kraken later.
 
@@ -475,17 +477,45 @@ its docs give it (see Check); none of this was run against Kraken.
 
 ## Check
 
-- [ ] **Try the Kraken key checks with two real keys** (by hand, not in CI). One with only
+- [x] **Try the Kraken key checks with two real keys** (by hand, not in CI). One with only
       "Query closed orders & trades", which must be accepted; one with Query Funds, trading,
       ledger and Withdraw on, which must be refused, naming all four. Kraken's docs give
       the permission each call needs but not the exact error a key without it gets, so this
       confirms that each one really comes back as ccxt's `PermissionDenied`. Record the
       outcome here.
-- [ ] **Try the Bitstamp key checks with two real keys** (by hand, not in CI). One with only
+
+      Done 2026-12-24. It found two faults, both fixed:
+      - Kraken refused the closed orders of one second in 2010 ("EGeneral:Invalid arguments",
+        perhaps because of the key's "Query start date"), so every key was refused, and the
+        answer blamed the key. The check now asks for the latest closed orders, and a request
+        Kraken calls malformed is answered with a 500 that says the fault is the app's;
+      - Kraken answered "EOrder:Invalid order" to the cancel of `NOSUCH-ORDER-EXISTS` from a
+        key that may not cancel: it checks the shape of the id before the permission. The id
+        is now `OAAAAA-AAAAA-AAAAAA`, in the shape of a Kraken order id.
+
+      Then: a key with no Funds, trading, ledger or Withdraw permission was accepted (Balance,
+      CancelOrder, Ledgers and WithdrawStatus all "EGeneral:Permission denied"). A key with
+      Query Funds, both trading permissions and Withdraw on was refused, naming those four:
+      Balance and WithdrawStatus went through, and CancelOrder got "EOrder:Invalid order". With
+      "Query ledger entries" on, Ledgers goes through and the answer names it and Withdraw. The
+      log now names Kraken's answer for every call that is not denied.
+- [x] **Try the Bitstamp key checks with two real keys** (by hand, not in CI). One with only
       User transactions on, which must be accepted; one with orders, withdrawals and transfers
       on, which must be refused, naming them. This confirms that the calls with amount 0 come
       back "No permission found" on the first key and something else on the second, and shows
       whether one withdrawal permission covers all coins. Record the outcome here.
+
+      Done 2026-12-24. A key with only "View your transactions" was accepted, once
+      activated from Bitstamp's email: all thirteen calls came back "No permission found", the
+      orders, withdrawal and transfers of amount 0 included, so Bitstamp looks at the permission
+      before the request. A key with every permission but withdrawals (balances, open orders,
+      cancel, buy, sell, transfers to and from main) was refused, naming those eleven: balance
+      and open orders went through, cancel got "Invalid id POST param.", the orders "Missing
+      amount and/or price POST parameters" or a reason by field. Each check took about 22 s.
+      Then the same key with withdrawals on (one switch in Bitstamp's form, for all coins): it
+      was refused naming all thirteen; "withdrawal-requests" went through and the BTC
+      withdrawal of 0 got "amount: Ensure this value is greater than or equal to 1E-7.", so
+      Bitstamp let it past the permission. The BTC call stands for every coin.
 
 - [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one

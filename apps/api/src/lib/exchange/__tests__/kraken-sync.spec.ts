@@ -136,7 +136,8 @@ describe('KrakenExchange.syncOrders', () => {
     const logged = logSpies.flatMap((spy) => spy.mock.calls.flat());
     for (const entry of logged) {
       expect(typeof entry).toBe('string');
-      expect(entry).not.toMatch(/secret text|E[A-Z][A-Za-z]+:|"error"|cursor-/);
+      // Kraken's error code may be named (see `describeError`); its other text never
+      expect(entry).not.toMatch(/secret text|"error"|cursor-/);
     }
     const pageRequests = requests.filter((r) => r.endpoint === 'ClosedOrders');
     return {

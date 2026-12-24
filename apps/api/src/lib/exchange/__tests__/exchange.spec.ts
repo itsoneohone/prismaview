@@ -273,21 +273,18 @@ describe('Exchanges', () => {
       expectOnlyLiveness();
     });
 
-    it('should ask for closed orders in a window before Kraken existed', async () => {
+    // Kraken answers "EGeneral:Invalid arguments" to a window in 2010 (seen with a real key)
+    it('should ask for closed orders without a window', async () => {
       await krakenExchange.validateCredentials();
 
-      const [{ start, end }] = spies.privatePostClosedOrders.mock.calls[0];
-      expect(start).toBeGreaterThan(0);
-      expect(end).toBeGreaterThan(start);
-      // Kraken opened in 2013
-      expect(end).toBeLessThan(Date.UTC(2011, 0, 1) / 1000);
+      expect(spies.privatePostClosedOrders.mock.calls).toEqual([[]]);
     });
 
     it('should try to cancel only an id that cannot be an order or a user reference', async () => {
       await krakenExchange.validateCredentials();
 
       expect(spies.privatePostCancelOrder.mock.calls).toEqual([
-        [{ txid: 'NOSUCH-ORDER-EXISTS' }],
+        [{ txid: 'OAAAAA-AAAAA-AAAAAA' }],
       ]);
       const [{ txid }] = spies.privatePostCancelOrder.mock.calls[0];
       // The shape of a Kraken order id, with no digit in it
@@ -431,10 +428,60 @@ describe('Exchanges', () => {
         },
       ],
       ['EService:Unavailable', { status: 'unreachable' }],
+      // Kraken refused the app's request: not the key's fault
+      ['EGeneral:Invalid arguments', { status: 'appError' }],
     ])('should stop at closed orders on "%s"', async (error, result) => {
       await expect(
         check({ ...readOnlyKey, ClosedOrders: error }),
       ).resolves.toEqual({ result, endpoints: ['ClosedOrders'] });
+    });
+
+    it("should log Kraken's answer when it refuses the app's request", async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+
+      await check({
+        ...readOnlyKey,
+        ClosedOrders: 'EGeneral:Invalid arguments',
+      });
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        'A key check call failed: BadRequest "EGeneral:Invalid arguments" (the exchange refused the request itself)',
+      );
+    });
+
+    it('should log each call that must be denied but went through', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+
+      await check({ ...readOnlyKey, Ledgers: undefined });
+
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          'A key check call that must be denied went through: Query ledger entries',
+        ],
+      ]);
+    });
+
+    it("should log Kraken's answer for a wrong key", async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+
+      await check({ ...readOnlyKey, ClosedOrders: 'EAPI:Invalid signature' });
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'A key check call failed: ExchangeError "EAPI:Invalid signature"',
+      );
+    });
+
+    it('should leave out of the log an answer that is not an error code', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+
+      await check({
+        ...readOnlyKey,
+        ClosedOrders: 'EAPI:Invalid key="abc+def"',
+      });
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'A key check call failed: ExchangeError',
+      );
     });
 
     // The last two are not in ccxt's table of Kraken errors
@@ -500,8 +547,10 @@ describe('Exchanges', () => {
       {
         status: 'error',
         reason: {
-          amount: ['Ensure this value is greater than 0. secret text'],
+          amount: ['Ensure this value is greater than 0.'],
         },
+        // Not a field of the reason: it never goes to the log
+        detail: 'secret text',
       },
       400,
     );
@@ -671,7 +720,11 @@ describe('Exchanges', () => {
           403,
         ),
       ],
-      ['an error that ccxt does not know', json({ error: 'secret text' })],
+      [
+        'an error that ccxt does not know',
+        // Its reason goes to the log; other fields of the body do not
+        json({ error: 'Something new', detail: 'secret text' }),
+      ],
       // ccxt gives the next three the class PermissionDenied
       [
         'an IP address that is not allowed',
@@ -738,7 +791,11 @@ describe('Exchanges', () => {
         const answers: [string, Answer][] = [
           ['success', json({ status: 'ok', id: 1 })],
           ['a list', json([])],
-          ['an error that ccxt does not know', json({ error: 'secret text' })],
+          [
+            'an error that ccxt does not know',
+            // Its reason goes to the log; other fields of the body do not
+            json({ error: 'Something new', detail: 'secret text' }),
+          ],
           [
             'a wrong signature',
             json({ status: 'error', reason: 'x', code: 'API0005' }, 403),

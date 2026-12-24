@@ -18,14 +18,12 @@ import {
   describeError,
   KeyCheckResult,
   runKeyCheck,
+  withExchangeAnswer,
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
 import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
-
-// One second in January 2010, before Kraken existed: no account has orders in it
-const NO_ORDERS_WINDOW = { start: 1262304000, end: 1262304001 };
 
 /** The period of a sync, as `ClosedOrders` takes it */
 interface ClosedOrdersWindow {
@@ -113,8 +111,11 @@ export class KrakenExchange extends BaseExchange {
     return runKeyCheck({
       liveness: {
         call: async () => {
+          // No window: Kraken answers "EGeneral:Invalid arguments" to one in 2010, before it
+          // existed (seen with a real key, December 2026). Without one it sends the latest 50
+          // closed orders at most, for the same cost
           this.closedOrdersResultOf(
-            await this.exchange.privatePostClosedOrders(NO_ORDERS_WINDOW),
+            await this.exchange.privatePostClosedOrders(),
           );
         },
         permission: this.tradesPermission,
@@ -173,20 +174,26 @@ export class KrakenExchange extends BaseExchange {
     ) {
       throw new ExchangeNotAvailable('The answer is not from the Kraken API');
     }
-    // Kraken's text stays out of the message, so that it cannot reach a log
+    // Kraken's text stays out of the message. It goes with the error for the log instead
+    // (see `withExchangeAnswer`)
     const message = 'Kraken answered with an error';
     for (const error of errors) {
       const { exact, broad } = this.exchange.exceptions;
-      this.exchange.throwExactlyMatchedException(exact, error, message);
-      this.exchange.throwBroadlyMatchedException(broad, error, message);
+      try {
+        this.exchange.throwExactlyMatchedException(exact, error, message);
+        this.exchange.throwBroadlyMatchedException(broad, error, message);
+      } catch (thrown) {
+        throw withExchangeAnswer(thrown as Error, error);
+      }
     }
     // "EService" is Kraken's category for its own outages. ccxt's table lacks some of them,
     // such as "EService:Timeout"
-    if (errors.some((error) => error.startsWith('EService:'))) {
-      throw new ExchangeNotAvailable(message);
+    const outage = errors.find((error) => error.startsWith('EService:'));
+    if (outage !== undefined) {
+      throw withExchangeAnswer(new ExchangeNotAvailable(message), outage);
     }
     if (errors.length > 0) {
-      throw new ExchangeError(message);
+      throw withExchangeAnswer(new ExchangeError(message), errors.join(', '));
     }
   }
 
