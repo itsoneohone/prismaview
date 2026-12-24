@@ -49,6 +49,12 @@ Reference files for on-demand context (load with `@`):
 
 Setup, running the app and the tests are in `README.md`; open work is in `ROADMAP.md`.
 
+## Skills
+
+`.claude/skills/` holds Prisma's own skills (from `prisma/skills` on GitHub), for work on the
+schema, migrations, the client and upgrades. `skills-lock.json` at the repository root records
+which were installed and their hashes.
+
 ## Keeping docs in sync
 
 `README.md`, `CLAUDE.md`, `.claude/memory/project-context.md`, `.claude/docs/architecture.md` and `.claude/docs/conventions.md` are part of the codebase — they move in the same change as the code that affects them, not deferred to a separate cleanup PR. A stale doc is worse than no doc.
