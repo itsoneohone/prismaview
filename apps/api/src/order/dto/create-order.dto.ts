@@ -1,5 +1,6 @@
 import { OmitType } from '@nestjs/mapped-types';
 import {
+  ExchangeNameEnum,
   OrderCreatedByEnum,
   OrderSideEnum,
   OrderStatusEnum,
@@ -98,6 +99,11 @@ export class CreateOrderDbDto extends OmitType(CreateOrderDto, ['timestamp']) {
   @IsNumber()
   @IsOptional()
   accessKeyId: number;
+
+  // Not set for an order entered by hand
+  @IsEnum(ExchangeNameEnum)
+  @IsOptional()
+  exchange?: ExchangeNameEnum;
 
   @IsNumber()
   @IsOptional()

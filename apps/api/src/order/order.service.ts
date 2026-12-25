@@ -293,13 +293,13 @@ export class OrderService {
    * and lists it again.
    *
    * @param userId
-   * @param accessKeyId
+   * @param accessKey
    * @param ccxtOrders Orders that are not stored yet
    * @returns
    */
   private _mapOrders(
     userId: number,
-    accessKeyId: number,
+    accessKey: AccessKey,
     ccxtOrders: any[],
   ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedOrder[] } {
     const notSaved: NotSavedOrder[] = [];
@@ -315,7 +315,7 @@ export class OrderService {
       try {
         const dto = OrderDtoMappers.ccxtToCreateOrderDbDto(
           userId,
-          accessKeyId,
+          accessKey,
           order,
         );
         if (!toOrderType(order.type)) {
@@ -410,8 +410,9 @@ export class OrderService {
           return zip(
             of(allOrdersDict),
             from(
-              // Find the orders this user already stored. An exchange order
-              // id is unique per user, so orders of other users do not count.
+              // Find the orders this user already stored, from this exchange or
+              // by hand. An exchange order id is unique per user and exchange, so
+              // orders of other users or of another exchange do not count.
               this.prisma.order.findMany({
                 select: { id: true, orderId: true },
                 where: {
@@ -419,6 +420,7 @@ export class OrderService {
                   orderId: {
                     in: allOrderIds,
                   },
+                  OR: [{ exchange: accessKey.exchange }, { exchange: null }],
                 },
               }),
             ),
@@ -429,16 +431,18 @@ export class OrderService {
             'Skipping existing orders and creating new orders...',
           );
           // Delete from the fetched orders those that are already saved in the DB
-          const skippedOrders = [];
-          allOrderIds.forEach((order) => {
-            skippedOrders.push(order.orderId);
-            delete allOrdersDict[order.orderId];
+          // An id can be stored twice, from the exchange and by hand: list it once
+          const skippedOrders = [
+            ...new Set(allOrderIds.map((order) => order.orderId)),
+          ];
+          skippedOrders.forEach((orderId) => {
+            delete allOrdersDict[orderId];
           });
 
           // Prepare the order DTOs
           const { dtos, notSaved } = this._mapOrders(
             userId,
-            accessKey.id,
+            accessKey,
             Object.values(allOrdersDict),
           );
 

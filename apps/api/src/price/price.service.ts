@@ -14,7 +14,7 @@ import { getTickerSymbols } from 'src/order/common/utils';
 import { CreatePriceDto } from 'src/price/dto';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { uniq } from 'lodash';
-import { FetchDirection } from '@/shared/constants/price';
+import { FetchDirection, PRICE_TIMEFRAME } from '@/shared/constants/price';
 import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';
 import { getLogTraceID, logWithTraceID } from 'src/shared/utils/logging';
 
@@ -635,7 +635,12 @@ export class PriceService {
       ),
     );
 
-    const ohlcv = await exchange.fetchOHLCV(market, '1m', since, limit);
+    const ohlcv = await exchange.fetchOHLCV(
+      market,
+      PRICE_TIMEFRAME,
+      since,
+      limit,
+    );
 
     return ohlcv.map((item) => {
       return [...item, new Date(item[0]).toISOString()];
@@ -681,6 +686,7 @@ export class PriceService {
         timestamp: BigInt(timestamp),
         datetime: new Date(timestamp),
         exchange: cryptoExchange.getName(),
+        timeframe: PRICE_TIMEFRAME,
       };
 
       return priceDto;

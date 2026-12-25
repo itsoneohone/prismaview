@@ -223,7 +223,8 @@ What the check can answer:
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
 `POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
-Each mode goes by the time an order was closed, and skips the orders that are already stored:
+Each mode goes by the time an order was closed, and skips the orders that are already stored from
+the same exchange, and those that you entered by hand with the exchange's order id:
 
 - **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
   sync, and to repair gaps. It takes long on a large account: about 6 seconds for every 50 orders
@@ -413,7 +414,7 @@ $ pnpm --filter api run test:e2e:run
 
 The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
-**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key and order. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade and transfer. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
 Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 

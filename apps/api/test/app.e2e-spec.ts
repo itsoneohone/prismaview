@@ -61,7 +61,8 @@ function assertTestDatabase(databaseUrl: string | undefined): void {
     throw new Error(
       `Refusing to run the end-to-end suite: DATABASE_URL must name a test ` +
         `database (a name ending in "_test"), got "${databaseName}". ` +
-        `The suite deletes every user, access key and order in that database.`,
+        `The suite deletes every user, user setting, access key, order, trade ` +
+        `and transfer in that database.`,
     );
   }
 }
@@ -1240,8 +1241,8 @@ describe('App e2e', () => {
       });
     });
 
-    // An exchange order id is unique per user, not across users: the sync of
-    // one user must save orders another user already stored with the same ids.
+    // An exchange order id is unique per user and exchange, not across users: the
+    // sync of one user must save orders another user already stored with the same ids.
     describe('sync orders shared with another user', () => {
       let exchangeSyncSpy: jest.SpyInstance;
       let keyCheckSpy: jest.SpyInstance;
@@ -1324,7 +1325,7 @@ describe('App e2e', () => {
         });
         await prisma.order.createMany({
           data: exchangeOrders.map((o) =>
-            OrderDtoMappers.ccxtToCreateOrderDbDto(otherUserId, otherKey.id, o),
+            OrderDtoMappers.ccxtToCreateOrderDbDto(otherUserId, otherKey, o),
           ),
         });
         expect(await storedOrderIds(otherUserId)).toEqual(
@@ -1547,6 +1548,237 @@ describe('App e2e', () => {
           .expectJsonLike({
             message: [{ field: 'orderId', error: ['orderId already exists'] }],
           });
+      });
+
+      describe('the exchange of an order', () => {
+        const orderIdTaken = {
+          message: [{ field: 'orderId', error: ['orderId already exists'] }],
+        };
+        const post = (prefix: string, dto: object) =>
+          pactum
+            .spec()
+            .post('/order')
+            .withBearerToken(`$S{${prefix}Token}`)
+            .withBody(dto);
+        const patch = (prefix: string, id: number, dto: object) =>
+          pactum
+            .spec()
+            .patch(`/order/${id}`)
+            .withBearerToken(`$S{${prefix}Token}`)
+            .withBody(dto);
+        const addKey = (userId: number, exchange: ExchangeNameEnum) =>
+          prisma.accessKey.create({
+            data: { ...encryptedAccessKeyStub(userId), exchange },
+          });
+        const ordersOf = (userId: number) =>
+          prisma.order.findMany({
+            where: { userId },
+            select: { orderId: true, exchange: true, accessKeyId: true },
+            orderBy: { id: 'asc' },
+          });
+
+        it('refuses the order id of another order entered by hand, for a new order and a changed one', async () => {
+          const userId = await signUpAndIn(
+            { email: 'by-hand-user@mailinator.com', password: 'qwerty1!' },
+            'byHandUser',
+          );
+          const first = CreateOrderDtoStub();
+          const second = CreateOrderDtoStub();
+          // The exchange is not for the client to set
+          await post('byHandUser', {
+            ...first,
+            exchange: ExchangeNameEnum.KRAKEN,
+          }).expectStatus(HttpStatus.CREATED);
+          const secondId: number = await post('byHandUser', second)
+            .expectStatus(HttpStatus.CREATED)
+            .returns('id');
+
+          await post('byHandUser', first)
+            .expectStatus(HttpStatus.BAD_REQUEST)
+            .expectJsonLike(orderIdTaken);
+          await patch('byHandUser', secondId, { orderId: first.orderId })
+            .expectStatus(HttpStatus.BAD_REQUEST)
+            .expectJsonLike(orderIdTaken);
+
+          expect(await ordersOf(userId)).toEqual(
+            [first, second].map(({ orderId }) => ({
+              orderId,
+              exchange: null,
+              accessKeyId: null,
+            })),
+          );
+        });
+
+        it('takes any number of orders entered by hand without an order id', async () => {
+          const userId = await signUpAndIn(
+            { email: 'no-id-user@mailinator.com', password: 'qwerty1!' },
+            'noIdUser',
+          );
+          for (let i = 0; i < 2; i++) {
+            await post('noIdUser', {
+              ...CreateOrderDtoStub(),
+              orderId: undefined,
+            }).expectStatus(HttpStatus.CREATED);
+          }
+          expect((await ordersOf(userId)).map((o) => o.orderId)).toEqual([
+            null,
+            null,
+          ]);
+        });
+
+        it('refuses to give a synced order the id of another one of the same exchange', async () => {
+          const userId = await signUpAndIn(
+            { email: 'synced-user@mailinator.com', password: 'qwerty1!' },
+            'syncedUser',
+          );
+          const key = await addKey(userId, ExchangeNameEnum.KRAKEN);
+          await sync('syncedUser', key.id);
+          const synced = await prisma.order.findFirst({
+            where: { userId, orderId: exchangeOrderIds[1] },
+          });
+
+          await patch('syncedUser', synced.id, { orderId: exchangeOrderIds[0] })
+            .expectStatus(HttpStatus.BAD_REQUEST)
+            .expectJsonLike(orderIdTaken);
+
+          expect(await storedOrderIds(userId)).toEqual(
+            [...exchangeOrderIds].sort(),
+          );
+        });
+
+        it('skips an order that the user entered by hand, and lists an id stored twice once', async () => {
+          const userId = await signUpAndIn(
+            { email: 'skip-by-hand@mailinator.com', password: 'qwerty1!' },
+            'skipByHand',
+          );
+          const key = await addKey(userId, ExchangeNameEnum.KRAKEN);
+          const [byHand, other] = exchangeOrderIds;
+          await post('skipByHand', {
+            ...CreateOrderDtoStub(),
+            orderId: byHand,
+          }).expectStatus(HttpStatus.CREATED);
+
+          const first = await sync('skipByHand', key.id);
+          expect(first.saved).toEqual({ orders: [other], count: 1 });
+          expect(first.skipped).toEqual({ orders: [byHand], count: 1 });
+          expect(await ordersOf(userId)).toEqual([
+            { orderId: byHand, exchange: null, accessKeyId: null },
+            {
+              orderId: other,
+              exchange: ExchangeNameEnum.KRAKEN,
+              accessKeyId: key.id,
+            },
+          ]);
+
+          // The synced order entered by hand too: its id is now stored twice
+          await post('skipByHand', {
+            ...CreateOrderDtoStub(),
+            orderId: other,
+          }).expectStatus(HttpStatus.CREATED);
+          const second = await sync('skipByHand', key.id);
+          expect(second.saved.count).toBe(0);
+          expect(second.skipped.count).toBe(2);
+          expect([...second.skipped.orders].sort()).toEqual(
+            [...exchangeOrderIds].sort(),
+          );
+        });
+
+        it('saves an order whose id the user already has from another exchange', async () => {
+          const userId = await signUpAndIn(
+            { email: 'two-exchanges@mailinator.com', password: 'qwerty1!' },
+            'twoExchanges',
+          );
+          const bitstampKey = await addKey(userId, ExchangeNameEnum.BITSTAMP);
+          await prisma.order.createMany({
+            data: exchangeOrders.map((o) =>
+              OrderDtoMappers.ccxtToCreateOrderDbDto(userId, bitstampKey, o),
+            ),
+          });
+          const krakenKey = await addKey(userId, ExchangeNameEnum.KRAKEN);
+
+          const body = await sync('twoExchanges', krakenKey.id);
+
+          expect(body.skipped.count).toBe(0);
+          expect(body.saved.count).toBe(exchangeOrders.length);
+          expect((await ordersOf(userId)).map((o) => o.exchange)).toEqual([
+            ExchangeNameEnum.BITSTAMP,
+            ExchangeNameEnum.BITSTAMP,
+            ExchangeNameEnum.KRAKEN,
+            ExchangeNameEnum.KRAKEN,
+          ]);
+        });
+      });
+
+      it('keeps orders, trades and transfers when the row of their key is deleted, and deletes them with the user', async () => {
+        const userId = await signUpAndIn(
+          { email: 'delete-key-row@mailinator.com', password: 'qwerty1!' },
+          'deleteKeyRow',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const owner = {
+          userId,
+          accessKeyId: key.id,
+          exchange: key.exchange,
+          datetime: new Date(),
+        };
+        await prisma.order.create({
+          data: OrderDtoMappers.ccxtToCreateOrderDbDto(
+            userId,
+            key,
+            exchangeOrders[0],
+          ),
+        });
+        const coin = '1MBABYDOGE';
+        const amount = new Prisma.Decimal(
+          '123456789012345678.123456789012345678',
+        );
+        await prisma.trade.create({
+          data: {
+            ...owner,
+            tradeId: 'trade-1',
+            symbol: `${coin}/${coin}`,
+            base: coin,
+            quote: coin,
+            side: 'BUY',
+            price: amount,
+            amount,
+            cost: amount,
+            source: 'TRADES',
+          },
+        });
+        await prisma.transfer.create({
+          data: {
+            ...owner,
+            transferId: 'transfer-1',
+            kind: 'WITHDRAWAL',
+            currency: coin,
+            exchangeCurrency: coin,
+            amount: amount.negated(),
+          },
+        });
+        const rows = async () => {
+          const args = {
+            where: { userId },
+            select: { accessKeyId: true, exchange: true },
+          };
+          return [
+            await prisma.order.findMany(args),
+            await prisma.trade.findMany(args),
+            await prisma.transfer.findMany(args),
+          ];
+        };
+        const { exchange } = key;
+
+        await prisma.accessKey.delete({ where: { id: key.id } });
+        const kept = [{ accessKeyId: null, exchange }];
+        expect(await rows()).toEqual([kept, kept, kept]);
+        const trade = await prisma.trade.findFirst({ where: { userId } });
+        expect(trade.amount.equals(amount)).toBe(true);
+
+        await prisma.user.delete({ where: { id: userId } });
+        expect(await rows()).toEqual([[], [], []]);
       });
     });
   });

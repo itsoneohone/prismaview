@@ -698,7 +698,7 @@ second to merge is brought up to date with the first and its tests are run again
         makes: the tests use calls already there, such as `Ledgers`;
       - unit tests cover a sync with no refusal and no wait, one that slows down after a refusal,
         and retries that run out; `README.md` gives the new speed.
-- [ ] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
+- [x] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
       and loss: an order can be filled by several trades, and deposits, withdrawals and rewards
       are not orders. This item makes the tables; nothing fills them yet.
 
@@ -737,6 +737,8 @@ second to merge is brought up to date with the first and its tests are run again
         `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`
         finds no difference;
       - the data model in `.claude/docs/architecture.md` is updated.
+
+      Done 2026-12-25: tried on a database with 29 orders and 24 prices, all kept unchanged.
 
 ### Other exchanges and the interface
 

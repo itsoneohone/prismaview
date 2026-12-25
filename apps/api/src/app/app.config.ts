@@ -25,8 +25,15 @@ export function setupMorgan(app: NestExpressApplication) {
   );
 }
 
-// Column that scopes a unique index to its owner (e.g. @@unique([userId, orderId]))
+// Column that scopes a unique index to its owner (e.g. @@unique([userId, orderId, exchange]))
 const OWNER_COLUMN = 'userId';
+
+// The two unique indexes on the orders' ids: one for the orders of an exchange, and one, written
+// by hand in the migration, for those entered by hand. The client sent only the order id
+const ORDER_ID_INDEXES = [
+  'order_userId_orderId_exchange_key',
+  'order_userId_orderId_no_exchange_key',
+];
 
 /**
  * Get the name of the field behind a Prisma unique constraint violation (P2002).
@@ -37,11 +44,11 @@ const OWNER_COLUMN = 'userId';
  * the index after the table, e.g. "user_email_key"), and only
  * `{ fields: [...] }` when Postgres does not name the constraint. For a unique
  * index over several columns the result is the joined column names (e.g.
- * "symbol_datetime_exchange"), except that a leading owner column (`userId`)
- * is left out: an index such as `@@unique([userId, orderId])` only scopes the
- * column by user, and the client sent the column, not the user, so the answer
- * names "orderId". `meta.target` is kept as a fallback for errors that still
- * carry it.
+ * "symbol_datetime_exchange_timeframe"), except that a leading owner column
+ * (`userId`) is left out: it only scopes the other columns by user, and the
+ * client sent those, not the user. The two unique indexes on the orders' ids
+ * (`ORDER_ID_INDEXES`) always give "orderId". `meta.target` is kept as a
+ * fallback for errors that still carry it.
  *
  * @param exception PrismaClientKnownRequestError with code P2002
  * @returns the field name, or 'unknown' when it cannot be found
@@ -57,6 +64,10 @@ export function getUniqueViolationField(
     const field =
       fields.length > 1 && fields[0] === OWNER_COLUMN ? fields[1] : fields[0];
     return String(field);
+  }
+
+  if (ORDER_ID_INDEXES.includes(constraint?.index)) {
+    return 'orderId';
   }
 
   if (typeof constraint?.index === 'string' && constraint.index) {

@@ -62,6 +62,7 @@ describe('PriceService', () => {
       timestamp: BigInt(1700000000000),
       datetime: undefined,
       exchange: ExchangeNameEnum.BINANCE,
+      timeframe: '1m',
     };
 
     const createdPrice = {
@@ -77,6 +78,7 @@ describe('PriceService', () => {
       timestamp: BigInt(1700000000000),
       datetime: new Date(1700000000000),
       exchange: ExchangeNameEnum.BINANCE,
+      timeframe: '1m',
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -174,6 +176,27 @@ describe('PriceService', () => {
       expect(res).toEqual([
         [1700000000000, 1, 2, 0.5, 1.5, 10, '2023-11-14T22:13:20.000Z'],
       ]);
+    });
+  });
+
+  describe('saveOhlcv()', () => {
+    it('stores the candles as 1-minute ones', async () => {
+      prisma.price.createMany.mockResolvedValue({ count: 1 });
+
+      await service.saveOhlcv(ExchangeNameEnum.BINANCE, 'BTC/USDT', [
+        [1700000000000, 1, 2, 0.5, 1.5, 10],
+      ]);
+
+      expect(prisma.price.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            symbol: 'BTC/USDT',
+            exchange: ExchangeNameEnum.BINANCE,
+            timeframe: '1m',
+          }),
+        ],
+        skipDuplicates: true,
+      });
     });
   });
 
