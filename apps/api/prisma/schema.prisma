@@ -19,6 +19,8 @@ model User {
   role         RoleEnum      @default(USER)
   accessKey    AccessKey[]
   order        Order[]
+  trades       Trade[]
+  transfers    Transfer[]
   userSettings UserSetting[]
 
   orderSyncJob OrderSyncJob[]
@@ -56,9 +58,11 @@ model AccessKey {
   createdAt DateTime         @default(now()) @db.Timestamptz()
   updatedAt DateTime         @updatedAt @db.Timestamptz()
 
-  userId Int
-  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  order  Order[]
+  userId    Int
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order     Order[]
+  trades    Trade[]
+  transfers Transfer[]
 
   orderSyncJob OrderSyncJob[]
 
@@ -98,33 +102,141 @@ model Order {
   userId Int
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // The exchange stays when the row of the access key is deleted. Null for an order entered by hand
+  exchange    ExchangeNameEnum?
   accessKeyId Int?
-  accessKey   AccessKey? @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
+  accessKey   AccessKey?        @relation(fields: [accessKeyId], references: [id], onDelete: SetNull)
 
-  // An exchange order id is unique per user, not across users
-  @@unique([userId, orderId])
+  // An exchange order id is unique per user and exchange, not across users. `orderId` comes right
+  // after `userId` because getUniqueViolationField (src/app/app.config.ts) names the column after it
+  @@unique([userId, orderId, exchange])
+  // PostgreSQL takes two null exchanges as different, so a second unique index covers the orders
+  // entered by hand: "order_userId_orderId_no_exchange_key" on (userId, orderId) where exchange is
+  // null. It is written by hand in the migration 20261226110000, as Prisma cannot declare it here
+  // without a preview feature. It must stay: do not drop it in a later migration
   @@index([datetime])
   @@index([timestamp])
   @@map("order")
 }
 
+// One execution. An order can be filled by several
+model Trade {
+  id          Int             @id @default(autoincrement())
+  // The exchange's id, or one the app makes for a trade entered by hand
+  tradeId     String          @db.VarChar(256)
+  // The exchange's id of the order that the trade filled, if known
+  orderId     String?         @db.VarChar(256)
+  datetime    DateTime        @db.Timestamptz()
+  symbol      String          @db.VarChar(65)
+  base        String          @db.VarChar(32)
+  quote       String          @db.VarChar(32)
+  side        OrderSideEnum
+  price       Decimal         @db.Decimal(36, 18)
+  amount      Decimal         @db.Decimal(36, 18)
+  cost        Decimal         @db.Decimal(36, 18)
+  // Null when no fee is reported
+  fee         Decimal?        @db.Decimal(36, 18)
+  feeCurrency String?         @db.VarChar(32)
+  source      TradeSourceEnum
+  rawData     Json?
+  createdAt   DateTime        @default(now()) @db.Timestamptz()
+  updatedAt   DateTime        @updatedAt @db.Timestamptz()
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Both null for a trade entered by hand. The exchange stays when the row of the key is deleted
+  exchange    ExchangeNameEnum?
+  accessKeyId Int?
+  accessKey   AccessKey?        @relation(fields: [accessKeyId], references: [id], onDelete: SetNull)
+
+  // A trade that this one may duplicate, such as the same one from another source
+  duplicateOfId Int?
+  duplicateOf   Trade?  @relation("TradeDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates    Trade[] @relation("TradeDuplicate")
+
+  // Two null exchanges count as different here, so for trades entered by hand it is the id the app
+  // makes that must be unique
+  @@unique([userId, exchange, symbol, tradeId])
+  @@index([duplicateOfId])
+  @@map("trade")
+}
+
+// A movement of one coin into, out of or within an account at an exchange
+model Transfer {
+  id               Int              @id @default(autoincrement())
+  // The exchange's id for the movement
+  transferId       String           @db.VarChar(256)
+  kind             TransferKindEnum
+  datetime         DateTime         @db.Timestamptz()
+  currency         String           @db.VarChar(32)
+  // The exchange's own name for the coin
+  exchangeCurrency String           @db.VarChar(32)
+  // Negative when it leaves the account
+  amount           Decimal          @db.Decimal(36, 18)
+  // Null when no fee is reported
+  fee              Decimal?         @db.Decimal(36, 18)
+  // The id of the transaction on the blockchain, if there is one
+  transactionId    String?          @db.VarChar(256)
+  // The cost as corrected by the user, null if not corrected
+  correctedCost    Decimal?         @db.Decimal(36, 18)
+  // Must be stored without any wallet address: take them out of the exchange's answer first. For
+  // the same reason, this table has no column for an address
+  rawData          Json?
+  createdAt        DateTime         @default(now()) @db.Timestamptz()
+  updatedAt        DateTime         @updatedAt @db.Timestamptz()
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The exchange stays when the row of the access key is deleted
+  exchange    ExchangeNameEnum
+  accessKeyId Int?
+  accessKey   AccessKey?       @relation(fields: [accessKeyId], references: [id], onDelete: SetNull)
+
+  // The other side of the same movement, such as the deposit that a withdrawal arrived as
+  matchingTransferId Int?
+  matchingTransfer   Transfer?  @relation("TransferMatch", fields: [matchingTransferId], references: [id], onDelete: SetNull)
+  matchedBy          Transfer[] @relation("TransferMatch")
+
+  @@unique([userId, exchange, kind, transferId])
+  @@index([matchingTransferId])
+  @@map("transfer")
+}
+
+// How many USD one unit of a currency was worth on a day, according to a source
+model FxRate {
+  id        Int      @id @default(autoincrement())
+  currency  String   @db.VarChar(32)
+  day       DateTime @db.Date
+  source    String   @db.VarChar(32)
+  usdRate   Decimal  @db.Decimal(36, 18)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+  updatedAt DateTime @updatedAt @db.Timestamptz()
+
+  @@unique([currency, day, source])
+  @@map("fx_rate")
+}
+
 model Price {
   id        Int              @id @default(autoincrement())
-  symbol    String           @db.VarChar(16)
-  base      String           @db.VarChar(8)
-  quote     String           @db.VarChar(8)
-  open      Decimal          @db.Decimal(20, 8)
-  high      Decimal          @db.Decimal(20, 8)
-  low       Decimal          @db.Decimal(20, 8)
-  close     Decimal          @db.Decimal(20, 8)
-  volume    Decimal          @db.Decimal(20, 8)
+  symbol    String           @db.VarChar(65)
+  base      String           @db.VarChar(32)
+  quote     String           @db.VarChar(32)
+  // The length of the candle, as ccxt writes it: "1m" is one minute
+  timeframe String           @db.VarChar(8)
+  open      Decimal          @db.Decimal(36, 18)
+  high      Decimal          @db.Decimal(36, 18)
+  low       Decimal          @db.Decimal(36, 18)
+  close     Decimal          @db.Decimal(36, 18)
+  volume    Decimal          @db.Decimal(36, 18)
   timestamp BigInt
   datetime  DateTime         @db.Timestamptz()
   exchange  ExchangeNameEnum
   createdAt DateTime         @default(now()) @db.Timestamptz()
   updatedAt DateTime         @updatedAt @db.Timestamptz()
 
-  @@unique([symbol, datetime, exchange])
+  @@unique([symbol, datetime, exchange, timeframe])
   @@index([symbol])
   @@index([datetime])
   @@map("price")
@@ -151,6 +263,21 @@ enum OrderTypeEnum {
 enum OrderSideEnum {
   BUY
   SELL
+}
+
+// Where a trade comes from: the exchange's list of trades, its ledger, or the user, by hand
+enum TradeSourceEnum {
+  TRADES
+  LEDGER
+  MANUAL
+}
+
+enum TransferKindEnum {
+  DEPOSIT
+  WITHDRAWAL
+  REWARD
+  INTERNAL
+  OTHER
 }
 
 // One run of the order sync, which goes on after its request is answered.

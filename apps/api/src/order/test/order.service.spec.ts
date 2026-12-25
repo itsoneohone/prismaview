@@ -1734,6 +1734,51 @@ describe('OrderService', () => {
         expect(response.saved).toEqual({ orders: ['B', 'D'], count: 2 });
         expect(response.skipped).toEqual({ orders: ['A', 'C'], count: 2 });
       });
+
+      it("looks for stored orders of the key's exchange or of none, and saves the new ones with that exchange", async () => {
+        const stored = secretCipher.encrypt(plainSecret);
+
+        await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        expect(prisma.order.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              userId,
+              orderId: { in: ['A', 'B', 'C', 'D'] },
+              OR: [{ exchange: ExchangeNameEnum.KRAKEN }, { exchange: null }],
+            },
+          }),
+        );
+        const { data } = prisma.order.createManyAndReturn.mock.calls[0][0];
+        expect(
+          (data as { accessKeyId: number; exchange: string }[]).map(
+            ({ accessKeyId, exchange }) => ({ accessKeyId, exchange }),
+          ),
+        ).toEqual(
+          Array(3).fill({ accessKeyId: 7, exchange: ExchangeNameEnum.KRAKEN }),
+        );
+      });
+
+      it('lists an order once as skipped when a synced row and one entered by hand both hold its id', async () => {
+        prisma.order.findMany.mockResolvedValue([
+          { id: 1, orderId: 'A' },
+          { id: 2, orderId: 'A' },
+        ] as never);
+        prisma.order.createManyAndReturn.mockResolvedValue([
+          { orderId: 'B' },
+          { orderId: 'C' },
+          { orderId: 'D' },
+        ] as never);
+        const stored = secretCipher.encrypt(plainSecret);
+
+        const response = await lastValueFrom(
+          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
+        );
+
+        expect(response.skipped).toEqual({ orders: ['A'], count: 1 });
+      });
     });
   });
 });

@@ -37,7 +37,8 @@ app.useGlobalFilters(
       // getUniqueViolationField reads meta.driverAdapterError.cause.constraint
       // (index "<table>_<column>_key" or fields[]), then falls back to meta.target.
       // For a unique index over several columns it gives the joined column
-      // names, e.g. "symbol_datetime_exchange" for "price_symbol_datetime_exchange_key"
+      // names, e.g. "symbol_datetime_exchange_timeframe" for
+      // "price_symbol_datetime_exchange_timeframe_key"
       const field = getUniqueViolationField(exception);
       return new BadRequestException([
         {
@@ -74,7 +75,9 @@ Postgres names a unique index `<table>_<column>_key` (for example `user_email_ke
 on table `user`); the helper strips the table name (or, when the error has no
 table, the model name compared without regard to case) and the `_key` suffix. For
 a unique index over several columns it returns the joined column names, for
-example `symbol_datetime_exchange` for `price_symbol_datetime_exchange_key`.
+example `symbol_datetime_exchange_timeframe` for
+`price_symbol_datetime_exchange_timeframe_key`. The two unique indexes on the orders' ids,
+`order_userId_orderId_exchange_key` and `order_userId_orderId_no_exchange_key`, both give `orderId`.
 
 #### Best Practices
 

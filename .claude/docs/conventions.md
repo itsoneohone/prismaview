@@ -45,10 +45,11 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - **Scope every query to the signed-in user.** Order and access-key reads and writes filter by
   `userId` (`@GetUserFromJwt('id')`), the order sync's duplicate check included.
 - **Money and quantities are `Decimal`**, never JavaScript numbers: the columns are
-  `Decimal(20,8)` (`fee` a nullable `Decimal(16,8)`, `null` when the exchange gives no fee),
+  `Decimal(36,18)`, except in `Order`, which has `Decimal(20,8)` (`fee` a nullable
+  `Decimal(16,8)`, `null` when the exchange gives no fee),
   and new code builds amounts with Prisma's `Decimal`
   (the order sync still passes ccxt's numbers straight to the columns).
-  Timestamps are `BigInt`.
+  The `timestamp` of `Order` and `Price` is a `BigInt`; `Trade` and `Transfer` have only `datetime`.
 - **Never return an access key's secret** from the API, and store it only encrypted: it is
   encrypted only in `AccessKeyService` create and decrypted only in the order sync, through
   `SecretCipherService`.
@@ -61,7 +62,10 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - **Clear a cached list when its data changes**: a service that changes what a cached route
   returns calls `clearPVUserCache` for that user and route, as `AccessKeyService` does.
 - **Schema changes go through a migration** (`db:dev:migrate`, which runs `prisma migrate dev`);
-  never edit `src/generated`.
+  never edit `src/generated`. A new migration must not drop the unique index
+  `order_userId_orderId_no_exchange_key`: it is written by hand in SQL, and Prisma does not know it.
+- **Never store a wallet address**: take every address out of an exchange's answer before it goes
+  into `Transfer.rawData`.
 
 ## Testing
 
@@ -88,7 +92,8 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   hook builds `AppModule` with `NestFactory`, or calls it on a `new AppModule` with fake timers
   (`src/app/__tests__/app.module.spec.ts`). `app.e2e-spec.ts` calls the app over HTTP with
   pactum, and
-  empties the user, user setting, access key, order and order sync job tables first. **It refuses
+  empties the user, user setting, access key, order, trade, transfer and order sync job tables
+  first. **It refuses
   to run unless the database in `DATABASE_URL` ends in `_test`**; every spec that empties the
   database calls `assertTestDatabase` (`test/assert-test-database.ts`) first. It stubs the
   exchange credential check.

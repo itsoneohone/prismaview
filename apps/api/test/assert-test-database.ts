@@ -15,7 +15,8 @@ export function assertTestDatabase(databaseUrl: string | undefined): void {
     throw new Error(
       `Refusing to run the end-to-end suite: DATABASE_URL must name a test ` +
         `database (a name ending in "_test"), got "${databaseName}". ` +
-        `The suite deletes every user, access key and order in that database.`,
+        `The suite deletes every user, user setting, access key, order, trade, ` +
+        `transfer and sync job in that database.`,
     );
   }
 }

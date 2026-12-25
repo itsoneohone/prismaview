@@ -53,4 +53,9 @@ export class CreatePriceDto {
   @IsEnum(ExchangeNameEnum)
   @IsNotEmpty()
   exchange: ExchangeNameEnum;
+
+  // The length of the candle, as ccxt writes it (e.g. "1m")
+  @IsString()
+  @IsNotEmpty()
+  timeframe: string;
 }

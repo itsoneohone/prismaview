@@ -38,12 +38,14 @@ describe('getUniqueViolationField', () => {
   it('gives the joined column names for a unique index over several columns', () => {
     const error = adapterError(
       {
-        constraint: { index: 'price_symbol_datetime_exchange_key' },
+        constraint: { index: 'price_symbol_datetime_exchange_timeframe_key' },
         table: 'price',
       },
       'Price',
     );
-    expect(getUniqueViolationField(error)).toBe('symbol_datetime_exchange');
+    expect(getUniqueViolationField(error)).toBe(
+      'symbol_datetime_exchange_timeframe',
+    );
   });
 
   it('falls back to the model name, whatever its case, when the table is missing', () => {
@@ -63,9 +65,32 @@ describe('getUniqueViolationField', () => {
   });
 
   it('names the column, not the user, for a unique index scoped by user', () => {
-    // Order.orderId is unique per user: @@unique([userId, orderId])
     const error = adapterError(
       { constraint: { index: 'order_userId_orderId_key' }, table: 'order' },
+      'Order',
+    );
+    expect(getUniqueViolationField(error)).toBe('orderId');
+  });
+
+  it.each([
+    ['of an exchange', 'order_userId_orderId_exchange_key'],
+    ['entered by hand', 'order_userId_orderId_no_exchange_key'],
+  ])('names orderId for the unique index of the orders %s', (_, index) => {
+    expect(
+      getUniqueViolationField(
+        adapterError({ constraint: { index }, table: 'order' }, 'Order'),
+      ),
+    ).toBe('orderId');
+    // Without a table or a model name too
+    expect(
+      getUniqueViolationField(adapterError({ constraint: { index } })),
+    ).toBe('orderId');
+  });
+
+  it('names orderId when the constraint lists the fields of the unique index of the orders', () => {
+    // The columns as Order's @@unique lists them: orderId right after userId
+    const error = adapterError(
+      { constraint: { fields: ['userId', 'orderId', 'exchange'] } },
       'Order',
     );
     expect(getUniqueViolationField(error)).toBe('orderId');

@@ -12,6 +12,7 @@ import {
   toOrderType,
 } from '@order/common/utils';
 import {
+  AccessKey,
   Order,
   OrderTypeEnum,
   OrderCreatedByEnum,
@@ -169,13 +170,13 @@ const isPriceAnOffset = (info: any): boolean => {
  *   price.
  *
  * @param userId
- * @param accessKey
+ * @param accessKey The key that the order was fetched with. The order gets its id and exchange
  * @param ccxtOrder
  * @returns
  */
 export const ccxtToCreateOrderDbDto = (
   userId: number,
-  accessKeyId: number,
+  accessKey: Pick<AccessKey, 'id' | 'exchange'>,
   ccxtOrder,
 ): CreateOrderDbDto => {
   const { base, quote, currency } = requireTickerSymbols(ccxtOrder.symbol);
@@ -222,7 +223,8 @@ export const ccxtToCreateOrderDbDto = (
     filled,
     cost: requireAmount(ccxtOrder.cost, 'cost'),
     fee: fee === null ? null : requireAmount(fee, 'fee', FEE_LIMIT),
-    accessKeyId: accessKeyId,
+    accessKeyId: accessKey.id,
+    exchange: accessKey.exchange,
     userId,
     createdBy: OrderCreatedByEnum.SCRIPT,
     rawData: ccxtOrder,

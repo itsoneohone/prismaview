@@ -14,6 +14,7 @@ import {
   userId,
 } from '@order/stubs';
 import {
+  ExchangeNameEnum,
   OrderCreatedByEnum,
   OrderSideEnum,
   OrderStatusEnum,
@@ -218,15 +219,16 @@ describe('ccxtToCreateOrderDbDto', () => {
       'cost',
       'fee',
       'accessKeyId',
+      'exchange',
       'userId',
       'createdBy',
       'rawData',
     ];
-    const accessKeyId = 1;
+    const accessKey = { id: 1, exchange: ExchangeNameEnum.BITSTAMP };
     const ccxtOrder = ccxtOrderStatic;
     const createOrderDbDto = ccxtToCreateOrderDbDto(
       userId,
-      accessKeyId,
+      accessKey,
       ccxtOrder,
     );
     const [base, quote] = ccxtOrder.symbol.split('/');
@@ -235,7 +237,8 @@ describe('ccxtToCreateOrderDbDto', () => {
     expect(Object.keys(createOrderDbDto)).toEqual(
       expect.arrayContaining(ccxtOrderFields),
     );
-    expect(createOrderDbDto.accessKeyId).toEqual(accessKeyId);
+    expect(createOrderDbDto.accessKeyId).toEqual(accessKey.id);
+    expect(createOrderDbDto.exchange).toEqual(accessKey.exchange);
     expect(createOrderDbDto.userId).toEqual(userId);
     expect(createOrderDbDto.orderId).toEqual(ccxtOrder.id);
     expect(Object.values(OrderStatusEnum)).toContain(createOrderDbDto.status);
@@ -260,7 +263,7 @@ describe('ccxtToCreateOrderDbDto', () => {
 });
 
 describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
-  const accessKeyId = 1;
+  const accessKey = { id: 1, exchange: ExchangeNameEnum.KRAKEN };
 
   it.each([
     ['no fee', undefined],
@@ -271,7 +274,7 @@ describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
 
     const createOrderDbDto = ccxtToCreateOrderDbDto(
       userId,
-      accessKeyId,
+      accessKey,
       ccxtOrder,
     );
 
@@ -285,13 +288,13 @@ describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
       const ccxtOrder = { ...ccxtOrderStatic, status };
 
       expect(() =>
-        ccxtToCreateOrderDbDto(userId, accessKeyId, ccxtOrder),
+        ccxtToCreateOrderDbDto(userId, accessKey, ccxtOrder),
       ).toThrow(/status/);
     },
   );
 
   const map = (fields: object) =>
-    ccxtToCreateOrderDbDto(userId, accessKeyId, {
+    ccxtToCreateOrderDbDto(userId, accessKey, {
       ...ccxtOrderStatic,
       ...fields,
     });
