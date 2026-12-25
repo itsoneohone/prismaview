@@ -88,7 +88,7 @@ describe('getUniqueViolationField', () => {
   });
 
   it('names orderId when the constraint lists the fields of the unique index of the orders', () => {
-    // Pins the order of the columns of Order's @@unique: orderId right after userId
+    // The columns as Order's @@unique lists them: orderId right after userId
     const error = adapterError(
       { constraint: { fields: ['userId', 'orderId', 'exchange'] } },
       'Order',

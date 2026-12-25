@@ -128,9 +128,9 @@ key is read from the environment.
    this key), `RECENT` (from the newest stored order, or the epoch if there is none, to now) or
    `RANGE` (both `startDate` and `endDate` required).
 4. Kraken pages through `fetchClosedOrders` 50 at a time, waiting its rate limit between pages.
-5. Orders whose exchange `orderId` this user has already stored are reported as skipped (the
-   same exchange order id may be stored once per user); the rest are
-   mapped to `Order` rows (`createdBy = SCRIPT`, the full ccxt object in `rawData`; amounts
+5. Orders that this user has already stored from the same exchange, or entered by hand with the
+   exchange's `orderId`, are reported as skipped, each once; the rest are
+   mapped to `Order` rows (`createdBy = SCRIPT`, `exchange` from the access key, the full ccxt object in `rawData`; amounts
    are ccxt's numbers, stored into the Decimal columns; an order with no fee gets a `null` fee)
    and saved with `createManyAndReturn({ skipDuplicates: true })`. An order whose ccxt status
    matches none of `OrderStatusEnum` is left out and logged as a warning.
@@ -150,8 +150,8 @@ the market), calls `PriceService.cmdFetchPricesOfMarket`:
    lists it, but the command always passes one.
 2. Fetch 1-minute candles page by page from the start date, in the chosen direction, until
    no more come back or `--targetPages` is reached.
-3. Save them as `Price` rows with `createMany({ skipDuplicates: true })`; the unique key
-   `(symbol, datetime, exchange)` makes a re-run safe.
+3. Save them as `Price` rows with `timeframe` `1m` and `createMany({ skipDuplicates: true })`;
+   the unique key `(symbol, datetime, exchange, timeframe)` makes a re-run safe.
 
 `PriceService` builds its exchange clients with no credentials: markets and price candles
 are public.
@@ -171,11 +171,26 @@ that is not an HTTP exception (a plain `Error`, another Prisma error) is logged 
 | `User` (`user`) | an account | unique `email`, argon2 `hash`, `role` USER or ADMIN |
 | `UserSetting` (`user_setting`) | name/value settings per user | deleted with the user |
 | `AccessKey` (`access_key`) | a user's exchange key and secret | secret stored encrypted (TEXT); `exchange` defaults to KRAKEN; soft delete with `isDeleted` |
-| `Order` (`order`) | one trade | `orderId` (the exchange's id) unique per user (`@@unique([userId, orderId])`); `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8), null when the exchange gives none; `timestamp` BigInt; `rawData` Json |
-| `Price` (`price`) | one 1-minute candle | open/high/low/close/volume Decimal(20,8); unique `(symbol, datetime, exchange)`; no relations |
+| `Order` (`order`) | one order | `exchange` set by the sync, null when entered by hand; `orderId` (the exchange's id) unique per user and exchange (`@@unique([userId, orderId, exchange])`), and per user among orders without an exchange (see below); `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8), null when the exchange gives none; `timestamp` BigInt; `rawData` Json |
+| `Trade` (`trade`) | one execution; an order can be filled by several | nothing fills it yet; `exchange` and `accessKeyId` null when entered by hand; unique `(userId, exchange, symbol, tradeId)`; amounts Decimal(36,18); `source`; `duplicateOfId` links a trade it may duplicate; `rawData` Json |
+| `Transfer` (`transfer`) | one deposit, withdrawal, reward or other movement of a coin | nothing fills it yet; unique `(userId, exchange, kind, transferId)`; amounts Decimal(36,18), `amount` negative when it leaves the account; `correctedCost` is the user's correction; `matchingTransferId` links the other side; `rawData` Json, to be stored without any wallet address |
+| `FxRate` (`fx_rate`) | how many USD one unit of a currency was worth on a day | nothing fills it yet; `usdRate` Decimal(36,18); unique `(currency, day, source)`; no relations |
+| `Price` (`price`) | one candle | `timeframe` is its length (`1m`, the only one stored today); open/high/low/close/volume Decimal(36,18); unique `(symbol, datetime, exchange, timeframe)`; no relations |
 
 Enums: `RoleEnum`, `ExchangeNameEnum` (BINANCE, BITSTAMP, KRAKEN), `OrderCreatedByEnum`
-(USER, SCRIPT), `OrderStatusEnum`, `OrderTypeEnum`, `OrderSideEnum`. There is no seed file.
+(USER, SCRIPT), `OrderStatusEnum`, `OrderTypeEnum`, `OrderSideEnum`, `TradeSourceEnum` (TRADES,
+LEDGER, MANUAL), `TransferKindEnum` (DEPOSIT, WITHDRAWAL, REWARD, INTERNAL, OTHER). There is no
+seed file.
+
+**Order ids.** PostgreSQL takes two null exchanges as different, so a second unique index,
+`order_userId_orderId_no_exchange_key` on `(userId, orderId)` where `exchange` is null, covers
+the orders entered by hand. It is written by hand in the migration `20261226110000`, and
+`schema.prisma` only mentions it in a comment. Both indexes answer a duplicate with
+"orderId already exists". An order entered by hand may have the id of a synced one.
+
+**Deleting.** Deleting an access key's row (the API only soft-deletes it) leaves its orders,
+trades and transfers, with `accessKeyId` null and `exchange` kept. Deleting a user deletes the
+user's settings, keys, orders, trades and transfers.
 
 **The Prisma client.** `PrismaService` extends the generated client and connects through the
 `pg` driver adapter (`@prisma/adapter-pg`) with `DATABASE_URL` and a 5-second connection
