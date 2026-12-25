@@ -4,23 +4,51 @@
  *
  * Run from apps/api, with the API server stopped (it shares the key's counter and nonces):
  *
- *   pnpm run kraken:ledger-sample <accessKeyId>
+ *   pnpm run kraken:ledger-sample <accessKeyId> [pages]
  *
- * The key needs "Query ledger entries". The script reads the whole ledger, page by page (50 rows
- * a page), and prints:
+ * The key needs "Query ledger entries". A ledger can hold hundreds of thousands of rows (staking
+ * rewards add up), so the script reads a sample, 50 rows a page:
+ * - the newest pages (20 unless `pages` is given);
+ * - one page for each row type Kraken can filter on, so that rare types show up too;
+ * - one page of KFEE rows (fee credits).
+ *
+ * It prints, for the rows read:
  * 1. how many rows there are of each type and subtype;
  * 2. for each type and subtype, which other types share its reference ids (a trade's two sides,
- *    or a staking move and a deposit, share one);
- * 3. the newest two rows of each type and subtype, and of each fee-credit asset (KFEE).
+ *    or a staking move and a deposit, share one). A partner outside the sample shows as none;
+ * 3. the newest two rows of each type and subtype, and of KFEE.
  *
  * Every call only reads. Nothing is written anywhere. The key and the secret are never printed.
  * The rows printed hold amounts and balances: look them over before sharing the output.
  */
+import { kraken } from 'ccxt';
 import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
 import { krakenClientFor } from './shared/kraken-client';
 
+const DEFAULT_PAGES = 20;
 const EXAMPLES = 2;
 const RETRY_SECONDS = 20;
+const MAX_TRIES = 4;
+const PAUSE_MS = 1000;
+
+/** The types of Kraken's Ledgers filter, plus the ones seen in ledgers. One page each */
+const TYPES = [
+  'trade',
+  'deposit',
+  'withdrawal',
+  'transfer',
+  'margin',
+  'adjustment',
+  'rollover',
+  'credit',
+  'settled',
+  'staking',
+  'dividend',
+  'sale',
+  'earn',
+  'spend',
+  'receive',
+];
 
 interface LedgerRow {
   id: string;
@@ -33,6 +61,11 @@ interface LedgerRow {
   amount: string;
   fee: string;
   balance: string;
+}
+
+interface LedgerPage {
+  rows: LedgerRow[];
+  count: number;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -51,7 +84,60 @@ const show = (row: LedgerRow) =>
     `ref ${row.refid}`,
   ].join('  ');
 
-/** Up to `count` rows per group, in the order given (newest first) */
+/** What came back instead of a JSON answer: its kind only, never its content */
+const describe = (response: unknown) =>
+  typeof response === 'string'
+    ? `text starting with "${response.trim().slice(0, 1)}" (${response.length} characters)`
+    : typeof response;
+
+/**
+ * One page of the ledger. Waits and tries again when Kraken refuses for its rate limit, or when
+ * the answer is not JSON (ccxt passes that through without an error)
+ */
+async function fetchPage(
+  exchange: kraken,
+  params: Record<string, string | number>,
+): Promise<LedgerPage> {
+  for (let attempt = 1; ; attempt += 1) {
+    await sleep(PAUSE_MS);
+    let response: unknown;
+    try {
+      response = await exchange.privatePostLedgers(params);
+    } catch (error) {
+      if (!isRateLimitError(error) || attempt >= MAX_TRIES) {
+        // Only the class: the message can carry what was sent, so no cause either
+        // eslint-disable-next-line preserve-caught-error
+        throw new Error(`A call failed: ${(error as Error).constructor.name}`);
+      }
+      console.log(`\nRate limit reached, waiting ${RETRY_SECONDS} s...`);
+      await sleep(RETRY_SECONDS * 1000);
+      continue;
+    }
+    const result = (response as { result?: unknown } | undefined)?.result as
+      | { ledger?: Record<string, Omit<LedgerRow, 'id'>>; count?: number }
+      | undefined;
+    if (result?.ledger) {
+      return {
+        rows: Object.entries(result.ledger).map(([id, row]) => ({
+          id,
+          ...row,
+        })),
+        count: Number(result.count),
+      };
+    }
+    if (attempt >= MAX_TRIES) {
+      throw new Error(
+        `Kraken answered without a ledger ${MAX_TRIES} times; last answer: ${describe(response)}`,
+      );
+    }
+    console.log(
+      `\nAn answer without a ledger (${describe(response)}), waiting ${RETRY_SECONDS} s...`,
+    );
+    await sleep(RETRY_SECONDS * 1000);
+  }
+}
+
+/** Up to EXAMPLES rows per group, in the order given (newest first) */
 function examples(rows: LedgerRow[], groupOf: (row: LedgerRow) => string) {
   const groups = new Map<string, LedgerRow[]>();
   for (const row of rows) {
@@ -64,44 +150,53 @@ function examples(rows: LedgerRow[], groupOf: (row: LedgerRow) => string) {
 
 async function main() {
   const exchange = await krakenClientFor(Number(process.argv[2]));
-
-  const rows: LedgerRow[] = [];
-  let total = Infinity;
-  while (rows.length < total) {
-    let response: {
-      result: { ledger: Record<string, Omit<LedgerRow, 'id'>>; count: number };
-    };
-    try {
-      response = (await exchange.privatePostLedgers({
-        ofs: rows.length,
-      })) as typeof response;
-    } catch (error) {
-      if (isRateLimitError(error)) {
-        console.log(`Rate limit reached, waiting ${RETRY_SECONDS} s...`);
-        await sleep(RETRY_SECONDS * 1000);
-        continue;
-      }
-      // Only the class: the message can carry what was sent, so no cause either
-      // eslint-disable-next-line preserve-caught-error
-      throw new Error(`A call failed: ${(error as Error).constructor.name}`);
-    }
-    const page = Object.entries(response.result.ledger).map(([id, row]) => ({
-      id,
-      ...row,
-    }));
-    total = response.result.count;
-    if (page.length === 0) break;
-    rows.push(...page);
-    process.stdout.write(`\rRead ${rows.length} of ${total} rows`);
+  const pages = process.argv[3] ? Number(process.argv[3]) : DEFAULT_PAGES;
+  if (!Number.isInteger(pages) || pages < 1) {
+    throw new Error('The number of pages must be a whole number above 0');
   }
-  console.log('\n');
+
+  const byId = new Map<string, LedgerRow>();
+  const keep = (rows: LedgerRow[]) =>
+    rows.forEach((row) => byId.set(row.id, row));
+
+  let total = 0;
+  for (let page = 0; page < pages; page += 1) {
+    const { rows, count } = await fetchPage(exchange, { ofs: page * 50 });
+    total = count;
+    keep(rows);
+    process.stdout.write(`\rNewest rows: read ${byId.size}`);
+    if (rows.length < 50) break;
+  }
+  console.log(`\nKraken says the ledger holds ${total} rows.\n`);
+
+  console.log(
+    'One page per type (rows on the page, and how many have that type):',
+  );
+  for (const type of TYPES) {
+    try {
+      const { rows, count } = await fetchPage(exchange, { type });
+      keep(rows);
+      const matching = rows.filter((row) => row.type === type).length;
+      console.log(
+        `  ${type.padEnd(12)} ${rows.length} rows, ${matching} of type ${type}; Kraken counts ${count}`,
+      );
+    } catch (error) {
+      console.log(`  ${type.padEnd(12)} ${(error as Error).message}`);
+    }
+  }
+  const kfee = await fetchPage(exchange, { asset: 'KFEE' });
+  keep(kfee.rows);
+  console.log(
+    `  KFEE         ${kfee.rows.length} rows; Kraken counts ${kfee.count}`,
+  );
+
+  const rows = [...byId.values()].sort((a, b) => b.time - a.time);
   if (rows.length === 0) {
-    console.log('The ledger is empty.');
+    console.log('\nThe ledger is empty.');
     return;
   }
-  rows.sort((a, b) => b.time - a.time);
 
-  console.log('Rows by type/subtype:');
+  console.log(`\nRows by type/subtype (${rows.length} rows read):`);
   const counts = new Map<string, number>();
   for (const row of rows)
     counts.set(kindOf(row), (counts.get(kindOf(row)) ?? 0) + 1);
@@ -136,13 +231,12 @@ async function main() {
     for (const row of group) console.log(`    ${show(row)}`);
   }
 
-  const feeCredits = examples(
-    rows.filter((row) => row.asset === 'KFEE'),
-    () => 'KFEE',
-  );
   console.log('\nNewest KFEE rows:');
-  if (feeCredits.size === 0) console.log('  none');
-  for (const row of feeCredits.get('KFEE') ?? []) console.log(`  ${show(row)}`);
+  const kfeeRows = rows
+    .filter((row) => row.asset === 'KFEE')
+    .slice(0, EXAMPLES);
+  if (kfeeRows.length === 0) console.log('  none');
+  for (const row of kfeeRows) console.log(`  ${show(row)}`);
 }
 
 main().catch((error) => {

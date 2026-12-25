@@ -12,8 +12,6 @@
     "app:build": "nest build",
     "cli:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register src/cli.ts",
     "cli:start": "pnpm exec ts-node -r tsconfig-paths/register src/cli.ts",
-    "kraken:rate-limit": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-rate-limit.ts",
-    "kraken:ledger-sample": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-ledger-sample.ts",
     "db:dev:migrate": "dotenv -e .env -- prisma migrate dev && prisma generate",
     "db:dev:rm": "docker-compose rm dev-db -s -f -v",
     "db:dev:up": "docker-compose up dev-db -d",
@@ -25,14 +23,17 @@
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
     "format:write": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "lint:check": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\"",
-    "types:check": "tsc --noEmit --incremental false -p tsconfig.json",
     "lint:fix": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" --fix",
+    "types:check": "tsc --noEmit --incremental false -p tsconfig.json",
     "test:run": "rm -rf dist && node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watchAll",
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "test:debug": "node --experimental-vm-modules --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/jest/bin/jest.js --runInBand",
     "test:e2e": "dotenv -o -e .env.test -- node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --watch",
-    "test:e2e:run": "dotenv -o -e .env.test -- node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --runInBand"
+    "test:e2e:run": "dotenv -o -e .env.test -- node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --runInBand",
+    "kraken:rate-limit": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-rate-limit.ts",
+    "kraken:ledger-sample": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-ledger-sample.ts",
+    "kraken:key-info": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-key-info.ts"
   },
   "dependencies": {
     "@keyv/redis": "^6.2.0",
