@@ -5,6 +5,11 @@
  * Run from apps/api, with the API server stopped (it shares the key's counter and nonces):
  *
  *   pnpm run kraken:ledger-sample <accessKeyId> [pages]
+ *   pnpm run kraken:ledger-sample <accessKeyId> --around <YYYY-MM-DD>
+ *
+ * With --around, it reads every row from the day before that date to the day after (UTC) and
+ * prints them all, grouped by reference id: the way to see both halves of one event, such as a
+ * move into staking.
  *
  * The key needs "Query ledger entries". A ledger can hold hundreds of thousands of rows (staking
  * rewards add up), so the script reads a sample, 50 rows a page:
@@ -25,6 +30,9 @@ import { InvalidNonce, kraken, NetworkError } from 'ccxt';
 import { krakenClientFor } from './shared/kraken-client';
 
 const DEFAULT_PAGES = 20;
+const DAY_SECONDS = 24 * 60 * 60;
+/** --around reads at most this many pages (2,000 rows) */
+const AROUND_MAX_PAGES = 40;
 const EXAMPLES = 2;
 const RETRY_SECONDS = 20;
 const MAX_TRIES = 4;
@@ -168,8 +176,64 @@ function examples(rows: LedgerRow[], groupOf: (row: LedgerRow) => string) {
   return groups;
 }
 
+/** Every row from the day before `dateText` to the day after, grouped by reference id */
+async function around(exchange: kraken, dateText: string | undefined) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dateText ?? '')
+    ? Date.parse(`${dateText}T00:00:00Z`) / 1000
+    : NaN;
+  if (Number.isNaN(day)) {
+    throw new Error('Give the date after --around as YYYY-MM-DD');
+  }
+  // Kraken's start and end leave out the exact second given
+  const start = day - DAY_SECONDS - 1;
+  const end = day + 2 * DAY_SECONDS;
+
+  const rows: LedgerRow[] = [];
+  let full = false;
+  for (let page = 0; page < AROUND_MAX_PAGES; page += 1) {
+    const { rows: pageRows } = await fetchPage(exchange, {
+      start,
+      end,
+      ofs: page * 50,
+    });
+    rows.push(...pageRows);
+    process.stdout.write(`\rRows read: ${rows.length}`);
+    if (pageRows.length < 50) break;
+    full = page === AROUND_MAX_PAGES - 1;
+  }
+  const from = new Date((day - DAY_SECONDS) * 1000).toISOString().slice(0, 10);
+  const to = new Date((day + DAY_SECONDS) * 1000).toISOString().slice(0, 10);
+  console.log(
+    `\n\nEvery row from ${from} to ${to} (UTC), grouped by reference id:`,
+  );
+  if (full) {
+    console.log(
+      `  (stopped at ${AROUND_MAX_PAGES} pages: the window holds more rows)`,
+    );
+  }
+  if (rows.length === 0) {
+    console.log('  none');
+    return;
+  }
+
+  const byRef = new Map<string, LedgerRow[]>();
+  for (const row of [...rows].sort((a, b) => a.time - b.time)) {
+    byRef.set(row.refid, [...(byRef.get(row.refid) ?? []), row]);
+  }
+  for (const [refid, group] of byRef) {
+    console.log(
+      `  ref ${refid} (${group.length} ${group.length === 1 ? 'row' : 'rows'})`,
+    );
+    for (const row of group) console.log(`    ${show(row)}`);
+  }
+}
+
 async function main() {
   const exchange = await krakenClientFor(Number(process.argv[2]));
+  if (process.argv[3] === '--around') {
+    await around(exchange, process.argv[4]);
+    return;
+  }
   const pages = process.argv[3] ? Number(process.argv[3]) : DEFAULT_PAGES;
   if (!Number.isInteger(pages) || pages < 1) {
     throw new Error('The number of pages must be a whole number above 0');
