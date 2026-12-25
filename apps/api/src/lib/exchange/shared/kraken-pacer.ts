@@ -12,15 +12,38 @@ import { sleep } from '@/shared/utils/time';
  */
 const MAXIMUM = 15;
 const DECAY_PER_SECOND = 0.33;
-// Kraken's guide does not say whether `ClosedOrders` counts 1, as most calls do, or 2, as those
-// for the history of an account do. This assumes the worse
-const CLOSED_ORDERS_COST = 2;
+
+/**
+ * What each private call that the app makes adds to a key's counter. Kraken sets it per call, so
+ * it is the same for every key; only the maximum and the decay depend on the tier. Every private
+ * call in `KRAKEN_CALLS` must be here (a test checks it).
+ */
+export const KRAKEN_CALL_COSTS = {
+  // Kraken's guide does not say whether it counts 1, as most calls do, or 2, as those for the
+  // history of an account do. This assumes the worse
+  ClosedOrders: 2,
+  // From Kraken's guide
+  Balance: 1,
+  Ledgers: 2,
+  WithdrawStatus: 1,
+  // Has a limit of its own; counted as 1 to be safe
+  CancelOrder: 1,
+} as const;
+
+const CLOSED_ORDERS_COST = KRAKEN_CALL_COSTS.ClosedOrders;
 // One point is left as a margin, as the counter is only estimated: a call reaches Kraken some
 // time after it is sent
 const CEILING = MAXIMUM - 1;
-// The most that the key check just before a sync can have used: ClosedOrders 2, Balance 1,
-// Ledgers 2, WithdrawStatus 1, and CancelOrder, which has a limit of its own, counted as 1
-const KEY_CHECK_COST = 7;
+// The most that the key check just before a sync can have used: it makes each of these once
+const KEY_CHECK_COST = (
+  [
+    'ClosedOrders',
+    'Balance',
+    'CancelOrder',
+    'Ledgers',
+    'WithdrawStatus',
+  ] as const
+).reduce((total, call) => total + KRAKEN_CALL_COSTS[call], 0);
 
 // How often a refused call is repeated, for one page and for one sync. After a refusal the
 // pacing waits long enough for one key, so more refusals suggest that something else uses it
