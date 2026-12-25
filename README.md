@@ -170,6 +170,19 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
 | `pnpm run test`      | `turbo run test:run`         | the unit tests, once           |
 | `pnpm run format`    | `prettier --write` on all `.ts`, `.tsx` and `.md` files (no turbo) | |
 
+### Utility scripts
+
+`apps/api/scripts/` holds scripts that are not part of the app. Run them from `apps/api`.
+
+- `pnpm run kraken:rate-limit <accessKeyId> [ClosedOrders | TradesHistory | Ledgers]` measures
+  what one read-only Kraken call costs on the key's rate-limit counter, and which tier the account
+  is on. Stop the API server first: it shares the key's counter. Each run takes about two minutes,
+  and nothing is written anywhere.
+- `pnpm run kraken:ledger-sample <accessKeyId>` reads the key's whole Kraken ledger and prints
+  how many rows there are of each kind, which kinds share a reference id, and the newest rows of
+  each kind. The key needs "Query ledger entries". The rows hold amounts and balances, so look
+  the output over before sharing it.
+
 ## Exchange key permissions
 
 The app uses your exchange key only to read your trades. Make a key for this app alone, with
