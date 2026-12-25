@@ -82,7 +82,11 @@ export class KrakenPacer {
     this.decay();
     const excess = this.counter + CLOSED_ORDERS_COST - CEILING;
     if (excess > 0) {
-      await sleep(Math.ceil((excess / DECAY_PER_SECOND) * 1000));
+      const wait = Math.ceil((excess / DECAY_PER_SECOND) * 1000);
+      this.logger.log(
+        `Waiting ${(wait / 1000).toFixed(1)} s for Kraken's rate limit before the next page`,
+      );
+      await sleep(wait);
       this.decay();
     }
     this.counter += CLOSED_ORDERS_COST;

@@ -182,6 +182,24 @@ describe('KrakenExchange.syncOrders', () => {
       ]);
     });
 
+    it('should log each page with the close times of its orders', async () => {
+      const { logged } = await sync([jsonAnswer(pageOne), jsonAnswer(pageTwo)]);
+
+      // The stub closes each order 60 s after it opens
+      expect(logged).toContain(
+        'Fetched page 1: 2 orders, closed 2023-11-14T22:19:20.000Z to 2023-11-14T22:21:00.000Z',
+      );
+      expect(logged).toContain(
+        'Fetched page 2: 2 orders, closed 2023-11-14T22:16:00.000Z to 2023-11-14T22:17:40.000Z',
+      );
+    });
+
+    it('should log an empty page without close times', async () => {
+      const { logged } = await sync([jsonAnswer(krakenOrdersPage({}))]);
+
+      expect(logged).toMatch(/^Fetched page 1: 0 orders$/m);
+    });
+
     it.each([
       ['no cursor', {}],
       ['a null cursor', { cursor: null }],
@@ -492,6 +510,16 @@ describe('KrakenExchange.syncOrders', () => {
       async () =>
         new Response(body, { status: 429 });
     const limited = refuse('EAPI:Rate limit exceeded');
+
+    it('should log each wait before it, with its length', async () => {
+      const { logged } = await sync(manyPages(10));
+
+      const waits = logged.match(
+        /^Waiting \d+\.\d s for Kraken's rate limit before the next page$/gm,
+      );
+      expect(waits).not.toBeNull();
+      expect(waits).toHaveLength(jest.mocked(sleep).mock.calls.length);
+    });
 
     it.each([0, 1000])(
       'should keep the counter of a Starter key under its maximum, and wait no longer than that takes, if an answer takes %i ms',

@@ -45,6 +45,21 @@ interface ClosedOrdersWindow {
  * - `start` is never after `end`. It would be if a stored order, where a RECENT sync starts, was
  *   given a date in the future.
  */
+/**
+ * When the orders of a page were closed, for the log: ", closed <first> to <last>", or nothing
+ * for a page without a close time. ccxt puts Kraken's `closetm` in `lastUpdateTimestamp`.
+ */
+const closedBetween = (orders: Order[]): string => {
+  const times = orders
+    .map((order) => order.lastUpdateTimestamp)
+    .filter((time): time is number => typeof time === 'number');
+  if (times.length === 0) {
+    return '';
+  }
+  const when = (time: number) => new Date(time).toISOString();
+  return `, closed ${when(Math.min(...times))} to ${when(Math.max(...times))}`;
+};
+
 const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
   const end = Math.max(0, Math.ceil(to.getTime() / 1000));
   const start = Math.max(0, Math.floor(from.getTime() / 1000) - 1);
@@ -321,7 +336,9 @@ export class KrakenExchange extends BaseExchange {
         this.readClosedOrdersPage(window, cursor),
       );
       pages += 1;
-      this.logger.log(`Fetched page ${pages}: ${page.orders.length} orders`);
+      this.logger.log(
+        `Fetched page ${pages}: ${page.orders.length} orders${closedBetween(page.orders)}`,
+      );
       orders.push(...page.orders);
 
       cursor = page.nextCursor;

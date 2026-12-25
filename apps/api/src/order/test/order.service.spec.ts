@@ -785,6 +785,34 @@ describe('OrderService', () => {
         expect(validateCredentials).toHaveBeenCalledTimes(1);
       });
 
+      it('should log the start, with the mode and the window, before the key check, and the accepted key after it', async () => {
+        const events: string[] = [];
+        jest
+          .spyOn(Logger.prototype, 'log')
+          .mockImplementation((line: string) => {
+            events.push(line);
+          });
+        validateCredentials.mockImplementation(async () => {
+          events.push('(key check)');
+          return { status: 'accepted' };
+        });
+
+        await sync(
+          SyncMode.RANGE,
+          new Date('2026-11-01T00:00:00.000Z'),
+          new Date('2026-12-01T00:00:00.000Z'),
+        );
+
+        expect(events.slice(0, 4)).toEqual([
+          expect.stringMatching(
+            /^\[START\] Sync user's "#\d+" orders from "KRAKEN", RANGE: 2026-11-01T00:00:00\.000Z to 2026-12-01T\d\d:\d\d:\d\d\.\d{3}Z$/,
+          ),
+          'Checking the key, one call per check...',
+          '(key check)',
+          'Key accepted',
+        ]);
+      });
+
       it.each<[string, KeyCheckResult, new () => HttpException, string]>([
         [
           'a wrong key',

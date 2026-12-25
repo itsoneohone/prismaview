@@ -357,14 +357,16 @@ export class OrderService {
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
+    this.logger.log(
+      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${startDateObj.toISOString()} to ${endDateObj.toISOString()}`,
+    );
+
     // Outside the pipe below, which handles only the failures of the sync itself. The same
     // client checks and fetches, so its nonces cover both. The sync's own pacing counts
     // the calls of this check (see `KrakenPacer`).
+    this.logger.log('Checking the key, one call per check...');
     assertKeyAccepted(await exchange.validateCredentials());
-
-    this.logger.log(
-      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,
-    );
+    this.logger.log('Key accepted');
 
     return exchange
       .syncOrders(startDateObj, endDateObj)

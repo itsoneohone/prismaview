@@ -175,8 +175,14 @@ export async function runKeyCheck({
   liveness,
   mustFail,
 }: KeyCheck): Promise<KeyCheckResult> {
+  const total = 1 + mustFail.length;
   // If this one fails, the others prove nothing: a wrong key is refused everywhere
   const livenessOutcome = await tryCall(liveness.call);
+  logCheck(
+    `Check 1 of ${total}: "${liveness.permission}" must be on`,
+    livenessOutcome,
+    livenessOutcome === 'success',
+  );
   switch (livenessOutcome) {
     case 'success':
       break;
@@ -194,8 +200,15 @@ export async function runKeyCheck({
 
   // Every call is made, so that the user learns of all the permissions at once
   const permissions = new Set<string>();
-  for (const check of mustFail) {
+  for (const [index, check] of mustFail.entries()) {
     const outcome = await tryCall(check.call);
+    logCheck(
+      `Check ${index + 2} of ${total}: ${check.permissions
+        .map((permission) => `"${permission}"`)
+        .join(', ')} must be off`,
+      outcome,
+      outcome === 'denied',
+    );
     if (outcome === 'unreachable') {
       // The check cannot be completed, whatever the calls that are left would say
       return { status: 'unreachable' };
@@ -204,18 +217,35 @@ export async function runKeyCheck({
     if (outcome !== 'denied') {
       check.permissions.forEach((permission) => permissions.add(permission));
     }
-    // A failure is logged by `tryCall`; a call that went through is logged here, so that the
-    // log says why each permission is named
-    if (outcome === 'success') {
-      logger.warn(
-        `A key check call that must be denied went through: ${check.permissions.join(', ')}`,
-      );
-    }
   }
 
   return permissions.size > 0
     ? { status: 'tooBroad', permissions: [...permissions] }
     : { status: 'accepted' };
+}
+
+/** How a call of a key check ended, in the words of the log */
+const OUTCOME_WORDS: Record<'success' | KeyCheckErrorKind, string> = {
+  success: 'the call went through',
+  denied: 'the exchange denied the permission',
+  authentication: 'the exchange refused the key',
+  badRequest: 'the exchange refused the request',
+  unreachable: 'no answer from the exchange',
+  other: 'the call failed',
+};
+
+/**
+ * Log one check of a key and how it ended, so that the log lists every check that was made.
+ * Why a call failed is logged by `tryCall`, as a warning or an error.
+ */
+function logCheck(
+  rule: string,
+  outcome: 'success' | KeyCheckErrorKind,
+  passed: boolean,
+) {
+  logger.log(
+    `${rule}: ${OUTCOME_WORDS[outcome]}, ${passed ? 'passed' : 'failed'}`,
+  );
 }
 
 /**

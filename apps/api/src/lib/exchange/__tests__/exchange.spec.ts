@@ -450,14 +450,26 @@ describe('Exchanges', () => {
     });
 
     it('should log each call that must be denied but went through', async () => {
-      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
 
       await check({ ...readOnlyKey, Ledgers: undefined });
 
-      expect(warnSpy.mock.calls).toEqual([
-        [
-          'A key check call that must be denied went through: Query ledger entries',
-        ],
+      expect(logSpy).toHaveBeenCalledWith(
+        'Check 4 of 5: "Query ledger entries" must be off: the call went through, failed',
+      );
+    });
+
+    it('should log every check of an accepted key, in order', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(readOnlyKey);
+
+      expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
+        'Check 1 of 5: "Query closed orders & trades" must be on: the call went through, passed',
+        'Check 2 of 5: "Query Funds" must be off: the exchange denied the permission, passed',
+        'Check 3 of 5: "Create & modify orders", "Cancel & close orders" must be off: the exchange denied the permission, passed',
+        'Check 4 of 5: "Query ledger entries" must be off: the exchange denied the permission, passed',
+        'Check 5 of 5: "Withdraw" must be off: the exchange denied the permission, passed',
       ]);
     });
 
