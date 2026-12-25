@@ -21,8 +21,7 @@
  * Every call only reads. Nothing is written anywhere. The key and the secret are never printed.
  * The rows printed hold amounts and balances: look them over before sharing the output.
  */
-import { kraken } from 'ccxt';
-import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
+import { InvalidNonce, kraken, NetworkError } from 'ccxt';
 import { krakenClientFor } from './shared/kraken-client';
 
 const DEFAULT_PAGES = 20;
@@ -84,6 +83,19 @@ const show = (row: LedgerRow) =>
     `ref ${row.refid}`,
   ].join('  ');
 
+const countText = (count: number) =>
+  Number.isNaN(count) ? '(not given)' : String(count);
+
+/** Stops the whole run: more calls would only prolong the key's trouble */
+class StopError extends Error {}
+
+/**
+ * Kraken's temporary lockout (after bad nonces or failed sign-ins) comes as the same ccxt class as
+ * its rate limit, so the message tells them apart. The message is read here, never printed
+ */
+const isLockout = (error: unknown) =>
+  error instanceof Error && error.message.includes('Temporary lockout');
+
 /** What came back instead of a JSON answer: its kind only, never its content */
 const describe = (response: unknown) =>
   typeof response === 'string'
@@ -91,8 +103,9 @@ const describe = (response: unknown) =>
     : typeof response;
 
 /**
- * One page of the ledger. Waits and tries again when Kraken refuses for its rate limit, or when
- * the answer is not JSON (ccxt passes that through without an error)
+ * One page of the ledger. Waits and tries again on a network-kind failure (rate limit, busy,
+ * timeout) or an answer that is not JSON (ccxt passes that through without an error). A lockout
+ * or a bad nonce stops the run
  */
 async function fetchPage(
   exchange: kraken,
@@ -104,12 +117,19 @@ async function fetchPage(
     try {
       response = await exchange.privatePostLedgers(params);
     } catch (error) {
-      if (!isRateLimitError(error) || attempt >= MAX_TRIES) {
-        // Only the class: the message can carry what was sent, so no cause either
-        // eslint-disable-next-line preserve-caught-error
-        throw new Error(`A call failed: ${(error as Error).constructor.name}`);
+      // Only the class: the message can carry what was sent, so no cause either
+      const name = (error as Error).constructor.name;
+      if (isLockout(error) || error instanceof InvalidNonce) {
+        throw new StopError(
+          `Kraken refused the key (${isLockout(error) ? 'temporary lockout' : name}); stopped`,
+        );
       }
-      console.log(`\nRate limit reached, waiting ${RETRY_SECONDS} s...`);
+      // Rate limit, busy, unavailable, timeout: worth another try
+      if (!(error instanceof NetworkError) || attempt >= MAX_TRIES) {
+        // eslint-disable-next-line preserve-caught-error
+        throw new Error(`A call failed: ${name}`);
+      }
+      console.log(`\n${name}, waiting ${RETRY_SECONDS} s...`);
       await sleep(RETRY_SECONDS * 1000);
       continue;
     }
@@ -122,7 +142,7 @@ async function fetchPage(
           id,
           ...row,
         })),
-        count: Number(result.count),
+        count: result.count === undefined ? NaN : Number(result.count),
       };
     }
     if (attempt >= MAX_TRIES) {
@@ -167,28 +187,36 @@ async function main() {
     process.stdout.write(`\rNewest rows: read ${byId.size}`);
     if (rows.length < 50) break;
   }
-  console.log(`\nKraken says the ledger holds ${total} rows.\n`);
+  console.log(`\nKraken says the ledger holds ${countText(total)} rows.\n`);
 
   console.log(
-    'One page per type (rows on the page, and how many have that type):',
+    'One page per type, and one of KFEE (rows on the page, how many match, Kraken count):',
   );
-  for (const type of TYPES) {
+  const filters = [
+    ...TYPES.map((type) => ({
+      label: type,
+      params: { type },
+      matches: (row: LedgerRow) => row.type === type,
+    })),
+    {
+      label: 'asset KFEE',
+      params: { asset: 'KFEE' },
+      matches: (row: LedgerRow) => row.asset === 'KFEE',
+    },
+  ];
+  for (const { label, params, matches } of filters) {
     try {
-      const { rows, count } = await fetchPage(exchange, { type });
+      const { rows, count } = await fetchPage(exchange, params);
       keep(rows);
-      const matching = rows.filter((row) => row.type === type).length;
       console.log(
-        `  ${type.padEnd(12)} ${rows.length} rows, ${matching} of type ${type}; Kraken counts ${count}`,
+        `  ${label.padEnd(12)} ${rows.length} rows, ${rows.filter(matches).length} match; Kraken counts ${countText(count)}`,
       );
     } catch (error) {
-      console.log(`  ${type.padEnd(12)} ${(error as Error).message}`);
+      // A lockout or a bad nonce stops the run; any other failure is this filter's only
+      if (error instanceof StopError) throw error;
+      console.log(`  ${label.padEnd(12)} ${(error as Error).message}`);
     }
   }
-  const kfee = await fetchPage(exchange, { asset: 'KFEE' });
-  keep(kfee.rows);
-  console.log(
-    `  KFEE         ${kfee.rows.length} rows; Kraken counts ${kfee.count}`,
-  );
 
   const rows = [...byId.values()].sort((a, b) => b.time - a.time);
   if (rows.length === 0) {
@@ -197,6 +225,9 @@ async function main() {
   }
 
   console.log(`\nRows by type/subtype (${rows.length} rows read):`);
+  console.log(
+    '  (the sample, not the whole ledger; the Kraken counts above are the totals)',
+  );
   const counts = new Map<string, number>();
   for (const row of rows)
     counts.set(kindOf(row), (counts.get(kindOf(row)) ?? 0) + 1);
@@ -205,6 +236,9 @@ async function main() {
   }
 
   console.log('\nOther types sharing a reference id (how many of its rows):');
+  console.log(
+    '  (within the sample only: a partner outside it shows as none, as is likely for older rows)',
+  );
   const byRef = new Map<string, LedgerRow[]>();
   for (const row of rows)
     byRef.set(row.refid, [...(byRef.get(row.refid) ?? []), row]);

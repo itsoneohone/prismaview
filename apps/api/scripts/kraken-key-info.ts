@@ -19,24 +19,48 @@ import { krakenClientFor } from './shared/kraken-client';
 /** Fields printed with their values; every other field is shown by name only */
 const SHOWN = ['query_from', 'query_to', 'valid_until'];
 
-const isSimple = (value: unknown) =>
-  ['string', 'number', 'boolean'].includes(typeof value) || value === null;
+/**
+ * A field or permission name as documented: short and lower case. Anything else is counted, not
+ * printed, in case an odd answer were keyed by a value such as the key itself
+ */
+const isPlainName = (name: unknown): name is string =>
+  typeof name === 'string' && /^[a-z_-]{1,40}$/.test(name);
+
+const oddLine = (count: number) => (count ? [`(${count} odd names)`] : []);
+
+/** A query-window or expiry value: a short number or date, else only its kind and length */
+const showValue = (value: unknown) =>
+  (typeof value === 'string' && value.length <= 30) ||
+  typeof value === 'number' ||
+  typeof value === 'boolean' ||
+  value === null
+    ? JSON.stringify(value)
+    : typeof value === 'string'
+      ? `(text, ${value.length} characters)`
+      : `(${typeof value})`;
 
 function printPermissions(permissions: unknown) {
   if (Array.isArray(permissions)) {
     console.log(`Permissions (a list of ${permissions.length}):`);
-    for (const name of permissions) {
-      console.log(
-        `  ${typeof name === 'string' ? name : `(not a name: ${typeof name})`}`,
-      );
+    for (const name of permissions.filter(isPlainName))
+      console.log(`  ${name}`);
+    for (const line of oddLine(
+      permissions.filter((n) => !isPlainName(n)).length,
+    )) {
+      console.log(`  ${line}`);
     }
   } else if (permissions && typeof permissions === 'object') {
     const entries = Object.entries(permissions);
     console.log(`Permissions (an object of ${entries.length}):`);
-    for (const [name, value] of entries) {
+    for (const [name, value] of entries.filter(([key]) => isPlainName(key))) {
       console.log(
         `  ${name.padEnd(28)} ${typeof value === 'boolean' ? (value ? 'on' : 'off') : `(not on/off: ${typeof value})`}`,
       );
+    }
+    for (const line of oddLine(
+      entries.filter(([key]) => !isPlainName(key)).length,
+    )) {
+      console.log(`  ${line}`);
     }
   } else {
     console.log(`Permissions: not a list or an object (${typeof permissions})`);
@@ -59,13 +83,18 @@ async function main() {
   }
   const fields = result as Record<string, unknown>;
 
-  console.log(`Fields in the answer: ${Object.keys(fields).join(', ')}\n`);
+  const keys = Object.keys(fields);
+  const shownKeys = [
+    ...keys.filter(isPlainName),
+    ...oddLine(keys.filter((key) => !isPlainName(key)).length),
+  ];
+  console.log(`Fields in the answer: ${shownKeys.join(', ')}\n`);
   printPermissions(fields.permissions);
   console.log('');
   for (const field of SHOWN) {
     const value = fields[field];
     console.log(
-      `${field.padEnd(12)} ${field in fields ? (isSimple(value) ? JSON.stringify(value) : `(${typeof value})`) : '(not in the answer)'}`,
+      `${field.padEnd(12)} ${field in fields ? showValue(value) : '(not in the answer)'}`,
     );
   }
 }
