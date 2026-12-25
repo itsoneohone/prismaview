@@ -583,7 +583,8 @@ its docs give it (see Check); none of this was run against Kraken.
       `#` and is not in percent, and on a stop-loss or take-profit type, `-limit` or not, whose
       `descr.price2` is in percent or starts with `#` (also only offline). Does Kraken report
       closed orders that way? Record the outcome here.
-- [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
+- [x] **Does the migration history match the schema?** Yes. On 2026-12-25 `prisma migrate deploy`
+      on an empty database, then `prisma migrate diff` against the schema, found no difference.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
 - [x] **Does a 204 really drop the response body?** It is all that keeps the secret returned by
@@ -648,7 +649,8 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 The goal: show each user the profit or loss on what they sold, on what they still hold, and the
 income from rewards. That needs every trade, deposit, withdrawal and reward, not only orders.
 These items come first; the next ones are added here when these are done. The two marked
-"schema" both change `schema.prisma`, so the second to merge has to follow the first.
+"schema" both change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`, so the
+second to merge is brought up to date with the first and its tests are run again.
 
 - [ ] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
       A long sync can outlast the timeout of a client or a proxy, and the user then sees a
@@ -665,21 +667,26 @@ These items come first; the next ones are added here when these are done. The tw
         `{ "jobId": … }` and does not wait for the orders;
       - `GET /order/sync/:jobId` gives the state (`RUNNING`, `DONE` or `FAILED`), when it started
         and ended, the pages read so far, how many orders were saved and skipped, and the
-        orders not saved, each with its reason;
+        orders not saved, each with its reason, and the message if it failed;
       - a job of another user, or one that does not exist, answers 404;
       - a second sync of a key whose sync is running answers 409 with the running job's id, before
-        any call to the exchange; of two requests at the same moment, one starts;
+        any call to the exchange; of two requests at the same moment, one starts. When a request
+        fails before its 202 (the key check refuses the key, say), no running job is left behind
+        and the key can be synced again at once;
       - a sync that fails ends as `FAILED` with the message that the request would have answered
-        until now. It never holds the exchange's own text, and no failure stops the app;
+        until now ("Internal server error" for an unexpected fault). It never holds the exchange's
+        own text, and no failure stops the app;
       - when the API starts, a job still `RUNNING` becomes `FAILED`, with a message to start it
         again. The command-line entry does not do this;
       - unit tests cover each point above, an end-to-end test covers a sync from 202 to `DONE`
-        with the exchange stubbed, and `README.md` describes the new answers.
+        with the exchange stubbed, and `README.md` and `.claude/docs/architecture.md` describe
+        the new flow and answers.
 - [ ] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
       seconds between pages, because it assumes the slowest tier (Starter) and that a page
       costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
       (measured 2026-12-25), more than the published limits allow. The trades and the ledger,
-      which come later, will need the same pacing.
+      which come later, will need the same pacing. Not chosen: measuring each key's tier when it
+      is added. It goes over the limit on purpose, and the answer goes stale when the tier changes.
 
       Done when:
       - `KrakenPacer` paces any private history call, each at its own cost in
@@ -687,7 +694,8 @@ These items come first; the next ones are added here when these are done. The tw
       - it does not wait before a call until Kraken refuses one for its rate limit; after that it
         keeps to the Starter pace for the rest of the sync;
       - the limits on retries stay: 2 for a page, 4 for a sync;
-      - no call is added to `KRAKEN_CALLS`: that list holds only calls the app makes;
+      - no call is added to `KRAKEN_CALLS` or `KRAKEN_CALL_COSTS`, which hold only calls the app
+        makes: the tests use calls already there, such as `Ledgers`;
       - unit tests cover a sync with no refusal and no wait, one that slows down after a refusal,
         and retries that run out; `README.md` gives the new speed.
 - [ ] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
@@ -703,24 +711,31 @@ These items come first; the next ones are added here when these are done. The tw
         and trade id;
       - **`Transfer`** holds the user, the access key, the exchange and its id for the movement, the
         kind (deposit, withdrawal, reward, internal or other), the coin and the exchange's own
-        name for it, the amount and fee, the time, the transaction id if there is one, the cost
-        as corrected by the user, a link to the matching transfer, and the raw answer. It is
-        unique per user, exchange, kind and id. No wallet address is stored, in the raw
-        answer either;
-      - **`FxRate`** holds one rate to USD per currency, day and source;
-      - amounts and prices in the new tables and in `Price` are `Decimal(36,18)`, and their coin
-        names and symbols are long enough for names such as `1MBABYDOGE`;
-      - **`Order`** gets the exchange, filled for stored orders from their access key and empty for
-        those entered by hand. An exchange's order id is unique per user and exchange, and the
-        sync looks for stored orders the same way. Two orders entered by hand with the same
-        order id are still refused; any number without one are fine;
+        name for it, the amount (negative when it leaves the account) and fee, the time, the
+        transaction id if there is one, the cost as corrected by the user, a link to the matching transfer, and the raw answer. It is
+        unique per user, exchange, kind and id. It has no column for a wallet address, and a
+        comment in the schema says that the raw answer must be stored without any;
+      - **`FxRate`** holds how many USD one unit of a currency was worth, one row per currency, day
+        and source;
+      - amounts and prices in the new tables and in `Price` (volume too) are `Decimal(36,18)`,
+        and their coin names and symbols are long enough for names such as `1MBABYDOGE`;
+      - **`Order`** gets the exchange: set by the sync, filled for stored orders from their access
+        key, and empty for those entered by hand. An exchange's order id is unique per user and
+        exchange. Orders entered by hand keep today's rule: the same order id twice is refused,
+        any number without one are fine. PostgreSQL takes two empty exchanges as different, so
+        this needs a second unique index, only for rows without an exchange, written by hand in
+        the migration (Prisma's comparison below ignores it). Both answer a duplicate as today,
+        "orderId already exists";
+      - the sync skips an order stored for the same user and exchange, and, as today, one that the
+        user entered by hand with the exchange's order id;
       - deleting an access key's row leaves its orders, trades and transfers, without the key.
         Deleting a user still deletes them all;
       - **`Price`** gets the length of its candle, part of its unique key. Stored prices become
         1-minute ones, and the price command still stores 1-minute candles;
-      - the migration is tested on a database that holds orders and prices, which are all still
-        there after it, and `prisma migrate diff` finds no difference between the migrations
-        and the schema;
+      - the migration is run by hand on a database that holds orders and prices, all are still
+        there after it, and the pull request says so. After `prisma migrate deploy`,
+        `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`
+        finds no difference;
       - the data model in `.claude/docs/architecture.md` is updated.
 
 ### Other exchanges and the interface
@@ -769,7 +784,8 @@ These items come first; the next ones are added here when these are done. The tw
         show the API's message, which names the permissions to change and points to the
         README section "Exchange key permissions". 502 means the exchange could not be
         reached: offer to try again; the key was not refused. 503 means the exchange's rate
-        limit: ask the user to wait a minute.
+        limit: ask the user to wait a minute. A sync that fails after it has started gives no
+        such code: its job is `FAILED`, and the screen shows the job's message.
       - **Which permissions to turn on.** Show, beside the form for adding a key, the same
         per-exchange list as the README section "Exchange key permissions".
 
