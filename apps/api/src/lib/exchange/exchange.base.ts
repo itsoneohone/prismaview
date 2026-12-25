@@ -1,6 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { Observable } from 'rxjs';
+import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 import {
@@ -15,9 +14,33 @@ export enum SyncMode {
   RANGE = 'RANGE',
 }
 
+/** A period of time, in whole milliseconds since the Unix epoch, both ends included */
+export interface Period {
+  start: number;
+  end: number;
+}
+
+/** One row of the user's history at the exchange: an order, say */
+export interface SyncRow<T = unknown> {
+  id: string;
+  // What the row is sorted into a period by, in whole milliseconds. For an order, when it closed
+  time: number;
+  value: T;
+}
+
+/** Reads the history of one user during one sync (see `BaseExchange.withSyncSession`) */
+export interface SyncSession {
+  /**
+   * Read the rows of a part that lie in a period: exactly those, whatever the exchange has to be
+   * asked for to get them. A page is requested only when the one before it has been dealt with. A
+   * page can be empty, and it is not promised that the pages come newest first.
+   */
+  readPages(part: SyncPartEnum, period: Period): AsyncIterable<SyncRow[]>;
+}
+
 /**
- * An order that the exchange's class could not read. `syncOrders` gives it among the orders, so
- * that the sync reports it as not saved, with the reason.
+ * An order that the exchange's class could not read. It is given among the orders, so that the
+ * sync reports it as not saved, with the reason.
  */
 export interface UnreadableOrder {
   id: string;
@@ -34,10 +57,10 @@ export class BaseExchange {
   public readonly exchange;
   public readonly fetchLimit: number = 500;
   public readonly fetchDirection: FetchDirection = FetchDirection.ASC;
-  // True where `syncOrders` is not built yet. OrderService then refuses the sync without
+  // True where `withSyncSession` is not built yet. OrderService then refuses the sync without
   // checking the key, so a sync cannot be switched on without its key check
   public readonly orderSyncMissing: boolean = false;
-  // The exchange's name for the permission to read trades, where `syncOrders` is built. The
+  // The exchange's name for the permission to read trades, where `withSyncSession` is built. The
   // message of a sync that is denied names it
   public readonly tradesPermission?: string;
   protected readonly userId: number;
@@ -96,14 +119,16 @@ export class BaseExchange {
     }, {});
   }
 
-  /* eslint-disable @typescript-eslint/no-unused-vars */
-  syncOrders(
-    _startDateObj: Date,
-    _endDateObj: Date,
-    _onPage?: () => void,
-  ): Observable<any> {
-    /* eslint-enable @typescript-eslint/no-unused-vars */
-    throw new Error('The child class must implement the fn "syncOrders()",');
+  /**
+   * Prepare the client for one sync, run the sync, and put the client back as it was, also after a
+   * failure. What the exchange or the network does wrong is thrown as it is, here if the sync has
+   * not begun yet, else from the reading of a page.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  withSyncSession(_sync: (session: SyncSession) => Promise<void>) {
+    return Promise.reject<void>(
+      new Error('The child class must implement the fn "withSyncSession()",'),
+    );
   }
 
   /**

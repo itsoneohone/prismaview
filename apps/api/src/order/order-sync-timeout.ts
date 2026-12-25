@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 
-/** Name of the setting for how long a sync may read no page before it is dead, in seconds */
+/** Name of the setting for how long a sync may save no page before it is dead, in seconds */
 export const ORDER_SYNC_TIMEOUT_SETTING = 'ORDER_SYNC_TIMEOUT';
 
 const DEFAULT_SECONDS = 120;

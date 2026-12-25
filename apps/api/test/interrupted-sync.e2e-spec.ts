@@ -1,6 +1,5 @@
 import * as argon from 'argon2';
 import * as pactum from 'pactum';
-import { defer, of } from 'rxjs';
 import { CommandFactory } from 'nest-commander';
 import { HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,17 +10,21 @@ import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { AppClientModule } from '@app/app.client.module';
 import { setupPipes } from '@app/app.config';
 import { AppModule } from '@app/app.module';
-import { SyncMode } from '@lib/exchange/exchange.base';
+import { Period, SyncMode } from '@lib/exchange/exchange.base';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
+import { orderRows, syncSession, syncSessionOf } from '@lib/exchange/stubs';
 import { OrderSyncJobService } from '@order/order-sync-job.service';
 import {
   ORDER_SYNC_TIMEOUT_SETTING,
   parseOrderSyncTimeout,
 } from '@order/order-sync-timeout';
 import { ccxtOrderStatic } from '@order/stubs';
+import { SYNC_OVERLAP_MS } from '@order/sync-periods';
 import { PriceService } from '@price/price.service';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { assertTestDatabase } from './assert-test-database';
+
+type OrderOfCcxt = { id: string; timestamp?: number };
 
 // How the state of an order sync recovers from a stop of the API, a sync that hangs and a database
 // error, against the real database. Only the exchange is stubbed. No test waits for the limit:
@@ -34,7 +37,8 @@ describe('The recovery of an order sync', () => {
   const deadJob = {
     state: 'FAILED',
     endedAt: expect.any(Date),
-    message: 'This sync did not finish, and saved no orders. Start it again.',
+    message:
+      'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.',
   };
   const limitMs =
     parseOrderSyncTimeout(process.env[ORDER_SYNC_TIMEOUT_SETTING]) * 1000;
@@ -63,10 +67,12 @@ describe('The recovery of an order sync', () => {
       where: { id },
       data: { updatedAt: longAgo },
     });
-  const exchangeOrders = (count: number) =>
+  // The newest first, a second apart
+  const exchangeOrders = (count: number, first = 0) =>
     Array.from({ length: count }, (_, i) => ({
       ...ccxtOrderStatic,
-      id: `E2E-RECOVERY-${i}`,
+      id: `E2E-RECOVERY-${first + i}`,
+      timestamp: ccxtOrderStatic.timestamp - (first + i) * 1000,
     }));
 
   // The HTTP app as src/main.ts builds it, without RabbitMQ
@@ -94,14 +100,14 @@ describe('The recovery of an order sync', () => {
       .expectStatus(HttpStatus.OK)
       .returns('access_token')
       .toss() as unknown as Promise<string>;
-  const postSync = (token: string) =>
+  const postSync = (token: string, syncMode = SyncMode.ALL) =>
     pactum
       .spec()
       .post(`${url}/order/sync`)
       .withBearerToken(token)
-      .withBody({ accessKeyId, syncMode: SyncMode.ALL });
-  const startSync = (token: string): Promise<number> =>
-    postSync(token)
+      .withBody({ accessKeyId, syncMode });
+  const startSync = (token: string, syncMode?: SyncMode): Promise<number> =>
+    postSync(token, syncMode)
       .expectStatus(HttpStatus.ACCEPTED)
       .returns('jobId')
       .toss() as unknown as Promise<number>;
@@ -112,21 +118,33 @@ describe('The recovery of an order sync', () => {
       .withBearerToken(token)
       .expectStatus(HttpStatus.OK);
 
-  // Stub the fetch with one that waits until the test opens the gate
-  const gateExchange = (orders: object[]) => {
-    let open: () => void;
-    let readPage: () => void;
-    const opened = new Promise<void>((resolve) => (open = resolve));
-    exchangeSync.mockImplementation((_from, _to, onPage) =>
-      defer(async () => {
-        readPage = onPage;
-        await opened;
-        return orders;
+  // Stub the exchange with one that gives each of these pages when the test lets it
+  const gateExchange = (...pages: OrderOfCcxt[][]) => {
+    let begin: () => void;
+    const begun = new Promise<void>((resolve) => (begin = resolve));
+    const gates = pages.map(() => {
+      let open: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      return { open, opened };
+    });
+    exchangeSync.mockImplementation(
+      syncSession(async function* () {
+        begin();
+        for (const [i, page] of pages.entries()) {
+          await gates[i].opened;
+          yield orderRows(page);
+        }
       }),
     );
+    const openAll = () => gates.forEach(({ open }) => open());
     // Before the app is closed, which waits for the sync
-    stopApps.push(async () => open());
-    return { open, readPage: () => readPage() };
+    stopApps.push(async () => openAll());
+    return { begun, openFirst: gates[0].open, openAll };
+  };
+  const pagesSaved = async (jobId: number, pages: number) => {
+    while ((await storedJob(jobId)).pagesRead < pages) {
+      // The write is under way
+    }
   };
 
   beforeAll(() => {
@@ -142,8 +160,8 @@ describe('The recovery of an order sync', () => {
       .spyOn(KrakenExchange.prototype, 'validateCredentials')
       .mockResolvedValue({ status: 'accepted' });
     exchangeSync = jest
-      .spyOn(KrakenExchange.prototype, 'syncOrders')
-      .mockImplementation(() => of(exchangeOrders(1)));
+      .spyOn(KrakenExchange.prototype, 'withSyncSession')
+      .mockImplementation(syncSessionOf(exchangeOrders(1)));
 
     await prisma.cleanDB();
     const user = await prisma.user.create({
@@ -201,14 +219,13 @@ describe('The recovery of an order sync', () => {
     const { app, syncJobs } = await startApp();
     await app.listen(process.env.APP_PORT);
     const token = await signIn();
-    const exchange = gateExchange(exchangeOrders(1));
+    const exchange = gateExchange(exchangeOrders(1), exchangeOrders(1, 1));
     const jobId = await startSync(token);
-    // The page read moves `updatedAt`, so the job is live again
+    await exchange.begun;
+    // The page saved moves `updatedAt`, so the job is live again
     await makeOld(jobId);
-    exchange.readPage();
-    while ((await storedJob(jobId)).pagesRead < 1) {
-      // The write is under way
-    }
+    exchange.openFirst();
+    await pagesSaved(jobId, 1);
 
     const second = await startApp();
     expect((await storedJob(jobId)).state).toBe('RUNNING');
@@ -219,33 +236,109 @@ describe('The recovery of an order sync', () => {
       .expectStatus(HttpStatus.CONFLICT)
       .expectJsonLike({ jobId });
 
-    exchange.open();
+    exchange.openAll();
     await syncJobs.waitForJobs();
     expect(await storedJob(jobId)).toMatchObject({
       state: 'DONE',
-      savedCount: 1,
+      savedCount: 2,
     });
   });
 
-  it('saves nothing for a job that was marked as failed while its sync went on', async () => {
+  it('saves nothing more for a job that was marked as failed while its sync went on', async () => {
     const { app, syncJobs } = await startApp();
     await app.listen(process.env.APP_PORT);
     const token = await signIn();
-    const exchange = gateExchange(exchangeOrders(3));
+    const exchange = gateExchange(exchangeOrders(3), exchangeOrders(3, 3));
     const jobId = await startSync(token);
+    exchange.openFirst();
+    await pagesSaved(jobId, 1);
     await makeOld(jobId);
 
     await getJob(token, jobId).expectJsonLike({
       state: 'FAILED',
+      part: 'ORDERS',
       message: deadJob.message,
+      savedCount: 3,
     });
     const marked = await storedJob(jobId);
-    exchange.open();
+    const progress = await prisma.syncProgress.findMany({ where: { jobId } });
+    exchange.openAll();
     await syncJobs.waitForJobs();
 
     expect(marked).toMatchObject(deadJob);
     expect(await storedJob(jobId)).toEqual(marked);
-    expect(await countOrders()).toBe(0);
+    expect(await countOrders()).toBe(3);
+    expect(progress).toHaveLength(1);
+    expect(progress[0].finishedAt).toBeNull();
+    expect(await prisma.syncProgress.findMany({ where: { jobId } })).toEqual(
+      progress,
+    );
+  });
+
+  it('finishes with RECENT a sync that stopped, without what is covered or was deleted', async () => {
+    const { app, syncJobs } = await startApp();
+    await app.listen(process.env.APP_PORT);
+    const token = await signIn();
+    const orders = exchangeOrders(6);
+    const asked: Period[] = [];
+    let pagesLeft = 2;
+    // Pages of two orders, until the exchange fails
+    exchangeSync.mockImplementation(
+      syncSession(async function* (_part, period) {
+        asked.push(period);
+        const rows = orderRows(orders).filter(
+          ({ time }) => period.start <= time && time <= period.end,
+        );
+        for (let i = 0; i < rows.length; i += 2) {
+          if (pagesLeft === 0) {
+            throw new Error('stop');
+          }
+          pagesLeft -= 1;
+          yield rows.slice(i, i + 2);
+        }
+      }),
+    );
+
+    const stoppedId = await startSync(token, SyncMode.RECENT);
+    await syncJobs.waitForJobs();
+    const stopped = await storedJob(stoppedId);
+    expect(stopped).toMatchObject({
+      state: 'FAILED',
+      part: 'ORDERS',
+      message: 'The sync of the orders failed. Internal server error',
+      savedCount: 4,
+    });
+    expect(await countOrders()).toBe(4);
+    await prisma.order.deleteMany({ where: { orderId: orders[1].id } });
+
+    pagesLeft = Infinity;
+    asked.length = 0;
+    const jobId = await startSync(token, SyncMode.RECENT);
+    await syncJobs.waitForJobs();
+
+    const job = await storedJob(jobId);
+    // It meets again the order at whose time the first one stopped
+    expect(job).toMatchObject({
+      state: 'DONE',
+      part: null,
+      savedCount: 2,
+      skippedCount: 1,
+    });
+    expect(asked).toEqual([
+      {
+        start: stopped.startedAt.getTime() - SYNC_OVERLAP_MS + 1,
+        end: job.startedAt.getTime(),
+      },
+      { start: 0, end: orders[3].timestamp },
+    ]);
+    const stored = await prisma.order.findMany({ where: { userId } });
+    expect(stored.map(({ orderId }) => orderId).sort()).toEqual(
+      orders.filter((_, i) => i !== 1).map(({ id }) => id),
+    );
+
+    // The progress goes with the row of the key
+    await prisma.accessKey.delete({ where: { id: accessKeyId } });
+    expect(await prisma.syncProgress.count()).toBe(0);
   });
 
   it('does not mark a job while its orders are being saved', async () => {
@@ -254,10 +347,11 @@ describe('The recovery of an order sync', () => {
     const token = await signIn();
     const exchange = gateExchange(exchangeOrders(3));
     const jobId = await startSync(token);
+    await exchange.begun;
     await makeOld(jobId);
 
     // Start the check when the orders are inserted and nothing is committed yet
-    let check: Promise<void>;
+    let check: Promise<void> | undefined;
     const transaction = appPrisma.$transaction.bind(appPrisma);
     jest.spyOn(appPrisma, '$transaction').mockImplementation(((
       work: (tx: unknown) => Promise<unknown>,
@@ -265,6 +359,10 @@ describe('The recovery of an order sync', () => {
     ) =>
       transaction(async (tx) => {
         const result = await work(tx);
+        if (check) {
+          // Not the transaction of the page, but one after it
+          return result;
+        }
         check = syncJobs.failDeadJobs();
         // Until the database makes the check wait for the row
         for (let waiting = 0; waiting === 0;) {
@@ -274,7 +372,7 @@ describe('The recovery of an order sync', () => {
         }
         return result;
       }, options)) as never);
-    exchange.open();
+    exchange.openAll();
     await syncJobs.waitForJobs();
     await check;
 
@@ -286,64 +384,118 @@ describe('The recovery of an order sync', () => {
     expect(await countOrders()).toBe(3);
   });
 
-  it('stores no order if the database fails in the last save', async () => {
+  it('stores no order of a page if the database fails in its last write, and keeps the pages before', async () => {
     const { app, syncJobs } = await startApp();
     await app.listen(process.env.APP_PORT);
     const token = await signIn();
+    const [first, second] = [exchangeOrders(2), exchangeOrders(3, 2)];
     // PostgreSQL refuses this character in the job's list of orders not saved, which is written
     // after the orders
-    exchangeSync.mockImplementation(() =>
-      of([...exchangeOrders(3), { id: 'BAD', unreadable: 'refused: \u0000' }]),
-    );
+    const bad = { id: 'BAD', unreadable: 'refused: \u0000' };
+    exchangeSync.mockImplementation(syncSessionOf(first, [...second, bad]));
 
     const jobId = await startSync(token);
     await syncJobs.waitForJobs();
 
-    expect(await countOrders()).toBe(0);
+    expect(await countOrders()).toBe(2);
     expect(await storedJob(jobId)).toMatchObject({
       state: 'FAILED',
       endedAt: expect.any(Date),
-      message: 'Internal server error',
-      savedCount: 0,
+      message: 'The sync of the orders failed. Internal server error',
+      pagesRead: 1,
+      savedCount: 2,
       notSaved: [],
     });
+    expect(
+      await prisma.syncProgress.findMany({ where: { jobId } }),
+    ).toMatchObject([
+      { reachedBackTo: new Date(first[1].timestamp), finishedAt: null },
+    ]);
 
     // The key is free, and nothing of the failed sync is in the way
-    exchangeSync.mockImplementation(() => of(exchangeOrders(3)));
+    exchangeSync.mockImplementation(syncSessionOf(first, second));
     const nextJobId = await startSync(token);
     await syncJobs.waitForJobs();
     expect(await storedJob(nextJobId)).toMatchObject({
       state: 'DONE',
       savedCount: 3,
+      skippedCount: 2,
     });
   });
 
-  // More values than PostgreSQL takes in one statement, so Prisma splits the insert
-  it('saves a first sync of 4,000 orders whole, or not at all', async () => {
+  it('adds the orders not saved of each page to the list of the job', async () => {
     const { app, syncJobs } = await startApp();
     await app.listen(process.env.APP_PORT);
     const token = await signIn();
-    const orders = exchangeOrders(4000);
+    const odd = (id: string) => ({ id, unreadable: `it's "odd"` });
+    exchangeSync.mockImplementation(
+      syncSessionOf([odd('A')], exchangeOrders(1), [odd('B'), odd('C')]),
+    );
 
-    // The id of the last one is too long for its column: the statements before it succeed
-    exchangeSync.mockImplementation(() =>
-      of([...orders.slice(0, -1), { ...orders.at(-1), id: 'X'.repeat(300) }]),
+    const jobId = await startSync(token);
+    await syncJobs.waitForJobs();
+
+    await getJob(token, jobId).expectJsonLike({
+      state: 'DONE',
+      savedCount: 1,
+      notSaved: ['A', 'B', 'C'].map((orderId) => ({
+        orderId,
+        reason: `it's "odd"`,
+      })),
+    });
+  });
+
+  it('saves a first sync of 4,000 orders, page by page', async () => {
+    const { app, syncJobs } = await startApp();
+    await app.listen(process.env.APP_PORT);
+    const token = await signIn();
+    const pages = Array.from({ length: 80 }, (_, i) =>
+      exchangeOrders(50, i * 50),
+    );
+
+    // The id of the very last one is too long for its column, so its whole page is not saved
+    exchangeSync.mockImplementation(
+      syncSessionOf(...pages.slice(0, -1), [
+        ...pages.at(-1).slice(0, -1),
+        { ...pages.at(-1).at(-1), id: 'X'.repeat(300) },
+      ]),
     );
     const failedJobId = await startSync(token);
     await syncJobs.waitForJobs();
     expect((await storedJob(failedJobId)).state).toBe('FAILED');
-    expect(await countOrders()).toBe(0);
+    expect(await countOrders()).toBe(3950);
 
-    exchangeSync.mockImplementation(() => of(orders));
+    exchangeSync.mockImplementation(syncSessionOf(...pages));
     const jobId = await startSync(token);
     await syncJobs.waitForJobs();
     expect(await storedJob(jobId)).toMatchObject({
       state: 'DONE',
-      savedCount: 4000,
-      skippedCount: 0,
+      pagesRead: 80,
+      savedCount: 50,
+      skippedCount: 3950,
     });
     expect(await countOrders()).toBe(4000);
   }, 60_000);
+
+  // Prisma does not know them, so a generated migration could drop them
+  it('has the two unique indexes that are written by hand in the migrations', async () => {
+    const indexes = await prisma.$queryRaw<{ indexdef: string }[]>`
+      SELECT indexdef FROM pg_indexes
+      WHERE indexname IN (
+        'order_sync_job_accessKeyId_running_key',
+        'order_userId_orderId_no_exchange_key'
+      )
+      ORDER BY indexname DESC`;
+
+    expect(indexes.map(({ indexdef }) => indexdef)).toEqual([
+      expect.stringMatching(
+        /^CREATE UNIQUE INDEX .*\("userId", "orderId"\) WHERE \(exchange IS NULL\)$/,
+      ),
+      expect.stringMatching(
+        /^CREATE UNIQUE INDEX .*\("accessKeyId"\) WHERE \(state = 'RUNNING'::"OrderSyncJobStateEnum"\)$/,
+      ),
+    ]);
+  });
 
   it('is no matter of the command line, which leaves a dead job alone', async () => {
     const jobId = await leaveJobRunning(longAgo);

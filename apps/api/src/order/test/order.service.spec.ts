@@ -11,7 +11,6 @@ import {
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { BadSymbol } from 'ccxt';
 import { PaginateDto } from '@shared/dto';
 import { SEARCH_LIMIT } from '@shared/utils/search';
@@ -26,10 +25,11 @@ import {
   updateOrderStubStatic,
   userId,
 } from '@order/stubs';
+import { duplicateRow, syncTables } from '@order/stubs/sync-tables';
+import { SYNC_OVERLAP_MS } from '@order/sync-periods';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
-import { defer, lastValueFrom, of, throwError } from 'rxjs';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
@@ -49,6 +49,9 @@ import {
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
+  orderRows,
+  syncSession,
+  syncSessionOf,
 } from '@lib/exchange/stubs';
 import { CryptoExchange } from '@lib/exchange/types';
 import { setupPipes } from '@/app/app.config';
@@ -76,13 +79,7 @@ describe('OrderService', () => {
     order: DeepMockProxy<
       Pick<
         PrismaClient['order'],
-        | 'create'
-        | 'createMany'
-        | 'createManyAndReturn'
-        | 'update'
-        | 'findMany'
-        | 'findFirst'
-        | 'count'
+        'create' | 'update' | 'findMany' | 'findFirst' | 'count'
       >
     >;
   };
@@ -294,13 +291,52 @@ describe('OrderService', () => {
       status: 'accepted',
     });
     let createSpy: jest.SpyInstance;
+    // The rows of the database, for the sync only
+    let tables: ReturnType<typeof syncTables>;
+
+    /** Start a sync, with a job in the tables. The function it gives reads and saves */
+    const prepare = (
+      key: AccessKey,
+      syncMode: SyncMode,
+      startDate?: Date,
+      endDate?: Date,
+    ) =>
+      service.syncOrders(
+        userId,
+        key,
+        syncMode,
+        startDate,
+        endDate,
+        async (startedAt) => {
+          // The one before has ended
+          tables.jobs.forEach((job) => {
+            job.state = 'DONE';
+          });
+          const { id } = await tables.orderSyncJob.create({
+            data: { userId, accessKeyId: key.id, startedAt },
+          });
+          return id;
+        },
+      );
+
+    /** Run a whole sync, and say what it did */
+    const runSync = async (...args: Parameters<typeof prepare>) => {
+      const before = tables.orders.length;
+      const run = await prepare(...args);
+      await run();
+      const { savedCount, skippedCount, notSaved } = tables.jobs.at(-1);
+      const stored = tables.orders.slice(before);
+      expect(stored).toHaveLength(savedCount);
+      return { stored, skippedCount, notSaved };
+    };
 
     beforeEach(() => {
-      prisma.order.findFirst.mockResolvedValue(null);
+      tables = syncTables();
+      service = new OrderService(tables.prisma, secretCipher);
       // No exchange is reached: the factory returns a stub client
       createSpy = jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
         validateCredentials: acceptKey,
-        syncOrders: () => of([]),
+        withSyncSession: syncSessionOf(),
       } as unknown as CryptoExchange);
     });
 
@@ -311,7 +347,7 @@ describe('OrderService', () => {
     it('builds the exchange client with the decrypted secret', async () => {
       const stored = secretCipher.encrypt(plainSecret);
 
-      await service.syncOrders(userId, accessKey(stored), SyncMode.RECENT);
+      await prepare(accessKey(stored), SyncMode.RECENT);
 
       expect(createSpy).toHaveBeenCalledTimes(1);
       expect(createSpy).toHaveBeenCalledWith(
@@ -335,12 +371,10 @@ describe('OrderService', () => {
     ])(
       'answers with an HTTP error, without the stored value, when the secret is %s',
       async (_, stored) => {
-        const error = await service
-          .syncOrders(userId, accessKey(stored), SyncMode.RECENT)
-          .then(
-            () => undefined,
-            (err: unknown) => err,
-          );
+        const error = await prepare(accessKey(stored), SyncMode.RECENT).then(
+          () => undefined,
+          (err: unknown) => err,
+        );
 
         expect(error).toBeInstanceOf(HttpException);
         expect(
@@ -351,28 +385,24 @@ describe('OrderService', () => {
     );
 
     describe('date range', () => {
-      let exchangeSyncOrders: jest.Mock;
+      const readPages = jest.fn(async function* () {});
 
       beforeEach(() => {
-        exchangeSyncOrders = jest.fn(() => of([]));
+        readPages.mockClear();
         createSpy.mockReturnValue({
           validateCredentials: acceptKey,
-          syncOrders: exchangeSyncOrders,
+          withSyncSession: syncSession(readPages),
         } as unknown as CryptoExchange);
       });
+      const key = () => accessKey(secretCipher.encrypt(plainSecret));
 
       it.each([SyncMode.ALL, SyncMode.RECENT])(
-        'starts a %s sync with no stored orders at the Unix epoch',
+        'reads the orders from the Unix epoch to the start of the job in a first %s sync',
         async (syncMode) => {
-          const stored = secretCipher.encrypt(plainSecret);
+          await runSync(key(), syncMode);
 
-          await service.syncOrders(userId, accessKey(stored), syncMode);
-
-          expect(exchangeSyncOrders).toHaveBeenCalledTimes(1);
-          const [startDate] = exchangeSyncOrders.mock.calls[0];
-          expect(startDate).toBeInstanceOf(Date);
-          expect(startDate.getTime()).toBe(0);
-          expect(startDate.toISOString()).toBe('1970-01-01T00:00:00.000Z');
+          const end = tables.jobs[0].startedAt.getTime();
+          expect(readPages.mock.calls).toEqual([['ORDERS', { start: 0, end }]]);
         },
       );
 
@@ -382,15 +412,21 @@ describe('OrderService', () => {
           new Date('2024-02-01T00:00:00.750Z'),
         ];
 
-        await service.syncOrders(
-          userId,
-          accessKey(secretCipher.encrypt(plainSecret)),
-          SyncMode.RANGE,
-          ...dates,
-        );
+        await runSync(key(), SyncMode.RANGE, ...dates);
 
         // The rounding is for Kraken, so it is not done here
-        expect(exchangeSyncOrders.mock.calls).toEqual([[...dates, undefined]]);
+        const [start, end] = dates.map((date) => date.getTime());
+        expect(readPages.mock.calls).toEqual([['ORDERS', { start, end }]]);
+      });
+
+      it('reads nothing for a RANGE wholly in the future', async () => {
+        const inDays = (days: number) =>
+          new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+        await runSync(key(), SyncMode.RANGE, inDays(1), inDays(2));
+
+        expect(readPages).not.toHaveBeenCalled();
+        expect(tables.progress).toEqual([]);
       });
     });
 
@@ -401,28 +437,13 @@ describe('OrderService', () => {
       // `now`, rounded up
       const nowSent = '1709294401';
       const seconds = (time: string) => new Date(time).getTime() / 1000;
-
-      type StoredOrder = {
-        userId: number;
-        accessKeyId: number;
-        orderId: string;
-        datetime: Date;
-      };
-      const storedOrder = (
-        orderId: string,
-        datetime: string,
-        owner: Partial<StoredOrder> = {},
-      ): StoredOrder => ({
-        userId,
-        accessKeyId: 7,
-        orderId,
-        datetime: new Date(datetime),
-        ...owner,
+      const sent = (start: string, end: string) => ({
+        start,
+        end,
+        closetime: 'close',
       });
-      const oldest = storedOrder('OLDEST', '2024-01-10T00:00:00.000Z');
-      const newest = storedOrder('NEWEST', '2024-02-10T10:00:00.703Z');
-      // The open time of `newest`, rounded down, minus 1
-      const newestSent = '1707559199';
+      // Each order of the account: when it was opened and closed
+      type Account = Record<string, [string, string]>;
 
       beforeEach(() => {
         jest.useFakeTimers({
@@ -434,54 +455,31 @@ describe('OrderService', () => {
         jest.useRealTimers();
       });
 
-      /** Answer the queries of a sync from these rows, by what each query asks for */
-      const store = (rows: StoredOrder[]) => {
-        prisma.order.findFirst.mockImplementation((({ where, orderBy }) => {
-          const sign = orderBy.datetime === 'desc' ? -1 : 1;
-          const [first = null] = rows
-            .filter((row) =>
-              Object.entries(where).every(([field, v]) => row[field] === v),
-            )
-            .sort(
-              (a, b) => sign * (a.datetime.getTime() - b.datetime.getTime()),
-            );
-          return Promise.resolve(first);
-        }) as any);
-        prisma.order.findMany.mockImplementation((({ where }) =>
-          Promise.resolve(
-            rows.filter(
-              (row) =>
-                row.userId === where.userId &&
-                where.orderId.in.includes(row.orderId),
-            ),
-          )) as any);
-        prisma.order.createManyAndReturn.mockImplementation((({ data }) =>
-          Promise.resolve(data)) as any);
-      };
-
       /**
-       * Sync an account that has these orders.
+       * Sync an account that has these orders. The rows stored by one sync are there in the next.
        *
-       * @param account Order id => its open and close times
-       * @returns The orders saved and skipped, and the period of each page asked for
+       * @param options.answered How many requests for a page Kraken answers before the connection
+       * fails; all of them if it is not given
+       * @returns The orders saved, and the period of each page asked for
        */
       const sync = async (
         syncMode: SyncMode,
         {
-          stored = [],
           account = {},
           dates = [],
           pageSize,
           permissions,
+          answered = Infinity,
+          key = {},
         }: {
-          stored?: StoredOrder[];
-          account?: Record<string, [string, string]>;
+          account?: Account;
           dates?: string[];
           pageSize?: number;
           permissions?: string[];
-        },
+          answered?: number;
+          key?: Partial<AccessKey>;
+        } = {},
       ) => {
-        store(stored);
         const client = new KrakenExchange({
           userId,
           accessKeyId: 7,
@@ -489,39 +487,53 @@ describe('OrderService', () => {
           key: 'the-exchange-key',
           secret,
         });
+        const answer = krakenAccount(
+          Object.fromEntries(
+            Object.entries(account).map(([id, [opened, closed]]) => [
+              id,
+              { opentm: seconds(opened), closetm: seconds(closed) },
+            ]),
+          ),
+          pageSize,
+        );
+        let pagesAnswered = -1; // The first request is the key check's
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
           GetApiKeyInfo: jsonAnswer(krakenKeyInfo(permissions)),
-          ClosedOrders: krakenAccount(
-            Object.fromEntries(
-              Object.entries(account).map(([id, [opened, closed]]) => [
-                id,
-                { opentm: seconds(opened), closetm: seconds(closed) },
-              ]),
-            ),
-            pageSize,
-          ),
+          ClosedOrders: (params) => {
+            pagesAnswered += 1;
+            return pagesAnswered > answered
+              ? Promise.reject(new TypeError('no connection'))
+              : answer(params);
+          },
         });
         createSpy.mockReturnValue(client);
 
         const [startDate, endDate] = dates.map((date) => new Date(date));
-        const { saved, skipped } = await lastValueFrom(
-          await service.syncOrders(
-            userId,
-            accessKey(secretCipher.encrypt(secret)),
-            syncMode,
-            startDate,
-            endDate,
-          ),
+        const before = tables.orders.length;
+        const run = await prepare(
+          { ...accessKey(secretCipher.encrypt(secret)), ...key },
+          syncMode,
+          startDate,
+          endDate,
         );
+        const failure = await run().then(
+          () => undefined,
+          (error: Error) => error,
+        );
+        // It fails only if the test wants it to
+        expect(failure === undefined).toBe(answered === Infinity);
         const [keyCheck, ...pages] = requests
           .filter((r) => r.endpoint === 'ClosedOrders')
           .map((r) => r.params);
         // The key check's own request asks for no window
         expect(keyCheck).toEqual({});
         return {
-          saved: saved.orders.sort(),
-          skipped: skipped.orders.sort(),
+          saved: tables.orders
+            .slice(before)
+            .map(({ orderId }) => orderId as string)
+            .sort(),
+          skippedCount: tables.jobs.at(-1).skippedCount as number,
           periods: pages.map(({ start, end, closetime }) => ({
             start,
             end,
@@ -529,6 +541,8 @@ describe('OrderService', () => {
           })),
         };
       };
+      /** The clock at the next sync */
+      const later = (time: string) => jest.setSystemTime(new Date(time));
 
       it.each([
         ['without', ['query-closed-trades']],
@@ -546,142 +560,187 @@ describe('OrderService', () => {
       );
 
       const range = ['2024-01-15T00:00:00.000Z', '2024-01-20T00:00:00.000Z'];
-      const rangeSent = { start: '1705276799', end: '1705708800' };
+      const rangeSent = sent('1705276799', '1705708801');
 
       it.each([
-        [SyncMode.ALL, 'nothing', [], { start: '0', end: nowSent }],
-        [
-          SyncMode.ALL,
-          'orders',
-          [oldest, newest],
-          { start: '0', end: nowSent },
-        ],
-        [SyncMode.RECENT, 'nothing', [], { start: '0', end: nowSent }],
-        [
-          SyncMode.RECENT,
-          'orders',
-          [oldest, newest],
-          { start: newestSent, end: nowSent },
-        ],
-        [SyncMode.RANGE, 'nothing', [], rangeSent],
-        [SyncMode.RANGE, 'orders', [oldest, newest], rangeSent],
+        [SyncMode.ALL, sent('0', nowSent)],
+        [SyncMode.RECENT, sent('0', nowSent)],
+        [SyncMode.RANGE, rangeSent],
       ])(
-        'should ask for the period of %s by close time, with %s stored',
-        async (syncMode, _name, stored, period) => {
-          const { periods } = await sync(syncMode, { stored, dates: range });
-
-          expect(periods).toEqual([{ ...period, closetime: 'close' }]);
-
-          // Only RANGE needs the dates; the others ignore them
-          if (syncMode !== SyncMode.RANGE) {
-            const withoutDates = await sync(syncMode, { stored });
-
-            expect(withoutDates.periods).toEqual(periods);
-          }
-        },
-      );
-
-      it.each([
-        [SyncMode.ALL, { start: '0', end: nowSent }],
-        [SyncMode.RECENT, { start: newestSent, end: nowSent }],
-        [SyncMode.RANGE, { start: '1707523199', end: '1709251200' }],
-      ])(
-        'should ask for the same period on every page of %s',
+        'should ask for the period of a first %s by close time, the same on every page',
         async (syncMode, period) => {
+          const account: Account = {
+            A: ['2024-01-10T00:00:00Z', '2024-01-16T00:00:00Z'],
+            B: ['2024-01-16T00:00:00Z', '2024-01-17T00:00:00Z'],
+            C: ['2024-01-15T00:00:00Z', '2024-01-18T00:00:00Z'],
+          };
           const { saved, periods } = await sync(syncMode, {
-            stored: [newest],
-            account: {
-              A: ['2024-02-11T00:00:00Z', '2024-02-12T00:00:00Z'],
-              B: ['2024-02-13T00:00:00Z', '2024-02-14T00:00:00Z'],
-              C: ['2024-02-15T00:00:00Z', '2024-02-16T00:00:00Z'],
-            },
-            dates: ['2024-02-10T00:00:00Z', '2024-03-01T00:00:00Z'],
+            account,
+            // Only RANGE needs the dates; the others ignore them
+            dates: range,
             pageSize: 1,
           });
 
           expect(saved).toEqual(['A', 'B', 'C']);
-          expect(periods).toEqual(
-            Array(3).fill({ ...period, closetime: 'close' }),
-          );
+          expect(periods).toEqual(Array(3).fill(period));
         },
       );
 
-      // Opened before the newest stored order, and closed after it
-      it.each([SyncMode.RECENT, SyncMode.ALL])(
-        'should fetch and save with %s an order that was still open at the last sync, and skip the stored one',
-        async (syncMode) => {
-          const { saved, skipped, periods } = await sync(syncMode, {
-            stored: [newest],
+      describe('after an earlier sync', () => {
+        const account: Account = {
+          JANUARY: ['2024-01-01T00:00:00Z', '2024-01-10T00:00:00Z'],
+          RANGE: ['2024-01-16T00:00:00Z', '2024-01-17T00:00:00Z'],
+          FEBRUARY: ['2024-02-01T00:00:00Z', '2024-02-10T00:00:00Z'],
+        };
+        const nextDay = '2024-03-02T12:00:00.250Z';
+        const nextDaySent = '1709380801';
+        // 5 minutes before the sync at `now`, plus 1 ms, rounded down, minus 1
+        const overlapSent = '1709294099';
+
+        it('should read with RECENT only the time since, and a little before', async () => {
+          expect(SYNC_OVERLAP_MS).toBe(300_000);
+          await sync(SyncMode.ALL, { account });
+          later(nextDay);
+
+          const { saved, skippedCount, periods } = await sync(SyncMode.RECENT, {
             account: {
-              NEWEST: ['2024-02-10T10:00:00.703Z', '2024-02-10T11:00:00Z'],
-              'LONG-OPEN': ['2024-02-01T00:00:00Z', '2024-02-20T00:00:00Z'],
+              ...account,
+              // Opened before the last sync and closed after it
+              'LONG-OPEN': ['2024-02-01T00:00:00Z', '2024-03-02T00:00:00Z'],
+              // Closed before the last sync, but Kraken did not show it yet
+              LATE: ['2024-02-01T00:00:00Z', '2024-03-01T11:59:00Z'],
+              'NOT-SO-LATE': ['2024-02-01T00:00:00Z', '2024-03-01T11:54:00Z'],
             },
           });
 
-          // What makes Kraken give the order: with `both`, its open time would leave it out
-          expect(periods).toEqual([
-            {
-              start: syncMode === SyncMode.ALL ? '0' : newestSent,
-              end: nowSent,
-              closetime: 'close',
-            },
+          expect(periods).toEqual([sent(overlapSent, nextDaySent)]);
+          expect(saved).toEqual(['LATE', 'LONG-OPEN']);
+          expect(skippedCount).toBe(0);
+        });
+
+        it('should read everything again with ALL, and skip what is stored', async () => {
+          await sync(SyncMode.ALL, { account });
+          later(nextDay);
+
+          const { saved, skippedCount, periods } = await sync(SyncMode.ALL, {
+            account,
+          });
+
+          expect(periods).toEqual([sent('0', nextDaySent)]);
+          expect(saved).toEqual([]);
+          expect(skippedCount).toBe(3);
+        });
+
+        it('should read with RECENT what lies around a RANGE', async () => {
+          const first = await sync(SyncMode.RANGE, { account, dates: range });
+          expect(first.saved).toEqual(['RANGE']);
+
+          const second = await sync(SyncMode.RECENT, { account });
+
+          // The two gaps, the newest first; both share a second or two with the RANGE
+          expect(second.periods).toEqual([
+            sent('1705708799', nowSent),
+            sent('0', '1705276800'),
           ]);
-          expect(saved).toEqual(['LONG-OPEN']);
-          expect(skipped).toEqual(['NEWEST']);
-        },
-      );
+          expect(second.saved).toEqual(['FEBRUARY', 'JANUARY']);
+          expect(second.skippedCount).toBe(0);
 
-      it('should recover with ALL, but not with RECENT, an order missed between the stored ones', async () => {
-        const stored = [oldest, newest];
-        const account: Record<string, [string, string]> = {
-          MISSED: ['2024-01-20T00:00:00Z', '2024-01-21T00:00:00Z'],
-        };
+          later(nextDay);
+          const third = await sync(SyncMode.RECENT, { account });
+          expect(third.periods).toEqual([sent(overlapSent, nextDaySent)]);
+        });
 
-        expect(
-          (await sync(SyncMode.RECENT, { stored, account })).saved,
-        ).toEqual([]);
-        expect((await sync(SyncMode.ALL, { stored, account })).saved).toEqual([
-          'MISSED',
-        ]);
-      });
+        it.each([SyncMode.ALL, SyncMode.RECENT, SyncMode.RANGE])(
+          'should finish with RECENT an %s sync that stopped in the middle',
+          async (syncMode) => {
+            const first = await sync(syncMode, {
+              account,
+              dates: ['2024-01-05T00:00:00Z', '2024-02-20T00:00:00Z'],
+              pageSize: 1,
+              answered: 2,
+            });
+            // What it saved stays
+            expect(first.saved).toEqual(['FEBRUARY', 'RANGE']);
+            expect(tables.jobs[0]).toMatchObject({ part: 'ORDERS' });
 
-      it('should include with RECENT an order closed in the second that the newest one was opened in', async () => {
-        const { saved } = await sync(SyncMode.RECENT, {
-          stored: [newest],
-          account: {
-            'SAME-SECOND': ['2024-02-09T00:00:00Z', '2024-02-10T10:00:00Z'],
-            'SECOND-BEFORE': ['2024-02-09T00:00:00Z', '2024-02-10T09:59:59Z'],
+            const second = await sync(SyncMode.RECENT, { account });
+
+            expect(second.saved).toEqual(['JANUARY']);
+            // It meets again only the order at whose time the first one stopped
+            expect(second.skippedCount).toBe(1);
+            expect(second.periods.at(-1)).toEqual(sent('0', '1705449601'));
           },
+        );
+
+        it('should not bring back with RECENT an order that the user deleted, but with ALL', async () => {
+          await sync(SyncMode.RECENT, { account });
+          tables.orders.splice(0, tables.orders.length);
+          later(nextDay);
+
+          expect((await sync(SyncMode.RECENT, { account })).saved).toEqual([]);
+          expect((await sync(SyncMode.ALL, { account })).saved).toEqual([
+            'FEBRUARY',
+            'JANUARY',
+            'RANGE',
+          ]);
         });
 
-        expect(saved).toEqual(['SAME-SECOND']);
-      });
+        it('should not take the time after the start of a RANGE that ended in the future as covered', async () => {
+          await sync(SyncMode.RANGE, {
+            account,
+            dates: ['1970-01-01T00:00:00Z', '2030-01-01T00:00:00Z'],
+          });
+          later(nextDay);
 
-      it('should start RECENT at the newest order of this user and this key', async () => {
-        const later = '2024-02-25T00:00:00.000Z';
-        const { periods } = await sync(SyncMode.RECENT, {
-          stored: [
-            storedOrder('OTHER-USER', later, { userId: userId + 1 }),
-            storedOrder('OTHER-KEY', later, { accessKeyId: 8 }),
-            storedOrder('BY-HAND', later, { accessKeyId: null }),
-            oldest,
-            newest,
-          ],
+          const { periods, saved } = await sync(SyncMode.RECENT, {
+            account: {
+              ...account,
+              NEW: ['2024-03-02T00:00:00Z', '2024-03-02T00:00:00Z'],
+            },
+          });
+
+          expect(periods).toEqual([sent(overlapSent, nextDaySent)]);
+          expect(saved).toEqual(['NEW']);
         });
 
-        expect(periods).toEqual([
-          { start: newestSent, end: nowSent, closetime: 'close' },
-        ]);
-      });
+        it('should not ask with RECENT for the time before Kraken existed, which it refuses', async () => {
+          await sync(SyncMode.RANGE, {
+            account,
+            dates: ['2010-01-01T00:00:00Z', now],
+          });
+          later(nextDay);
 
-      it('should hold the start of RECENT at now if the newest order is dated in the future', async () => {
-        const { periods } = await sync(SyncMode.RECENT, {
-          stored: [storedOrder('EDITED', '2030-01-01T00:00:00.000Z')],
+          const { periods } = await sync(SyncMode.RECENT, { account });
+
+          expect(periods).toEqual([sent(overlapSent, nextDaySent)]);
         });
 
-        expect(periods).toEqual([
-          { start: nowSent, end: nowSent, closetime: 'close' },
-        ]);
+        it('should read everything with RECENT if the orders have no progress, or that of another key', async () => {
+          await sync(SyncMode.ALL, { account, key: { id: 8 } });
+
+          const { periods, saved, skippedCount } = await sync(SyncMode.RECENT, {
+            account,
+          });
+
+          expect(periods).toEqual([sent('0', nowSent)]);
+          expect(saved).toEqual([]);
+          expect(skippedCount).toBe(3);
+        });
+
+        it('should not look at the dates of the stored orders', async () => {
+          tables.orders.push({
+            userId,
+            accessKeyId: 7,
+            orderId: 'EDITED',
+            exchange: ExchangeNameEnum.KRAKEN,
+            datetime: new Date('2030-01-01T00:00:00.000Z'),
+          });
+
+          const { periods, saved } = await sync(SyncMode.RECENT, { account });
+
+          expect(periods).toEqual([sent('0', nowSent)]);
+          expect(saved).toHaveLength(3);
+        });
       });
 
       it('should give with RANGE the orders closed from its first to its last second', async () => {
@@ -709,22 +768,22 @@ describe('OrderService', () => {
         [
           'fractions of a second',
           ['2024-01-15T00:00:00.400Z', '2024-01-20T00:00:00.400Z'],
-          { start: '1705276799', end: '1705708801' },
+          sent('1705276799', '1705708801'),
         ],
         [
-          'an end in the future',
+          'an end in the future, held at now',
           ['2024-01-15T00:00:00.000Z', '2030-01-01T00:00:00.000Z'],
-          { start: '1705276799', end: '1893456000' },
+          sent('1705276799', nowSent),
         ],
         [
           'a start equal to the end',
           ['2024-01-15T00:00:00.000Z', '2024-01-15T00:00:00.000Z'],
-          { start: '1705276799', end: '1705276800' },
+          sent('1705276799', '1705276801'),
         ],
       ])('should accept a RANGE with %s', async (_name, dates, period) => {
         const { periods } = await sync(SyncMode.RANGE, { dates });
 
-        expect(periods).toEqual([{ ...period, closetime: 'close' }]);
+        expect(periods).toEqual([period]);
       });
 
       it.each([
@@ -733,8 +792,7 @@ describe('OrderService', () => {
         ['a start after its end', new Date(range[1]), new Date(range[0])],
       ])('should refuse a RANGE with %s', async (_name, startDate, endDate) => {
         await expect(
-          service.syncOrders(
-            userId,
+          prepare(
             accessKey(secretCipher.encrypt(secret)),
             SyncMode.RANGE,
             startDate,
@@ -747,10 +805,10 @@ describe('OrderService', () => {
     describe('key check', () => {
       const validateCredentials = jest.fn<Promise<KeyCheckResult>, []>();
       const fetchOrders = jest.fn();
-      const exchangeSyncOrders = jest.fn(() =>
-        defer(async () => {
+      const withSyncSession = jest.fn(
+        syncSession(async function* () {
           fetchOrders();
-          return [{ ...ccxtOrderStatic, id: 'A' }];
+          yield orderRows([{ ...ccxtOrderStatic, id: 'A' }]);
         }),
       );
 
@@ -759,12 +817,8 @@ describe('OrderService', () => {
         validateCredentials.mockImplementation(acceptKey);
         createSpy.mockReturnValue({
           validateCredentials,
-          syncOrders: exchangeSyncOrders,
+          withSyncSession,
         } as unknown as CryptoExchange);
-        prisma.order.findMany.mockResolvedValue([]);
-        prisma.order.createManyAndReturn.mockResolvedValue([
-          { orderId: 'A' },
-        ] as never);
       });
 
       const sync = async (
@@ -772,14 +826,11 @@ describe('OrderService', () => {
         startDate?: Date,
         endDate?: Date,
       ) =>
-        lastValueFrom(
-          await service.syncOrders(
-            userId,
-            accessKey(secretCipher.encrypt(plainSecret)),
-            syncMode,
-            startDate,
-            endDate,
-          ),
+        runSync(
+          accessKey(secretCipher.encrypt(plainSecret)),
+          syncMode,
+          startDate,
+          endDate,
         );
 
       it('should fetch and save the orders of an accepted key, after the check and with the same client', async () => {
@@ -791,9 +842,9 @@ describe('OrderService', () => {
         });
         fetchOrders.mockImplementationOnce(() => expect(checkEnded).toBe(true));
 
-        const response = await sync();
+        const { stored } = await sync();
 
-        expect(response.saved).toEqual({ orders: ['A'], count: 1 });
+        expect(stored.map(({ orderId }) => orderId)).toEqual(['A']);
         expect(fetchOrders).toHaveBeenCalledTimes(1);
         expect(createSpy).toHaveBeenCalledTimes(1);
         expect(validateCredentials).toHaveBeenCalledTimes(1);
@@ -861,8 +912,8 @@ describe('OrderService', () => {
 
           expect(error).toBeInstanceOf(errorClass);
           expect(error.message).toBe(message);
-          expect(exchangeSyncOrders).not.toHaveBeenCalled();
-          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+          expect(withSyncSession).not.toHaveBeenCalled();
+          expect(tables.orders).toEqual([]);
         },
       );
 
@@ -872,7 +923,7 @@ describe('OrderService', () => {
         ).rejects.toBeInstanceOf(BadRequestException);
 
         expect(validateCredentials).not.toHaveBeenCalled();
-        expect(exchangeSyncOrders).not.toHaveBeenCalled();
+        expect(withSyncSession).not.toHaveBeenCalled();
       });
 
       it.each([ExchangeNameEnum.BINANCE, ExchangeNameEnum.BITSTAMP])(
@@ -883,13 +934,10 @@ describe('OrderService', () => {
             .spyOn(BaseExchange.prototype, 'validateCredentials')
             .mockImplementation(acceptKey);
 
-          const error = await service
-            .syncOrders(
-              userId,
-              { ...accessKey(secretCipher.encrypt(plainSecret)), exchange },
-              SyncMode.ALL,
-            )
-            .catch((err) => err);
+          const error = await prepare(
+            { ...accessKey(secretCipher.encrypt(plainSecret)), exchange },
+            SyncMode.ALL,
+          ).catch((err) => err);
           const checks = checkSpy.mock.calls.length;
           checkSpy.mockRestore();
 
@@ -897,6 +945,7 @@ describe('OrderService', () => {
           expect(error).toBeInstanceOf(Error);
           expect(error).not.toBeInstanceOf(HttpException);
           expect(checks).toBe(0);
+          expect(tables.jobs).toEqual([]);
         },
       );
     });
@@ -911,8 +960,6 @@ describe('OrderService', () => {
         logSpies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
           (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
         );
-        prisma.order.findMany.mockReset().mockResolvedValue([]);
-        prisma.order.createManyAndReturn.mockReset().mockResolvedValue([]);
       });
       afterEach(() => {
         jest.restoreAllMocks();
@@ -957,13 +1004,11 @@ describe('OrderService', () => {
         });
         createSpy.mockReturnValue(client);
 
-        const error = await service
-          .syncOrders(
-            userId,
-            accessKey(secretCipher.encrypt(secret)),
-            SyncMode.ALL,
-          )
-          .then((orders$) => lastValueFrom(orders$))
+        const error = await prepare(
+          accessKey(secretCipher.encrypt(secret)),
+          SyncMode.ALL,
+        )
+          .then((run) => run())
           .then(
             () => {
               throw new Error('The sync did not fail');
@@ -1181,7 +1226,7 @@ describe('OrderService', () => {
           1,
         ],
       ])(
-        'should answer %s in full, log its class and save nothing',
+        'should answer %s in full, log its class and save only the page before it',
         async (_name, failure, expected, errorClass, attempts) => {
           const { answer, log, pageRequests } = await sync([
             page('c'),
@@ -1197,7 +1242,7 @@ describe('OrderService', () => {
             ),
           );
           expect(pageRequests).toBe(1 + attempts);
-          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+          expect(tables.orders.map(({ orderId }) => orderId)).toEqual(['O-c']);
         },
       );
 
@@ -1232,7 +1277,7 @@ describe('OrderService', () => {
           expect(answer).toEqual(expected);
           // The two calls of the key check, and none of the sync
           expect(endpoints).toEqual(['ClosedOrders', 'GetApiKeyInfo']);
-          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+          expect(tables.orders).toEqual([]);
         },
       );
 
@@ -1247,11 +1292,9 @@ describe('OrderService', () => {
 
       it('should answer a request that the app may not make with the generic 500', async () => {
         jest
-          .spyOn(KrakenExchange.prototype, 'syncOrders')
-          .mockReturnValue(
-            throwError(
-              () => new CallNotAllowedError('kraken', 'POST x', 'no reason'),
-            ),
+          .spyOn(KrakenExchange.prototype, 'withSyncSession')
+          .mockRejectedValue(
+            new CallNotAllowedError('kraken', 'POST x', 'no reason'),
           );
 
         const { answer, log } = await sync([]);
@@ -1265,31 +1308,20 @@ describe('OrderService', () => {
         const databaseError = function failingQuery() {
           return new Error('the column is missing');
         };
-        const duplicate = () =>
-          new PrismaClientKnownRequestError('a duplicate row', {
-            code: 'P2002',
-            clientVersion: '0',
-            meta: { target: ['orderId'] },
-          });
-
         it.each<[string, () => void, string]>([
           [
             'the search for stored orders',
-            () => prisma.order.findMany.mockRejectedValue(databaseError()),
+            () => tables.order.findMany.mockRejectedValue(databaseError()),
             'Error: the column is missing',
           ],
           [
             'the insert',
-            () =>
-              prisma.order.createManyAndReturn.mockRejectedValue(
-                databaseError(),
-              ),
+            () => tables.order.createMany.mockRejectedValue(databaseError()),
             'Error: the column is missing',
           ],
           [
             'the insert, with an error that the filter would answer with a 400',
-            () =>
-              prisma.order.createManyAndReturn.mockRejectedValue(duplicate()),
+            () => tables.order.createMany.mockRejectedValue(duplicateRow()),
             'PrismaClientKnownRequestError: a duplicate row',
           ],
           [
@@ -1314,14 +1346,14 @@ describe('OrderService', () => {
             // The stack of the error itself, not of the one that replaces it
             expect(log).toMatch(
               text.startsWith('Prisma')
-                ? /a duplicate row\n +at duplicate /
+                ? /a duplicate row\n +at duplicateRow /
                 : /the column is missing\n +at failingQuery /,
             );
           },
         );
 
         it('should log only the class of a ccxt error', async () => {
-          prisma.order.findMany.mockRejectedValue(new BadSymbol(secretText));
+          tables.order.findMany.mockRejectedValue(new BadSymbol(secretText));
 
           const { answer, log } = await sync([page()]);
 
@@ -1347,28 +1379,25 @@ describe('OrderService', () => {
       beforeEach(() => {
         createSpy.mockReturnValue({
           validateCredentials: acceptKey,
-          syncOrders: () => of([noFeeOrder, rejectedOrder, noStatusOrder]),
+          withSyncSession: syncSessionOf([
+            noFeeOrder,
+            rejectedOrder,
+            noStatusOrder,
+          ]),
         } as unknown as CryptoExchange);
-        prisma.order.findMany.mockResolvedValue([]);
-        prisma.order.createManyAndReturn.mockResolvedValue([
-          { orderId: 'NO-FEE' },
-        ] as never);
       });
 
       it('saves an order without a fee and leaves out orders whose status has no match', async () => {
         const stored = secretCipher.encrypt(plainSecret);
 
-        const response = await lastValueFrom(
-          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
-        );
+        const response = await runSync(accessKey(stored), SyncMode.ALL);
 
-        expect(prisma.order.createManyAndReturn).toHaveBeenCalledTimes(1);
-        const { data } = prisma.order.createManyAndReturn.mock.calls[0][0];
-        const saved = data as { orderId: string; fee: unknown }[];
-        expect(saved.map((o) => o.orderId)).toEqual(['NO-FEE']);
-        expect(saved[0].fee).toBeNull();
-        expect(response.saved.orders).not.toContain('REJECTED');
-        expect(response.saved.orders).not.toContain('NO-STATUS');
+        expect(response.stored.map((o) => o.orderId)).toEqual(['NO-FEE']);
+        expect(response.stored[0].fee).toBeNull();
+        expect(response.notSaved.map((o: any) => o.orderId)).toEqual([
+          'REJECTED',
+          'NO-STATUS',
+        ]);
       });
     });
 
@@ -1382,11 +1411,6 @@ describe('OrderService', () => {
           (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
         );
         warnSpy = logSpies[1];
-        prisma.order.findMany.mockReset().mockResolvedValue([]);
-        prisma.order.createManyAndReturn
-          .mockReset()
-          .mockImplementation((({ data }) =>
-            Promise.resolve(data.map(({ orderId }) => ({ orderId })))) as any);
       });
       afterEach(() => {
         jest.restoreAllMocks();
@@ -1431,21 +1455,15 @@ describe('OrderService', () => {
         });
         createSpy.mockReturnValue(client);
 
-        const response = await lastValueFrom(
-          await service.syncOrders(
-            userId,
-            accessKey(secretCipher.encrypt(secret)),
-            SyncMode.ALL,
-          ),
+        const response = await runSync(
+          accessKey(secretCipher.encrypt(secret)),
+          SyncMode.ALL,
         );
         const log = logSpies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
         // Nothing of an order but its id and the reason
         expect(log).not.toMatch(/SENTINEL|TAAAAA|XBTUSD|BTC\/USD|descr/);
         return {
-          response,
-          stored: prisma.order.createManyAndReturn.mock.calls.flatMap(
-            ([{ data }]) => data as any[],
-          ),
+          ...response,
           warnings: warnSpy.mock.calls.flat(),
         };
       };
@@ -1515,7 +1533,7 @@ describe('OrderService', () => {
       ])(
         'should leave out %s, log it, and save the others',
         async (_name, order, reason) => {
-          const { response, stored, warnings } = await sync({
+          const { stored, warnings, skippedCount, notSaved } = await sync({
             FIRST: rawOrder(),
             MIDDLE: rawOrder(order),
             LAST: rawOrder(),
@@ -1523,16 +1541,13 @@ describe('OrderService', () => {
 
           expect(stored.map((o) => o.orderId)).toEqual(['FIRST', 'LAST']);
           expect(warnings).toEqual([`Order "MIDDLE" is not saved: ${reason}`]);
-          expect(response).toEqual({
-            saved: { orders: ['FIRST', 'LAST'], count: 2 },
-            skipped: { orders: [], count: 0 },
-            notSaved: { orders: [{ orderId: 'MIDDLE', reason }], count: 1 },
-          });
+          expect(skippedCount).toBe(0);
+          expect(notSaved).toEqual([{ orderId: 'MIDDLE', reason }]);
         },
       );
 
       it('should store a filled order of a pair that Kraken no longer lists', async () => {
-        const { response, stored, warnings } = await sync({
+        const { stored, warnings } = await sync({
           DELISTED: rawOrder({ descr: { pair: 'EOSEUR' } }),
         });
 
@@ -1548,7 +1563,6 @@ describe('OrderService', () => {
             cost: 100,
           }),
         ]);
-        expect(response.saved).toEqual({ orders: ['DELISTED'], count: 1 });
         expect(warnings).toEqual([]);
       });
 
@@ -1563,23 +1577,17 @@ describe('OrderService', () => {
         ];
 
         const first = await sync(orders);
-        expect(first.response).toEqual({
-          saved: { orders: [], count: 0 },
-          skipped: { orders: [], count: 0 },
-          notSaved: {
-            orders: [
-              { orderId: 'O-1', reason: 'it has no price' },
-              { orderId: 'O-2', reason: 'it has no price' },
-            ],
-            count: 2,
-          },
-        });
+        expect(first.skippedCount).toBe(0);
+        expect(first.notSaved).toEqual([
+          { orderId: 'O-1', reason: 'it has no price' },
+          { orderId: 'O-2', reason: 'it has no price' },
+        ]);
         expect(first.stored).toEqual([]);
         expect(first.warnings).toEqual(expected);
 
         const second = await sync(orders);
         expect(second.warnings).toEqual([...expected, ...expected]);
-        expect(second.response.notSaved).toEqual(first.response.notSaved);
+        expect(second.notSaved).toEqual(first.notSaved);
       });
 
       it.each([
@@ -1740,91 +1748,88 @@ describe('OrderService', () => {
       });
     });
 
-    describe('response', () => {
-      const orders = ['A', 'B', 'C', 'D'].map((id) => ({
-        ...ccxtOrderStatic,
-        id,
-      }));
+    describe('the counts', () => {
+      const ids = ['A', 'B', 'C', 'D'];
+      const storedOrder = (orderId: string, owner: object = {}) =>
+        tables.orders.push({
+          userId,
+          orderId,
+          exchange: ExchangeNameEnum.KRAKEN,
+          ...owner,
+        });
+      const sync = () =>
+        runSync(accessKey(secretCipher.encrypt(plainSecret)), SyncMode.ALL);
 
       beforeEach(() => {
         createSpy.mockReturnValue({
           validateCredentials: acceptKey,
-          syncOrders: () => of(orders),
-        } as unknown as CryptoExchange);
-        // "A" was already stored before the sync
-        prisma.order.findMany.mockResolvedValue([
-          { id: 1, orderId: 'A' },
-        ] as never);
-        // "C" was stored by someone else between the check and the insert:
-        // the insert skips it as a duplicate
-        prisma.order.createManyAndReturn.mockResolvedValue([
-          { orderId: 'B' },
-          { orderId: 'D' },
-        ] as never);
-      });
-
-      it('lists and counts only the orders really saved, and reports the duplicates as skipped', async () => {
-        const stored = secretCipher.encrypt(plainSecret);
-
-        const response = await lastValueFrom(
-          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
-        );
-
-        const { data, skipDuplicates } =
-          prisma.order.createManyAndReturn.mock.calls[0][0];
-        expect(skipDuplicates).toBe(true);
-        expect((data as { orderId: string }[]).map((o) => o.orderId)).toEqual([
-          'B',
-          'C',
-          'D',
-        ]);
-        expect(response.saved).toEqual({ orders: ['B', 'D'], count: 2 });
-        expect(response.skipped).toEqual({ orders: ['A', 'C'], count: 2 });
-      });
-
-      it("looks for stored orders of the key's exchange or of none, and saves the new ones with that exchange", async () => {
-        const stored = secretCipher.encrypt(plainSecret);
-
-        await lastValueFrom(
-          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
-        );
-
-        expect(prisma.order.findMany).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: {
-              userId,
-              orderId: { in: ['A', 'B', 'C', 'D'] },
-              OR: [{ exchange: ExchangeNameEnum.KRAKEN }, { exchange: null }],
-            },
-          }),
-        );
-        const { data } = prisma.order.createManyAndReturn.mock.calls[0][0];
-        expect(
-          (data as { accessKeyId: number; exchange: string }[]).map(
-            ({ accessKeyId, exchange }) => ({ accessKeyId, exchange }),
+          withSyncSession: syncSessionOf(
+            ids.map((id) => ({ ...ccxtOrderStatic, id })),
           ),
+        } as unknown as CryptoExchange);
+      });
+
+      it('are only of the orders really saved, and take the duplicates as skipped', async () => {
+        // "A" was already stored before the sync
+        storedOrder('A');
+        // "C" is stored by someone else between the check and the insert, which skips it
+        const insert = tables.order.createMany.getMockImplementation();
+        tables.order.createMany.mockImplementation((args) => {
+          expect(args.data.map((o: any) => o.orderId)).toEqual(['B', 'C', 'D']);
+          tables.orders.unshift(tables.orders.pop(), {
+            userId,
+            orderId: 'C',
+            exchange: ExchangeNameEnum.KRAKEN,
+          });
+          return insert(args);
+        });
+
+        const run = await prepare(
+          accessKey(secretCipher.encrypt(plainSecret)),
+          SyncMode.ALL,
+        );
+        await run();
+
+        expect(tables.jobs[0]).toMatchObject({
+          savedCount: 2,
+          skippedCount: 2,
+          notSaved: [],
+        });
+        expect(tables.orders.map(({ orderId }) => orderId).sort()).toEqual(ids);
+      });
+
+      it("skip an order of the key's exchange or of none, and no other, and the new ones get that exchange", async () => {
+        storedOrder('A');
+        storedOrder('B', { exchange: null });
+        storedOrder('C', { exchange: ExchangeNameEnum.BITSTAMP });
+        storedOrder('D', { userId: userId + 1 });
+
+        const { stored, skippedCount } = await sync();
+
+        expect(skippedCount).toBe(2);
+        expect(
+          stored.map(({ orderId, accessKeyId, exchange }) => ({
+            orderId,
+            accessKeyId,
+            exchange,
+          })),
         ).toEqual(
-          Array(3).fill({ accessKeyId: 7, exchange: ExchangeNameEnum.KRAKEN }),
+          ['C', 'D'].map((orderId) => ({
+            orderId,
+            accessKeyId: 7,
+            exchange: ExchangeNameEnum.KRAKEN,
+          })),
         );
       });
 
-      it('lists an order once as skipped when a synced row and one entered by hand both hold its id', async () => {
-        prisma.order.findMany.mockResolvedValue([
-          { id: 1, orderId: 'A' },
-          { id: 2, orderId: 'A' },
-        ] as never);
-        prisma.order.createManyAndReturn.mockResolvedValue([
-          { orderId: 'B' },
-          { orderId: 'C' },
-          { orderId: 'D' },
-        ] as never);
-        const stored = secretCipher.encrypt(plainSecret);
+      it('take an order once as skipped when a synced row and one entered by hand both hold its id', async () => {
+        storedOrder('A');
+        storedOrder('A', { exchange: null });
 
-        const response = await lastValueFrom(
-          await service.syncOrders(userId, accessKey(stored), SyncMode.ALL),
-        );
+        const { stored, skippedCount } = await sync();
 
-        expect(response.skipped).toEqual({ orders: ['A'], count: 1 });
+        expect(skippedCount).toBe(1);
+        expect(stored).toHaveLength(3);
       });
     });
   });

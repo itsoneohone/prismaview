@@ -286,11 +286,16 @@ enum TransferKindEnum {
 model OrderSyncJob {
   id           Int                   @id @default(autoincrement())
   state        OrderSyncJobStateEnum @default(RUNNING)
+  // Also the end of what the sync reads, for every part: nothing later than this is read
   startedAt    DateTime              @default(now()) @db.Timestamptz()
-  // Moves with each page read. A RUNNING job whose value is too old is dead
+  // Moves with each page saved. A RUNNING job whose value is too old is dead
   updatedAt    DateTime              @updatedAt @db.Timestamptz()
   // null while the job runs
   endedAt      DateTime?             @db.Timestamptz()
+  // The part being read. Null before the first one and once the job is DONE. After a failure it
+  // stays, to say where the sync stopped
+  part         SyncPartEnum?
+  // The pages read and saved, and what was done with their rows. They move with each page
   pagesRead    Int                   @default(0)
   savedCount   Int                   @default(0)
   skippedCount Int                   @default(0)
@@ -305,7 +310,41 @@ model OrderSyncJob {
   accessKeyId Int
   accessKey   AccessKey @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
 
+  progress SyncProgress[]
+
   @@map("order_sync_job")
+}
+
+// How far one run of a sync has got with one period of one part. A page of rows is saved in one
+// transaction with this row. A RECENT sync reads what these rows, of all jobs of its key, do not
+// cover (see src/order/sync-periods.ts)
+model SyncProgress {
+  id            Int          @id @default(autoincrement())
+  part          SyncPartEnum
+  // The period to read, both ends included. The end is never later than the start of the job
+  periodStart   DateTime     @db.Timestamptz()
+  periodEnd     DateTime     @db.Timestamptz()
+  // The exchange sends the newest rows first. Everything later than this, up to the end of the
+  // period, is saved; at this very time there may be more. Null when nothing can be claimed: no row
+  // is read yet, or the pages did not come newest first
+  reachedBackTo DateTime?    @db.Timestamptz()
+  // Set when the last page is saved. The whole period is then covered
+  finishedAt    DateTime?    @db.Timestamptz()
+  createdAt     DateTime     @default(now()) @db.Timestamptz()
+  updatedAt     DateTime     @updatedAt @db.Timestamptz()
+
+  jobId Int
+  job   OrderSyncJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("sync_progress")
+}
+
+// What a sync reads, one part after another
+enum SyncPartEnum {
+  ORDERS
+  TRADES
+  LEDGER
 }
 
 enum OrderSyncJobStateEnum {

@@ -1,6 +1,5 @@
 import { ArgumentsHost, HttpException, Logger } from '@nestjs/common';
 import { BaseError } from 'ccxt';
-import { lastValueFrom } from 'rxjs';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import {
@@ -17,7 +16,7 @@ import {
 } from '@lib/exchange/shared/key-check';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { KRAKEN_CALL_COSTS } from '@lib/exchange/shared/kraken-pacer';
-import { krakenKeyInfo } from '@lib/exchange/stubs';
+import { krakenKeyInfo, readOrders } from '@lib/exchange/stubs';
 import { PriceService } from '@price/price.service';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
@@ -421,11 +420,9 @@ describe('Allowed calls', () => {
     it('should fetch the closed orders of Kraken', async () => {
       const client = createClient(KRAKEN) as KrakenExchange;
 
-      const orders = await lastValueFrom(
-        client.syncOrders(new Date(0), new Date()),
-      );
+      const orders = await readOrders(client, [new Date(0), new Date()]);
 
-      expect(orders).toEqual([
+      expect(orders.map(({ value }) => value)).toEqual([
         expect.objectContaining({
           id: 'OAAAAA-BBBBB-CCCCCC',
           symbol: 'BTC/USD',
@@ -846,7 +843,7 @@ describe('Allowed calls', () => {
         .mockImplementation(() => exchange.privatePostTradesHistory());
 
       const error = await errorOf(() =>
-        lastValueFrom(client.syncOrders(new Date(0), new Date())),
+        readOrders(client, [new Date(0), new Date()]),
       );
 
       expect(error).not.toBeInstanceOf(HttpException);

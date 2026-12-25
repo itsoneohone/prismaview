@@ -118,7 +118,7 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
-`ORDER_SYNC_TIMEOUT` is how long an order sync may go without reading a new page of orders before
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a new page of orders before
 the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
 With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
 
@@ -232,23 +232,40 @@ In all these cases a new key is not saved, and a sync fetches and saves no order
 Each mode goes by the time an order was closed, and skips the orders that are already stored from
 the same exchange, and those that you entered by hand with the exchange's order id:
 
-- **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
-  sync, and to repair gaps. The app asks for the orders 50 at a time, with no wait in between. If
-  Kraken refuses a request because too many were made, the app waits about 9 seconds, tries again,
-  and goes on at about 6 seconds for every 50 orders until the sync ends. So a large account can
-  still take long.
-- **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
-  now. If there is none, it fetches everything. It does not fill older gaps, which you can have
-  after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
-  after you changed the date of a stored order. One `ALL` sync repairs them, but if the changed
-  date is in the future, correct it first, so that it is no longer in the future. `ALL` leaves the
-  date of a stored order as it is, and while that date is in the future, `RECENT` finds nothing.
+- **`ALL`:** every closed order that can be stored (see below), up to now, whatever was read
+  before. Use it to repair gaps, or to get back orders that you deleted.
+- **`RECENT`:** everything, from the start until now, that no sync of this key has read yet. So it
+  also fetches what lies before or between the periods of earlier `RANGE` syncs, and goes on where
+  a sync of any mode stopped. This is the one for every day, and for the first sync too.
 - **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
   that period but closed after it is not included. A date without a time means a whole day, UTC:
-  `startDate` from the start of that day, `endDate` to the end of it.
+  `startDate` from the start of that day, `endDate` to the end of it. What lies in the future is
+  not read: a period wholly in the future ends as `DONE` with no orders.
 
-`ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
-you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
+`ALL` and `RECENT` ignore `startDate` and `endDate`. "Now" is the time the sync started, for the
+whole sync. An order closed after that is left for the next one.
+
+The app asks for the orders 50 at a time, the newest first, with no wait in between. If Kraken
+refuses a request because too many were made, the app waits about 9 seconds, tries again, and goes
+on at about 6 seconds for every 50 orders until the sync ends. So a large account can still take
+long.
+
+**Each page is saved as soon as it is read**, together with how far back the sync has got. A sync
+that fails or is stopped keeps the orders it saved, and the next `RECENT` reads only the rest. The
+progress belongs to the access key: a key that you delete and add again starts from nothing.
+
+`RECENT` does not bring back a synced order that you have deleted, with these exceptions:
+
+- **The order closed in the 5 minutes before a sync started.** An order can show up at Kraken
+  shortly after it closed, so the next `RECENT` reads those minutes again.
+- **The order closed at the very time that a stopped sync had got back to.** `RECENT` goes on from
+  that time, itself included.
+- **A sync stopped while Kraken's pages did not come newest first.** The app then cannot tell how
+  far the sync got, so the next `RECENT` reads that whole period again. The server's log says so.
+- **The first `RECENT` after the update to this version of the app.** The orders stored earlier do
+  not say what was read, so it reads everything once more, and skips what is stored.
+
+`ALL` brings back every deleted order, and `RANGE` those closed in its period.
 
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
 is left out. The state of the sync (see below) lists it under `notSaved` with its id and the
@@ -284,6 +301,7 @@ not wait for the orders, which are fetched and saved in the background:
   "state": "DONE",
   "startedAt": "2026-12-26T10:00:00.000Z",
   "endedAt": "2026-12-26T10:00:09.000Z",
+  "part": null,
   "pagesRead": 3,
   "savedCount": 120,
   "skippedCount": 4,
@@ -292,12 +310,13 @@ not wait for the orders, which are fetched and saved in the background:
 }
 ```
 
-- **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, together
-  with `DONE`, or none if it fails.
+- **`state`:** `RUNNING`, `DONE` or `FAILED`. The orders saved before a sync failed stay.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
-- **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
+- **`part`:** what the sync is reading: `ORDERS`, the only part today. After a failure it says where
+  the sync stopped. It is `null` before the first part and once the sync is `DONE`.
+- **`pagesRead`:** how many pages of up to 50 orders the app has read and saved so far.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
-  they were already stored. Both are 0, and `notSaved` is empty, until the sync is `DONE`.
+  they were already stored. They and `notSaved` grow with each page.
 - **`message`:** why the sync failed; `null` if it did not.
 
 A job of another user, or one that does not exist, answers 404.
@@ -313,7 +332,10 @@ If a sync cannot start, `POST /order/sync` answers one of these, and makes no jo
 - **500:** something else went wrong, and the server's log says what failed. If the message says that
   the secret of the access key cannot be read, delete the key and add it again.
 
-If a sync fails after the 202, its job is `FAILED` with one of these messages:
+If a sync fails after the 202, its job is `FAILED` with one of these messages. All but the one of a
+sync that did not finish begin with the part that failed, such as "The sync of the orders failed.",
+unless the sync failed before the first part, while it loaded the exchange's list of markets. A
+`RECENT` sync reads what is left:
 
 - **A message of the 403 or 502 above:** the exchange refused the key during the sync, or could not
   be reached.
@@ -321,12 +343,13 @@ If a sync fails after the 202, its job is `FAILED` with one of these messages:
   again.":** the exchange's rate limit was reached. While it reads your orders, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
-- **"This sync did not finish, and saved no orders. Start it again.":** the job was `RUNNING`, but
-  had read no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped during the sync, the
-  sync hung, or the database failed. The app looks for such a job when you sync its key again, so
-  the new sync starts at once, and when you ask for its state. It also looks for all of them once,
-  `ORDER_SYNC_TIMEOUT` after the API starts. `endedAt` is the time it was found. If the sync goes
-  on after all, it saves nothing. The command-line entry (`cli:start`) does not look for them.
+- **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.":** the
+  job was `RUNNING`, but had saved no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped
+  during the sync, the sync hung, or the database failed. `part` says what it was reading. The app
+  looks for such a job when you sync its key again, so the new sync starts at once, and when you ask
+  for its state. It also looks for all of them once, `ORDER_SYNC_TIMEOUT` after the API starts.
+  `endedAt` is the time it was found. If the sync goes on after all, it saves nothing more. The
+  command-line entry (`cli:start`) does not look for them.
 - **"Internal server error":** something else went wrong, and the server's log says what failed.
 
 Every request the app may make to an exchange is on a list in
@@ -471,7 +494,7 @@ $ pnpm --filter api run test:e2e:run
 
 The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
-**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer and sync job. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer and sync job with its progress. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
 Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 

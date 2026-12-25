@@ -1,9 +1,8 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
 import { binance, ExchangeNotAvailable } from 'ccxt';
-import { Observable } from 'rxjs';
 import { BINANCE_CALLS } from '@lib/exchange/allowed-calls';
 import { GetExchangeDto } from '@lib/exchange/dto';
-import { BaseExchange } from '@lib/exchange/exchange.base';
+import { BaseExchange, SyncSession } from '@lib/exchange/exchange.base';
 import { guardClient } from '@lib/exchange/shared/guarded-client';
 import {
   KeyCheckResult,
@@ -151,12 +150,7 @@ export class BinanceExchange extends BaseExchange {
   /**
    * Sync the orders of a user with his exchange account
    */
-  /* eslint-disable @typescript-eslint/no-unused-vars */
-  syncOrders(
-    _startDateObj: Date,
-    _endDateObj: Date,
-    _onPage?: () => void,
-  ): Observable<any> {
-    throw new Error(`Implementation missing`);
+  withSyncSession(_sync: (session: SyncSession) => Promise<void>) {
+    return Promise.reject<void>(new Error(`Implementation missing`));
   }
 }

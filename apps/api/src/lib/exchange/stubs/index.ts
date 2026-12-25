@@ -1,4 +1,10 @@
 import { Exchange } from 'ccxt';
+import { SyncPartEnum } from '@/generated/prisma/client';
+import {
+  BaseExchange,
+  SyncRow,
+  SyncSession,
+} from '@lib/exchange/exchange.base';
 
 /**
  * What a faked exchange does with one request: it answers, or rejects as the network would.
@@ -205,3 +211,53 @@ export const krakenAccount =
       },
     })();
   };
+
+/** Orders of ccxt as rows of a sync, each at the time it was opened */
+export const orderRows = (
+  orders: { id: string; timestamp?: number }[],
+): SyncRow[] =>
+  orders.map((order) => ({
+    id: order.id,
+    time: order.timestamp ?? 1700000000000,
+    value: order,
+  }));
+
+/**
+ * What `withSyncSession` of an exchange's class can be replaced by. It has nothing to set up, and
+ * reads the pages with this function.
+ */
+export const syncSession =
+  (readPages: SyncSession['readPages']) =>
+  (sync: (session: SyncSession) => Promise<void>) =>
+    sync({ readPages });
+
+/** The same, giving these pages of ccxt orders for every period */
+export const syncSessionOf = (
+  ...pages: { id: string; timestamp?: number }[][]
+) =>
+  syncSession(async function* () {
+    for (const page of pages) {
+      yield orderRows(page);
+    }
+  });
+
+/**
+ * Read the orders of a period in one session.
+ *
+ * @param onPage Awaited before the next page is asked for
+ */
+export async function readOrders(
+  client: Pick<BaseExchange, 'withSyncSession'>,
+  [from, to]: [Date, Date],
+  onPage: (rows: SyncRow[]) => unknown = () => {},
+): Promise<SyncRow[]> {
+  const rows: SyncRow[] = [];
+  await client.withSyncSession(async ({ readPages }) => {
+    const period = { start: from.getTime(), end: to.getTime() };
+    for await (const page of readPages(SyncPartEnum.ORDERS, period)) {
+      rows.push(...page);
+      await onPage(page);
+    }
+  });
+  return rows;
+}

@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ForbiddenException,
   HttpException,
   Injectable,
@@ -8,7 +7,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { BaseError } from 'ccxt';
-import { catchError, from, mergeMap, of, tap, zip } from 'rxjs';
 import {
   CreateOrderDbDto,
   CreateOrderDto,
@@ -19,50 +17,29 @@ import {
 import { toOrderType } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
-import { AccessKey, Order, Prisma } from '@/generated/prisma/client';
+import { AccessKey, Order, SyncPartEnum } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
-import { SyncMode } from '@lib/exchange/exchange.base';
+import {
+  SyncMode,
+  SyncSession,
+  UnreadableOrder,
+} from '@lib/exchange/exchange.base';
 import { describeError } from '@lib/exchange/shared/key-check';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
+import {
+  findUnreadPeriods,
+  NotSavedOrder,
+  PageSaver,
+  SyncJobEndedError,
+  syncPart,
+} from '@order/sync-part';
+import { requestedPeriods } from '@order/sync-periods';
 
 /** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
-
-/** The job of a sync has ended before the sync did, so nothing of the sync may be saved */
-export class SyncJobEndedError extends Error {}
-
-/** An order of the exchange that a sync did not save, and why */
-export interface NotSavedOrder {
-  orderId: string;
-  reason: string;
-}
-
-/** What a sync did with the orders of the exchange */
-export interface SyncResult {
-  saved: { orders: string[]; count: number };
-  skipped: { orders: string[]; count: number };
-  // To look into: each is a kind of order that the app does not handle yet
-  notSaved: { orders: NotSavedOrder[]; count: number };
-}
-
-/** What the job of a sync adds to it (see `OrderSyncJobService`) */
-export interface SyncHooks {
-  /** Awaited after the checks that need no exchange, and before the first call to it */
-  claim?: () => Promise<void>;
-  /** Called for each page of orders read */
-  onPage?: () => void;
-  /**
-   * Called once, for the last step. It calls `insert` with the client of a transaction, to save
-   * the end of the job together with the orders. It throws a `SyncJobEndedError` if the job has
-   * ended already
-   */
-  save?: (
-    insert: (db: Prisma.TransactionClient) => Promise<SyncResult>,
-  ) => Promise<SyncResult>;
-}
 
 @Injectable()
 export class OrderService {
@@ -216,102 +193,6 @@ export class OrderService {
   }
 
   /**
-   * Determine a START and END date depending on the selected syncrhonization mode.
-   *
-   * The sync is to fetch the orders closed from START to END, both included. How an exchange
-   * is asked for them is up to its class. ALL and RECENT ignore the dates of the user.
-   *
-   * @param userId
-   * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
-   * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
-   * @param startDate Required only in case of SyncMode.RANGE
-   * @param endDate Required only in case of SyncMode.RANGE
-   * @returns
-   */
-  private async _getSyncDateRange(
-    userId: number,
-    accessKey: AccessKey,
-    syncMode: SyncMode,
-    startDate?: Date,
-    endDate?: Date,
-  ) {
-    let startDateObj: Date;
-    let endDateObj: Date;
-
-    // Determine startDate and endDate based on the sync mode
-    if (syncMode === SyncMode.ALL) {
-      // The whole history, from the Unix epoch to now, on every run. The orders already stored
-      // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
-      // there is never a half-done one to resume.
-      // Limits: it brings back synced orders that the user has deleted, and it can take long on a
-      // large account (see `syncOrders` of the exchange's class).
-      startDateObj = new Date(0);
-      endDateObj = new Date();
-    } else if (syncMode === SyncMode.RECENT) {
-      // From the open time of the newest order stored for this user and key (the epoch if there
-      // is none) to now. An order not stored yet was closed after the last sync, so after the
-      // newest stored order was opened.
-      // Limit: older gaps stay. There can be one after a RANGE sync over a later period, for
-      // orders that earlier versions of RECENT missed, or if the date of a stored order was
-      // edited. One ALL sync repairs them, but an edited date that is in the future must first be
-      // corrected: ALL leaves it as it is, and while it is in the future, RECENT finds nothing.
-      const lastOrder = await this.prisma.order.findFirst({
-        where: { userId, accessKeyId: accessKey.id },
-        orderBy: {
-          datetime: 'desc',
-        },
-      });
-
-      startDateObj = lastOrder ? new Date(lastOrder.datetime) : new Date(0);
-      endDateObj = new Date();
-    } else if (syncMode === SyncMode.RANGE) {
-      // The orders closed within the user's dates, which are taken as given: an end in the
-      // future and a start equal to the end are fine.
-      // Limits: an order opened in the range and closed after it is not included. A start date
-      // without a time means midnight UTC at the start of that day; an end date without one is
-      // made the end of that day by the controller (see `toSyncEndDate`).
-      startDateObj = new Date(startDate);
-      endDateObj = new Date(endDate);
-
-      // Always expect a user defined start and end date in the case of a RANGE syncMode
-      const validationErrors = [];
-      if (isNaN(startDateObj.valueOf())) {
-        validationErrors.push({
-          field: 'startDate',
-          error: 'Select the `Start date` of the synchronization window',
-        });
-      }
-      if (isNaN(endDateObj.valueOf())) {
-        validationErrors.push({
-          field: 'endDate',
-          error: 'Select the `End date` of the synchronization window',
-        });
-      }
-      if (startDateObj.getTime() > endDateObj.getTime()) {
-        validationErrors.push({
-          field: 'startDate',
-          error: 'Select a `Start date` smaller than the `End date`',
-        });
-      }
-
-      if (validationErrors.length) {
-        throw new BadRequestException(validationErrors);
-      }
-    } else {
-      // Invalid sync option, throw a validation error
-      throw new BadRequestException({
-        field: 'syncMode',
-        error: '`Sync mode` has to be one of (`ALL`, `RECENT` or `RANGE`)',
-      });
-    }
-
-    return {
-      startDateObj,
-      endDateObj,
-    };
-  }
-
-  /**
    * Map the orders of an exchange to rows. An order that cannot be mapped, or that the exchange's
    * class could not read (an `UnreadableOrder`), is left out, logged and listed with the reason
    * in `notSaved`, so that it does not stop the others from being saved.
@@ -321,7 +202,7 @@ export class OrderService {
    *
    * @param userId
    * @param accessKey
-   * @param ccxtOrders Orders that are not stored yet
+   * @param ccxtOrders Orders of one page that are not stored yet
    * @returns
    */
   private _mapOrders(
@@ -363,181 +244,192 @@ export class OrderService {
   }
 
   /**
-   * Sync orders with an exchange
+   * Make the function that saves one page of orders of a user and key. It skips an order that the
+   * user has already, from the same exchange or entered by hand with the exchange's order id.
+   */
+  private _orderSaver(
+    userId: number,
+    accessKey: AccessKey,
+  ): PageSaver<Record<string, any> | UnreadableOrder> {
+    return async (tx, rows) => {
+      // An exchange order id is unique per user and exchange, so orders of other users or of
+      // another exchange do not count
+      const stored = await tx.order.findMany({
+        select: { orderId: true },
+        where: {
+          userId,
+          orderId: { in: rows.map(({ id }) => id) },
+          OR: [{ exchange: accessKey.exchange }, { exchange: null }],
+        },
+      });
+      const storedIds = new Set(stored.map(({ orderId }) => orderId));
+      const { dtos, notSaved } = this._mapOrders(
+        userId,
+        accessKey,
+        rows.filter(({ id }) => !storedIds.has(id)).map(({ value }) => value),
+      );
+      // An order stored since the check above, by the sync of another key, is left out as a
+      // duplicate. `count` holds only those really inserted, so that one counts as skipped
+      const { count } = await tx.order.createMany({
+        data: dtos,
+        skipDuplicates: true,
+      });
+      return {
+        savedCount: count,
+        skippedCount: rows.length - notSaved.length - count,
+        notSaved,
+      };
+    };
+  }
+
+  /**
+   * Throw what the job of a sync is to say about a failed call to the exchange. Only the class and
+   * code are logged: a ccxt error may carry what was sent or answered. This goes for the new error
+   * too.
+   */
+  private _throwFetchError(error: unknown, tradesPermission?: string): never {
+    const message = `The order sync failed: ${describeError(error).description}`;
+    this.logger.error(message);
+    throwSyncFailureAnswer(error, tradesPermission);
+    throw new OrderFetchError(message);
+  }
+
+  /** The pages of a session, with a failure to read one thrown by `_throwFetchError` */
+  private async *_readPages(
+    session: SyncSession,
+    tradesPermission: string | undefined,
+    ...args: Parameters<SyncSession['readPages']>
+  ) {
+    try {
+      yield* session.readPages(...args);
+    } catch (error) {
+      this._throwFetchError(error, tradesPermission);
+    }
+  }
+
+  /**
+   * Prepare a sync of the user's history with an exchange, and return the function that runs it.
+   * `OrderSyncJobService` calls that one in the background.
    *
-   * The checks are made before this returns, and the orders are fetched when the returned
-   * Observable is subscribed to. `OrderSyncJobService` does that in the background.
+   * The time that the job starts at is the end of everything that this sync reads. ALL reads all
+   * until then, RECENT what no sync of this key has read yet, RANGE the period given.
    *
-   * The user can change the key's permissions at the exchange at any time, so the key is
-   * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
-   * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
-   * check gets its message from `throwSyncFailureAnswer`; any other failure is a plain Error. An
-   * order that cannot be stored is not a failure: it is left out, logged and listed in `notSaved`
-   * with the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
+   * The checks are made before this returns. The user can change the key's permissions at the
+   * exchange at any time, so the key is checked again first, as when it was added. A key that fails
+   * gets the same 403 (or 502 if the exchange cannot be reached), and nothing is read.
+   *
+   * The returned function saves each page as it is read (see `syncPart`), so what was saved before a
+   * failure stays. A read that fails gets its message from `throwSyncFailureAnswer`; any other
+   * failure is a plain Error; if the job has ended meanwhile, it is a `SyncJobEndedError`. An order
+   * that cannot be stored is not a failure: it is left out, logged and listed in the job's
+   * `notSaved` with the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
    *
    * @param userId
-   * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
+   * @param accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
    * @param startDate Required only in case of SyncMode.RANGE
    * @param endDate Required only in case of SyncMode.RANGE
-   * @param hooks What the job of this sync adds
+   * @param claimJob Makes the RUNNING job of this sync, with this start time, and gives its id.
+   * Awaited after the checks that need no exchange, and before the first call to it
    * @returns
    */
   async syncOrders(
     userId: number,
     accessKey: AccessKey,
     syncMode: SyncMode,
-    startDate?: Date,
-    endDate?: Date,
-    hooks: SyncHooks = {},
-  ) {
+    startDate: Date | undefined,
+    endDate: Date | undefined,
+    claimJob: (startedAt: Date) => Promise<number>,
+  ): Promise<() => Promise<void>> {
     const exchange = getCryptoExchange(
       accessKey,
       this._decryptAccessKeySecret(accessKey),
     );
-    const { startDateObj, endDateObj } = await this._getSyncDateRange(
-      userId,
-      accessKey,
-      syncMode,
-      startDate,
-      endDate,
-    );
+    const startedAt = new Date();
+    const requested = requestedPeriods(syncMode, startedAt, startDate, endDate);
 
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
-    await hooks.claim?.();
+    const jobId = await claimJob(startedAt);
+    const when = (time: number) => new Date(time).toISOString();
+    const periods = requested
+      ? requested
+          .map(({ start, end }) => `${when(start)} to ${when(end)}`)
+          .join() || 'an empty period'
+      : `what is not read yet, to ${startedAt.toISOString()}`;
     this.logger.log(
-      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${startDateObj.toISOString()} to ${endDateObj.toISOString()}`,
+      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${periods}`,
     );
 
-    // Outside the pipe below, which handles only the failures of the sync itself. The same
-    // client checks and fetches, so its nonces cover both. This check's calls count
+    // The same client checks and fetches, so its nonces cover both. This check's calls count
     // toward the key's rate limit too, but the sync does not allow for them: it waits only
     // after Kraken refuses a call (see `KrakenPacer`).
     this.logger.log('Checking the key...');
     assertKeyAccepted(await exchange.validateCredentials());
     this.logger.log('Key accepted');
 
-    return exchange
-      .syncOrders(startDateObj, endDateObj, hooks.onPage)
-      .pipe(
-        // Before the steps of our own, whose errors are handled at the end
-        catchError((error: unknown) => {
-          // Only the class and code: a ccxt error may carry what was sent or answered. This
-          // goes for the new error too
-          const message = `The order sync failed: ${describeError(error).description}`;
-          this.logger.error(message);
-          throwSyncFailureAnswer(error, exchange.tradesPermission);
-          throw new OrderFetchError(message);
-        }),
-        // Merge allOrders with the output of the Observable that checks the existing orders
-        mergeMap((allOrders) => {
-          this.logger.log('Fetching existing orders...');
-          const allOrdersDict = {};
-          const allOrderIds = [];
-          allOrders.forEach((o) => {
-            allOrderIds.push(o.id);
-            allOrdersDict[o.id] = o;
-          });
-
-          return zip(
-            of(allOrdersDict),
-            from(
-              // Find the orders this user already stored, from this exchange or
-              // by hand. An exchange order id is unique per user and exchange, so
-              // orders of other users or of another exchange do not count.
-              this.prisma.order.findMany({
-                select: { id: true, orderId: true },
-                where: {
-                  userId,
-                  orderId: {
-                    in: allOrderIds,
-                  },
-                  OR: [{ exchange: accessKey.exchange }, { exchange: null }],
-                },
-              }),
-            ),
-          );
-        }),
-        mergeMap(([allOrdersDict, allOrderIds]) => {
-          this.logger.log(
-            'Skipping existing orders and creating new orders...',
-          );
-          // Delete from the fetched orders those that are already saved in the DB
-          // An id can be stored twice, from the exchange and by hand: list it once
-          const skippedOrders = [
-            ...new Set(allOrderIds.map((order) => order.orderId)),
-          ];
-          skippedOrders.forEach((orderId) => {
-            delete allOrdersDict[orderId];
-          });
-
-          // Prepare the order DTOs
-          const { dtos, notSaved } = this._mapOrders(
-            userId,
-            accessKey,
-            Object.values(allOrdersDict),
-          );
-
-          const insert = async (
-            db: Prisma.TransactionClient,
-          ): Promise<SyncResult> => {
-            // Insert the orders and get back the ones really inserted: an
-            // order stored since the check above (by a sync running at the
-            // same time) is skipped as a duplicate, not saved
-            const createdOrders = await db.order.createManyAndReturn({
-              data: dtos,
-              skipDuplicates: true,
-              select: { orderId: true },
+    const { tradesPermission } = exchange;
+    return async () => {
+      let hasBegun = false;
+      try {
+        await exchange
+          .withSyncSession(async (session) => {
+            hasBegun = true;
+            const part = SyncPartEnum.ORDERS;
+            await syncPart(this.prisma, {
+              jobId,
+              part,
+              periods:
+                requested ??
+                (await findUnreadPeriods(
+                  this.prisma,
+                  accessKey,
+                  part,
+                  startedAt,
+                )),
+              readPages: (period) =>
+                this._readPages(session, tradesPermission, part, period),
+              savePage: this._orderSaver(userId, accessKey),
             });
-            // The saved list and count describe the same orders: those inserted
-            const savedOrders = createdOrders.map((o) => o.orderId);
-            const saved = new Set(savedOrders);
-            // The orders tried but not inserted were already stored: skipped
-            const skipped = [
-              ...skippedOrders,
-              ...dtos
-                .map((dto) => dto.orderId)
-                .filter((orderId) => !saved.has(orderId)),
-            ];
-
-            return {
-              saved: { orders: savedOrders, count: savedOrders.length },
-              skipped: { orders: skipped, count: skipped.length },
-              notSaved: { orders: notSaved, count: notSaved.length },
-            };
-          };
-          return hooks.save ? hooks.save(insert) : insert(this.prisma);
-        }),
-        tap(() =>
-          this.logger.log(
-            `[END] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,
-          ),
-        ),
-      )
-      .pipe(
-        catchError((error: unknown) => {
-          if (
-            error instanceof HttpException ||
-            error instanceof OrderFetchError ||
-            error instanceof SyncJobEndedError
-          ) {
-            throw error;
-          }
-          const message = `The order sync failed: ${describeError(error).description}`;
-          if (error instanceof Error && !(error instanceof BaseError)) {
-            // A mapper or database error: its text and stack are needed to find the fault
-            this.logger.error(
-              `The order sync failed: ${error.name}: ${error.message}`,
-              error.stack,
-            );
-          } else {
-            this.logger.error(message);
-          }
-          // A new error, so that the text of this one goes no further than the log
-          throw new Error(message);
-        }),
+          })
+          .catch((error: unknown) => {
+            // Once it has begun, `_readPages` handles the failures of the exchange, and any other
+            // is one of ours
+            if (hasBegun) {
+              throw error;
+            }
+            return this._throwFetchError(error, tradesPermission);
+          });
+      } catch (error) {
+        this._throwSyncError(error);
+      }
+      this.logger.log(
+        `[END] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,
       );
+    };
+  }
+
+  /** Throw the failure of a sync as its job may show it, and log it if that is not done yet */
+  private _throwSyncError(error: unknown): never {
+    if (
+      error instanceof HttpException ||
+      error instanceof OrderFetchError ||
+      error instanceof SyncJobEndedError
+    ) {
+      throw error;
+    }
+    const message = `The order sync failed: ${describeError(error).description}`;
+    if (error instanceof Error && !(error instanceof BaseError)) {
+      // A mapper or database error: its text and stack are needed to find the fault
+      this.logger.error(
+        `The order sync failed: ${error.name}: ${error.message}`,
+        error.stack,
+      );
+    } else {
+      this.logger.error(message);
+    }
+    // A new error, so that the text of this one goes no further than the log
+    throw new Error(message);
   }
 }
