@@ -183,6 +183,8 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
   many rows there are of each kind, which kinds share a reference id, and the newest rows of each
   kind. The key needs "Query ledger entries". The rows hold amounts and balances, so look the
   output over before sharing it.
+  With `--around <YYYY-MM-DD>` in place of `[pages]`, it prints every row from the day before
+  that date to the day after, grouped by reference id, to see both halves of one event.
 - `pnpm run kraken:key-info <accessKeyId>` prints the permission list Kraken gives for the key,
   with its query window and expiry. The key itself, its name, the IBAN and the IP allow-list in
   the same answer are never printed.
