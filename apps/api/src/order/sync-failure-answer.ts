@@ -7,9 +7,10 @@ import {
 import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
 
 /**
- * Throw the HTTP answer to a failed fetch of an order sync, or return if the error says
- * nothing that the user can act on. The answers are those of the key check, except for a rate
- * limit. No text of the error is part of an answer.
+ * Throw the HTTP exception for a failed fetch of an order sync, or return if the error says
+ * nothing that the user can act on. The exceptions are those of the key check, except for a rate
+ * limit. No text of the error is part of one. The request is answered by then, so the user gets
+ * the exception's message with the state of the job (see `OrderSyncJobService`).
  *
  * @param error What the exchange class threw, such as an error of ccxt
  * @param tradesPermission The exchange's name for the permission to read trades, if known

@@ -675,6 +675,23 @@ describe('KrakenExchange.syncOrders', () => {
       expect(pageParams).toHaveLength(9);
     });
 
+    it('should report each answered page once, and not a refused call or the markets', async () => {
+      const client = createClient();
+      const [first, second] = manyPages(2);
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [limited, first, limited, limited, second],
+      });
+      const pagesAt: number[] = [];
+
+      await lastValueFrom(
+        client.syncOrders(start, end, () => pagesAt.push(requests.length)),
+      );
+
+      // After the 2 market calls: the second and the fifth `ClosedOrders` call
+      expect(pagesAt).toEqual([4, 7]);
+    });
+
     it('should count the retries of each sync from zero', async () => {
       const client = createClient();
       const [first, second] = manyPages(2);

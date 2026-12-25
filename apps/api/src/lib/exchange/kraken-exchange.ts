@@ -276,7 +276,7 @@ export class KrakenExchange extends BaseExchange {
    * Parse the orders of one page, oldest first, as ccxt's `parseOrders` gives them. That one
    * fails on the whole page if it cannot read one order, such as one with the price "#5.0". Here
    * such an order is given after the others as an `UnreadableOrder`, with the reason, and
-   * `OrderService` answers it as not saved, like one that cannot be stored.
+   * `OrderService` reports it as not saved, like one that cannot be stored.
    *
    * Only a SyntaxError means that. ccxt's parser does its sums with `BigInt`, which throws one
    * for a text that is not a number, such as a price or an amount; nothing else that runs here
@@ -344,6 +344,7 @@ export class KrakenExchange extends BaseExchange {
     startDateObj: Date,
     endDateObj: Date,
     pacer: KrakenPacer,
+    onPage?: () => void,
   ) {
     const window = closedOrdersWindow(startDateObj, endDateObj);
     const orders: (Order | UnreadableOrder)[] = [];
@@ -356,6 +357,7 @@ export class KrakenExchange extends BaseExchange {
         this.readClosedOrdersPage(window, cursor),
       );
       pages += 1;
+      onPage?.();
       this.logger.log(
         `Fetched page ${pages}: ${page.orders.length} orders${closedBetween(page.orders)}`,
       );
@@ -396,8 +398,14 @@ export class KrakenExchange extends BaseExchange {
    *
    * The requests are made when the Observable is subscribed to. The markets and every page are
    * read with the strict handling of the key check (see `withStrictAnswers`).
+   *
+   * @param onPage Called once for each page that Kraken has answered
    */
-  syncOrders(startDateObj: Date, endDateObj: Date): Observable<any> {
+  syncOrders(
+    startDateObj: Date,
+    endDateObj: Date,
+    onPage?: () => void,
+  ): Observable<any> {
     return defer(async () => {
       const sync = `Sync orders from "${this.name}" using key #${this.accessKeyId}`;
       this.logger.log(
@@ -409,7 +417,12 @@ export class KrakenExchange extends BaseExchange {
           withStrictAnswers(this.exchange, async () => {
             // Public calls, which do not count for the key
             await this.loadMarketsOrThrow();
-            return this.readClosedOrders(startDateObj, endDateObj, pacer);
+            return this.readClosedOrders(
+              startDateObj,
+              endDateObj,
+              pacer,
+              onPage,
+            );
           }),
         );
         this.logger.log(`[END] ${sync}`);

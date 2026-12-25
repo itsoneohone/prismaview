@@ -28,13 +28,21 @@ import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
 
-/** A failed fetch that is logged already, and that the user gets the generic 500 for */
+/** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
 
 /** An order of the exchange that a sync did not save, and why */
 export interface NotSavedOrder {
   orderId: string;
   reason: string;
+}
+
+/** What the job of a sync adds to it (see `OrderSyncJobService`) */
+export interface SyncHooks {
+  /** Awaited after the checks that need no exchange, and before the first call to it */
+  claim?: () => Promise<void>;
+  /** Called for each page of orders read */
+  onPage?: () => void;
 }
 
 @Injectable()
@@ -217,7 +225,7 @@ export class OrderService {
       // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
       // there is never a half-done one to resume.
       // Limits: it brings back synced orders that the user has deleted, and it can take long on a
-      // large account, inside the HTTP request (see `syncOrders` of the exchange's class).
+      // large account (see `syncOrders` of the exchange's class).
       startDateObj = new Date(0);
       endDateObj = new Date();
     } else if (syncMode === SyncMode.RECENT) {
@@ -338,18 +346,22 @@ export class OrderService {
   /**
    * Sync orders with an exchange
    *
+   * The checks are made before this returns, and the orders are fetched when the returned
+   * Observable is subscribed to. `OrderSyncJobService` does that in the background.
+   *
    * The user can change the key's permissions at the exchange at any time, so the key is
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
    * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
-   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
-   * that cannot be stored is not a failure: it is left out, logged and listed in `notSaved` with
-   * the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
+   * check gets its message from `throwSyncFailureAnswer`; any other failure is a plain Error. An
+   * order that cannot be stored is not a failure: it is left out, logged and listed in `notSaved`
+   * with the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
    * @param startDate Required only in case of SyncMode.RANGE
    * @param endDate Required only in case of SyncMode.RANGE
+   * @param hooks What the job of this sync adds
    * @returns
    */
   async syncOrders(
@@ -358,6 +370,7 @@ export class OrderService {
     syncMode: SyncMode,
     startDate?: Date,
     endDate?: Date,
+    hooks: SyncHooks = {},
   ) {
     const exchange = getCryptoExchange(
       accessKey,
@@ -374,6 +387,7 @@ export class OrderService {
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
+    await hooks.claim?.();
     this.logger.log(
       `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${startDateObj.toISOString()} to ${endDateObj.toISOString()}`,
     );
@@ -387,12 +401,12 @@ export class OrderService {
     this.logger.log('Key accepted');
 
     return exchange
-      .syncOrders(startDateObj, endDateObj)
+      .syncOrders(startDateObj, endDateObj, hooks.onPage)
       .pipe(
         // Before the steps of our own, whose errors are handled at the end
         catchError((error: unknown) => {
           // Only the class and code: a ccxt error may carry what was sent or answered. This
-          // goes for the new error too, as the global filter logs its message
+          // goes for the new error too
           const message = `The order sync failed: ${describeError(error).description}`;
           this.logger.error(message);
           throwSyncFailureAnswer(error, exchange.tradesPermission);
@@ -507,7 +521,7 @@ export class OrderService {
           } else {
             this.logger.error(message);
           }
-          // A new error, as the global filter answers some database errors with a 400
+          // A new error, so that the text of this one goes no further than the log
           throw new Error(message);
         }),
       );

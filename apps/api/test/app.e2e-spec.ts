@@ -18,10 +18,11 @@ import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { OrderService } from '@order/order.service';
+import { OrderSyncJobService } from '@order/order-sync-job.service';
 import { UserService } from '@user/user.service';
 import { PriceService } from '@price/price.service';
 import { SyncMode } from '@lib/exchange/exchange.base';
-import { of } from 'rxjs';
+import { defer, of } from 'rxjs';
 import {
   calculateOrderAmounts,
   getTickerSymbols,
@@ -71,6 +72,19 @@ describe('App e2e', () => {
   let prisma: PrismaService;
   let accessKeyService: AccessKeyService;
   let secretCipher: SecretCipherService;
+  let syncJobs: OrderSyncJobService;
+
+  // Wait for the end of a sync that was answered with a 202, and give the state of its job
+  const syncResult = async (token: string, jobId: number) => {
+    await syncJobs.waitForJobs();
+    return pactum
+      .spec()
+      .get('/order/sync/{jobId}')
+      .withPathParams('jobId', jobId)
+      .withBearerToken(token)
+      .expectStatus(HttpStatus.OK)
+      .returns('res.body');
+  };
 
   // An access key row as the app stores it: with its secret encrypted
   const encryptedAccessKeyStub = (userId: number) => {
@@ -88,6 +102,7 @@ describe('App e2e', () => {
     prisma = app.get(PrismaService);
     accessKeyService = app.get(AccessKeyService);
     secretCipher = app.get(SecretCipherService);
+    syncJobs = app.get(OrderSyncJobService, { strict: false });
 
     // Set up pipes
     setupPipes(app);
@@ -106,6 +121,9 @@ describe('App e2e', () => {
     // Closing the app runs the module destroy hooks: the HTTP server stops
     // and the cache manager disconnects its stores (including Redis).
     await app?.close();
+    // No request can start a sync any more. One that a failed test left behind still needs the
+    // database, so wait for it
+    await syncJobs?.waitForJobs();
     // PrismaService has no destroy hook, so disconnect it explicitly
     await prisma?.$disconnect();
   });
@@ -119,6 +137,7 @@ describe('App e2e', () => {
     // instance of it
     it.each([
       ['OrderService', OrderService],
+      ['OrderSyncJobService', OrderSyncJobService],
       ['UserService', UserService],
       ['PriceService', PriceService],
     ])('should hold a single %s', (_name, service) => {
@@ -541,6 +560,7 @@ describe('App e2e', () => {
           .mockImplementation(() => of([order]));
       });
       afterEach(async () => {
+        await syncJobs.waitForJobs();
         await prisma.order.deleteMany({ where: { accessKeyId } });
         await prisma.accessKey.delete({ where: { id: accessKeyId } });
       });
@@ -561,8 +581,10 @@ describe('App e2e', () => {
 
         const { status, body } = await syncKey();
 
-        expect(status).toBe(HttpStatus.CREATED);
-        expect(body.saved).toEqual({ orders: [order.id], count: 1 });
+        expect(status).toBe(HttpStatus.ACCEPTED);
+        expect(body).toEqual({ jobId: expect.any(Number) });
+        const job = await syncResult('$S{accessToken}', body.jobId);
+        expect(job).toMatchObject({ state: 'DONE', savedCount: 1 });
         expect(called).toEqual(checkCalls);
         expect(fetchSpy).toHaveBeenCalledTimes(1);
         expect(await storedOrders()).toBe(1);
@@ -617,6 +639,9 @@ describe('App e2e', () => {
           ).toBe(status === HttpStatus.FORBIDDEN);
           expect(fetchSpy).not.toHaveBeenCalled();
           expect(await storedOrders()).toBe(0);
+          expect(
+            await prisma.orderSyncJob.count({ where: { accessKeyId } }),
+          ).toBe(0);
         },
       );
 
@@ -1073,9 +1098,13 @@ describe('App e2e', () => {
         // OrderService instance is the one of OrderModule.
         syncOrdersSpy = jest
           .spyOn(OrderService.prototype, 'syncOrders')
-          .mockResolvedValue(of(syncResponse));
+          .mockImplementation(async (...args) => {
+            await args[5].claim();
+            return of(syncResponse);
+          });
       });
-      afterEach(() => {
+      afterEach(async () => {
+        await syncJobs.waitForJobs();
         syncOrdersSpy.mockRestore();
       });
 
@@ -1130,8 +1159,8 @@ describe('App e2e', () => {
 
         // A live key passes the guard and reaches the (stubbed) sync
         await sync(liveKey.id)
-          .expectStatus(HttpStatus.CREATED)
-          .expectJson(syncResponse);
+          .expectStatus(HttpStatus.ACCEPTED)
+          .expectJsonSchema({ type: 'object', required: ['jobId'] });
         expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
         expect(syncOrdersSpy.mock.calls[0][1]).toMatchObject({
           id: liveKey.id,
@@ -1198,8 +1227,7 @@ describe('App e2e', () => {
             startDate: '2024-01-01',
             endDate: '2024-02-01T12:00:00.000Z',
           })
-          .expectStatus(HttpStatus.CREATED)
-          .expectJson(syncResponse);
+          .expectStatus(HttpStatus.ACCEPTED);
 
         expect(syncOrdersSpy).toHaveBeenCalledTimes(1);
         const [calledUserId, calledKey, syncMode, startDate, endDate] =
@@ -1232,7 +1260,7 @@ describe('App e2e', () => {
             startDate: '2024-01-01',
             endDate: '2024-02-01',
           })
-          .expectStatus(HttpStatus.CREATED);
+          .expectStatus(HttpStatus.ACCEPTED);
 
         const [, , , startDate, endDate] = syncOrdersSpy.mock.calls.at(-1);
         expect(startDate).toEqual(new Date('2024-01-01T00:00:00.000Z'));
@@ -1264,7 +1292,8 @@ describe('App e2e', () => {
           .spyOn(KrakenExchange.prototype, 'syncOrders')
           .mockImplementation(() => of(exchangeOrders));
       });
-      afterEach(() => {
+      afterEach(async () => {
+        await syncJobs.waitForJobs();
         exchangeSyncSpy.mockRestore();
         keyCheckSpy.mockRestore();
       });
@@ -1289,14 +1318,36 @@ describe('App e2e', () => {
           .returns('id');
       }
 
-      const sync = (prefix: string, accessKeyId: number) =>
+      const postSync = (prefix: string, accessKeyId: number) =>
         pactum
           .spec()
           .post('/order/sync')
           .withBearerToken(`$S{${prefix}Token}`)
-          .withBody({ accessKeyId, syncMode: SyncMode.ALL })
-          .expectStatus(HttpStatus.CREATED)
+          .withBody({ accessKeyId, syncMode: SyncMode.ALL });
+
+      // A whole sync: the job, once it has ended
+      const sync = async (prefix: string, accessKeyId: number) => {
+        const { jobId } = await postSync(prefix, accessKeyId)
+          .expectStatus(HttpStatus.ACCEPTED)
           .returns('res.body');
+        const job = await syncResult(`$S{${prefix}Token}`, jobId);
+        expect(job.state).toBe('DONE');
+        return job;
+      };
+
+      // Stub the fetch with one that reads a page, then waits until the test opens the gate
+      const gateExchange = () => {
+        let open: () => void;
+        const opened = new Promise<void>((resolve) => (open = resolve));
+        exchangeSyncSpy.mockImplementation((_from, _to, onPage) =>
+          defer(async () => {
+            onPage();
+            await opened;
+            return exchangeOrders;
+          }),
+        );
+        return open;
+      };
 
       const storedOrderIds = async (userId: number) =>
         (
@@ -1338,8 +1389,8 @@ describe('App e2e', () => {
         // First sync: both orders are saved for this user
         const first = await sync('syncSharedUser', key.id);
         expect(exchangeSyncSpy).toHaveBeenCalledTimes(1);
-        expect(first.skipped.count).toBe(0);
-        expect(first.saved.count).toBe(exchangeOrders.length);
+        expect(first.skippedCount).toBe(0);
+        expect(first.savedCount).toBe(exchangeOrders.length);
         expect(await storedOrderIds(userId)).toEqual(
           [...exchangeOrderIds].sort(),
         );
@@ -1356,11 +1407,8 @@ describe('App e2e', () => {
 
         // Second sync: the orders are reported skipped and stored once each
         const second = await sync('syncSharedUser', key.id);
-        expect(second.saved.count).toBe(0);
-        expect(second.skipped.count).toBe(exchangeOrders.length);
-        expect([...second.skipped.orders].sort()).toEqual(
-          [...exchangeOrderIds].sort(),
-        );
+        expect(second.savedCount).toBe(0);
+        expect(second.skippedCount).toBe(exchangeOrders.length);
         expect(await storedOrderIds(userId)).toEqual(
           [...exchangeOrderIds].sort(),
         );
@@ -1369,6 +1417,117 @@ describe('App e2e', () => {
         expect(await storedOrderIds(otherUserId)).toEqual(
           [...exchangeOrderIds].sort(),
         );
+      });
+
+      it('answers 202 before the orders arrive, and gives the job from RUNNING to DONE to its user only', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-job-user@mailinator.com', password: 'qwerty1!' },
+          'syncJobUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const open = gateExchange();
+        const getJob = (token: string, jobId: number | string) =>
+          pactum
+            .spec()
+            .get('/order/sync/{jobId}')
+            .withPathParams('jobId', jobId)
+            .withBearerToken(token);
+
+        try {
+          const { jobId } = await postSync('syncJobUser', key.id)
+            .expectStatus(HttpStatus.ACCEPTED)
+            .returns('res.body');
+
+          await getJob('$S{syncJobUserToken}', jobId)
+            .expectStatus(HttpStatus.OK)
+            .expectJsonLike({
+              jobId,
+              state: 'RUNNING',
+              endedAt: null,
+              savedCount: 0,
+            });
+          expect(await storedOrderIds(userId)).toEqual([]);
+
+          open();
+          const job = await syncResult('$S{syncJobUserToken}', jobId);
+          expect(job).toEqual({
+            jobId,
+            state: 'DONE',
+            startedAt: expect.any(String),
+            endedAt: expect.any(String),
+            pagesRead: 1,
+            savedCount: exchangeOrders.length,
+            skippedCount: 0,
+            notSaved: [],
+            message: null,
+          });
+          expect(await storedOrderIds(userId)).toEqual(
+            [...exchangeOrderIds].sort(),
+          );
+
+          // Another user's job, an unknown one, and ids that cannot be one
+          await getJob('$S{accessToken}', jobId).expectStatus(
+            HttpStatus.NOT_FOUND,
+          );
+          for (const id of [jobId + 1000, 'abc', '2147483648']) {
+            await getJob('$S{syncJobUserToken}', id).expectStatus(
+              HttpStatus.NOT_FOUND,
+            );
+          }
+        } finally {
+          open();
+        }
+      });
+
+      it('starts one of two simultaneous syncs of a key, and answers 409 with its job id to the other', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-twice-user@mailinator.com', password: 'qwerty1!' },
+          'syncTwiceUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const open = gateExchange();
+
+        try {
+          const answers = await Promise.all(
+            [1, 2].map(() =>
+              postSync('syncTwiceUser', key.id).returns(({ res }) => ({
+                status: res.statusCode,
+                body: res.body as { jobId: number },
+              })),
+            ),
+          );
+          const [started, refused] = answers.sort(
+            (a, b) => a.status - b.status,
+          );
+
+          expect(started).toEqual({
+            status: HttpStatus.ACCEPTED,
+            body: { jobId: expect.any(Number) },
+          });
+          expect(refused).toEqual({
+            status: HttpStatus.CONFLICT,
+            body: {
+              statusCode: HttpStatus.CONFLICT,
+              error: 'Conflict',
+              message: 'A sync of this access key is already running.',
+              jobId: started.body.jobId,
+            },
+          });
+          expect(keyCheckSpy).toHaveBeenCalledTimes(1);
+
+          open();
+          const job = await syncResult(
+            '$S{syncTwiceUserToken}',
+            started.body.jobId,
+          );
+          expect(job.state).toBe('DONE');
+        } finally {
+          open();
+        }
       });
 
       it('builds the exchange client with the original secret of a key created through the API', async () => {
@@ -1437,7 +1596,10 @@ describe('App e2e', () => {
 
         const body = await sync('syncOddUser', key.id);
 
-        expect(body.saved.count).toBe(1);
+        expect(body.savedCount).toBe(1);
+        expect(body.notSaved).toEqual([
+          { orderId: rejectedOrder.id, reason: expect.any(String) },
+        ]);
         const stored = await prisma.order.findMany({
           where: { userId },
           select: { orderId: true, fee: true, status: true },
@@ -1473,14 +1635,13 @@ describe('App e2e', () => {
 
         exchangeSyncSpy.mockImplementation(() => of([cancelledMarket]));
         const none = await sync('syncCancelledUser', key.id);
-        expect(none.saved).toEqual({ orders: [], count: 0 });
-        expect(none.skipped).toEqual({ orders: [], count: 0 });
+        expect(none).toMatchObject({ savedCount: 0, skippedCount: 0 });
 
         exchangeSyncSpy.mockImplementation(() =>
           of([cancelledMarket, cancelledLimit]),
         );
         const one = await sync('syncCancelledUser', key.id);
-        expect(one.saved).toEqual({ orders: [cancelledLimit.id], count: 1 });
+        expect(one.savedCount).toBe(1);
 
         const stored = await prisma.order.findMany({ where: { userId } });
         expect(
