@@ -570,9 +570,9 @@ its docs give it (see Check); none of this was run against Kraken.
       Does Kraken accept 0 as `start`, which an ALL sync sends? Record the outcome here.
 
       Done 2026-12-25. An ALL sync (start 0) of a real key read 13 pages by cursor and saved
-      616 orders. A RANGE
-      sync of November 2026 worked too. Each page after the first ones took about 6 seconds,
-      the pace set for a Starter key (see "Kraken's real rate-limit numbers" under Ideas).
+      616 orders. A RANGE sync of November 2026 worked too. Each page after the first ones took
+      about 6 seconds, the pace set for a Starter key (see "Kraken's real rate-limit numbers"
+      under Ideas).
 - [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
       `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
       ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave

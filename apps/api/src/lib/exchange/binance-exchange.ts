@@ -19,6 +19,9 @@ import { FetchDirection } from '@shared/constants/price';
  * The names are not from those docs, and may differ from the labels of Binance's API
  * management page. So the field is shown next to each name, to leave no doubt.
  */
+/** The one permission that must be on */
+const READING = { field: 'enableReading', name: 'Enable Reading' } as const;
+
 const MUST_BE_OFF = {
   enableWithdrawals: 'Enable Withdrawals',
   enableInternalTransfer: 'Enable Internal Transfer',
@@ -38,7 +41,7 @@ const MUST_BE_OFF = {
  */
 const logPermissions = (restrictions: Record<string, unknown>) => {
   const checks: [field: string, name: string, mustBeOn: boolean][] = [
-    ['enableReading', 'Enable Reading', true],
+    [READING.field, READING.name, true],
     ...Object.entries(MUST_BE_OFF).map(
       ([field, name]): [string, string, boolean] => [field, name, false],
     ),
@@ -103,7 +106,7 @@ export class BinanceExchange extends BaseExchange {
       // Without a single permission in it, the answer says nothing about the key
       if (
         !this.exchange.isDictionary(restrictions) ||
-        !['enableReading', ...Object.keys(MUST_BE_OFF)].some(
+        ![READING.field, ...Object.keys(MUST_BE_OFF)].some(
           (field) => field in restrictions,
         )
       ) {
@@ -127,10 +130,10 @@ export class BinanceExchange extends BaseExchange {
     if (permissions.length > 0) {
       return { status: 'tooBroad', permissions };
     }
-    if (restrictions.enableReading !== true) {
+    if (restrictions[READING.field] !== true) {
       return {
         status: 'cannotReadTrades',
-        permission: 'Enable Reading (enableReading)',
+        permission: `${READING.name} (${READING.field})`,
       };
     }
     return { status: 'accepted' };
