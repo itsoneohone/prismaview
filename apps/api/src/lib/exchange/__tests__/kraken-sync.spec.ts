@@ -88,10 +88,11 @@ describe('KrakenExchange.syncOrders', () => {
       secret: 'thesecretoftheuser000000',
     });
 
-  // Sync with these answers to `ClosedOrders`, one for each request, or to other endpoints.
+  // Sync with these answers to `ClosedOrders`, one for each request or one for all of them, or
+  // to other endpoints.
   // `prepare` can change the client first
   const sync = async (
-    pages: FakeAnswer[],
+    pages: FakeAnswer | FakeAnswer[],
     others: Record<string, FakeAnswer> = {},
     prepare: (exchange: kraken) => void = () => {},
     [from, to] = [start, end],
@@ -476,19 +477,6 @@ describe('KrakenExchange.syncOrders', () => {
     const CALL = 2;
     const KEY_CHECK = 7;
 
-    // The highest that Kraken's counter gets with calls sent at these times
-    const highestCounter = (sentAt: number[]) => {
-      let counter = KEY_CHECK;
-      let last = 0;
-      let highest = counter;
-      for (const at of sentAt) {
-        counter = Math.max(0, counter - (DECAY * (at - last)) / 1000) + CALL;
-        last = at;
-        highest = Math.max(highest, counter);
-      }
-      return highest;
-    };
-
     // Pages of one order each, all but the last with a cursor
     const manyPages = (count: number) =>
       Array.from({ length: count }, (_, i) =>
@@ -513,8 +501,38 @@ describe('KrakenExchange.syncOrders', () => {
         new Response(body, { status: 429 });
     const limited = refuse('EAPI:Rate limit exceeded');
 
+    // Kraken's side for a Starter key: it counts each call, and refuses one that does not fit
+    const starterKey = (pages: FakeAnswer[], ms = 0) => {
+      const seen = { refusedAt: [] as number[], highestAfterRefusal: 0 };
+      const left = [...pages];
+      let counter = KEY_CHECK;
+      let last = performance.now();
+      const answer: FakeAnswer = (params) => {
+        const now = performance.now();
+        counter = Math.max(0, counter - (DECAY * (now - last)) / 1000);
+        last = now;
+        const fits = counter + CALL <= MAXIMUM;
+        if (fits) {
+          counter += CALL;
+        }
+        jest.advanceTimersByTime(ms);
+        if (!fits) {
+          seen.refusedAt.push(performance.now());
+          return limited(params);
+        }
+        if (seen.refusedAt.length > 0) {
+          seen.highestAfterRefusal = Math.max(
+            seen.highestAfterRefusal,
+            counter,
+          );
+        }
+        return left.shift()(params);
+      };
+      return { answer, seen };
+    };
+
     it('should log each wait before it, with its length', async () => {
-      const { logged } = await sync(manyPages(10));
+      const { logged } = await sync([limited, ...manyPages(10)]);
 
       const waits = logged.match(
         /^Waiting \d+\.\d s for Kraken's rate limit before the next page$/gm,
@@ -524,20 +542,45 @@ describe('KrakenExchange.syncOrders', () => {
     });
 
     it.each([0, 1000])(
-      'should keep the counter of a Starter key under its maximum, and wait no longer than that takes, if an answer takes %i ms',
+      'should not wait at all if Kraken refuses nothing, if an answer takes %i ms',
       async (ms) => {
-        const count = 40;
+        const count = 80;
         const { orders, sentAt, duration } = await sync(
           manyPages(count).map((answer) => taking(ms, answer)),
         );
 
         expect(orders).toHaveLength(count);
+        expect(sleep).not.toHaveBeenCalled();
+        // Each page is asked for as soon as the one before is there
         expect(sentAt).toHaveLength(count);
-        expect(highestCounter(sentAt)).toBeLessThan(MAXIMUM);
-        // What has to decay for the last call to end at 14, one below the maximum. Each
-        // wait is rounded up to a millisecond
-        const needed = ((KEY_CHECK + CALL * count - 14) / DECAY) * 1000;
-        expect(sentAt.at(-1)).toBeLessThanOrEqual(needed + count);
+        sentAt.forEach((at, i) => expect(at).toBeCloseTo(i * ms));
+        expect(duration).toBeCloseTo(count * ms);
+      },
+    );
+
+    it.each([0, 1000])(
+      'should keep the counter of a Starter key under its maximum after one refusal, and wait no longer than that takes, if an answer takes %i ms',
+      async (ms) => {
+        const count = 40;
+        const { answer, seen } = starterKey(manyPages(count), ms);
+        const startedAt = performance.now();
+        const { orders, sentAt, duration } = await sync(answer);
+
+        expect(orders).toHaveLength(count);
+        // Slowed down in time: Kraken refuses nothing more
+        expect(seen.refusedAt).toHaveLength(1);
+        expect(sentAt).toHaveLength(count + 1);
+        expect(seen.highestAfterRefusal).toBeLessThan(MAXIMUM);
+
+        const refusedAt = seen.refusedAt[0] - startedAt;
+        const paced = sentAt.filter((at) => at >= refusedAt);
+        expect(paced.length).toBeGreaterThan(30);
+        // What has to decay from a full counter for the last call to end at 14, one below the
+        // maximum. Each wait is rounded up to a millisecond
+        const needed = ((MAXIMUM + CALL * paced.length - 14) / DECAY) * 1000;
+        expect(sentAt.at(-1) - refusedAt).toBeLessThanOrEqual(
+          needed + paced.length,
+        );
         // Nothing but the answer follows the last call
         expect(duration - sentAt.at(-1)).toBeCloseTo(ms);
       },
@@ -630,6 +673,23 @@ describe('KrakenExchange.syncOrders', () => {
       // The last error, not an earlier one
       expect(error.constructor).toBe(RateLimitExceeded);
       expect(pageParams).toHaveLength(9);
+    });
+
+    it('should report each answered page once, and not a refused call or the markets', async () => {
+      const client = createClient();
+      const [first, second] = manyPages(2);
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [limited, first, limited, limited, second],
+      });
+      const pagesAt: number[] = [];
+
+      await lastValueFrom(
+        client.syncOrders(start, end, () => pagesAt.push(requests.length)),
+      );
+
+      // After the 2 market calls: the second and the fifth `ClosedOrders` call
+      expect(pagesAt).toEqual([4, 7]);
     });
 
     it('should count the retries of each sync from zero', async () => {

@@ -17,7 +17,7 @@ export enum SyncMode {
 
 /**
  * An order that the exchange's class could not read. `syncOrders` gives it among the orders, so
- * that the sync answers it as not saved, with the reason.
+ * that the sync reports it as not saved, with the reason.
  */
 export interface UnreadableOrder {
   id: string;
@@ -38,7 +38,7 @@ export class BaseExchange {
   // checking the key, so a sync cannot be switched on without its key check
   public readonly orderSyncMissing: boolean = false;
   // The exchange's name for the permission to read trades, where `syncOrders` is built. The
-  // answer to a sync that is denied names it
+  // message of a sync that is denied names it
   public readonly tradesPermission?: string;
   protected readonly userId: number;
   protected readonly apiKey: string;
@@ -96,8 +96,13 @@ export class BaseExchange {
     }, {});
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  syncOrders(_startDateObj: Date, _endDateObj: Date): Observable<any> {
+  /* eslint-disable @typescript-eslint/no-unused-vars */
+  syncOrders(
+    _startDateObj: Date,
+    _endDateObj: Date,
+    _onPage?: () => void,
+  ): Observable<any> {
+    /* eslint-enable @typescript-eslint/no-unused-vars */
     throw new Error('The child class must implement the fn "syncOrders()",');
   }
 

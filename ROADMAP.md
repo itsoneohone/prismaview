@@ -652,7 +652,7 @@ These items come first; the next ones are added here when these are done. The tw
 "schema" both change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`, so the
 second to merge is brought up to date with the first and its tests are run again.
 
-- [ ] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
+- [x] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
       A long sync can outlast the timeout of a client or a proxy, and the user then sees a
       failure and no result although the sync goes on. Two syncs of one key at the same time
       also share the exchange's rate limit, so each can push the other over it.
@@ -660,6 +660,18 @@ second to merge is brought up to date with the first and its tests are run again
       It runs inside the API's own process, with a row in the database for its state: no queue,
       no way to cancel it, no list of past syncs. A sync that a restart cuts short is started
       again by the user; nothing is half-saved, as a sync saves everything or nothing.
+
+      How it recovers (decided 2026-12-25, after a first version that failed every running sync at
+      each start of the API): a sync is dead when it has read no new page for longer than a limit.
+      The row's `updatedAt` tells, so one check serves every case, and a live sync is never taken
+      for a dead one because another copy of the API starts. Not chosen: a separate "alive" signal,
+      which a sync that hangs would still send; and a check every minute, which adds a background
+      task for rows that block nothing.
+
+      A rare case is left. The database fails at the end of a sync, the API stays up, and nobody
+      asks for that job. Its row then says `RUNNING` until the key is synced again, the job is
+      asked for, or the API restarts. It blocks nothing. If it ever matters, run the same check on
+      a timer.
 
       Done when:
       - `POST /order/sync` makes the checks it makes today (the body, the key's owner, the key at
@@ -676,12 +688,24 @@ second to merge is brought up to date with the first and its tests are run again
       - a sync that fails ends as `FAILED` with the message that the request would have answered
         until now ("Internal server error" for an unexpected fault). It never holds the exchange's
         own text, and no failure stops the app;
-      - when the API starts, a job still `RUNNING` becomes `FAILED`, with a message to start it
-        again. The command-line entry does not do this;
+      - the job's row has an `updatedAt`, which moves with each page read;
+      - one check turns a `RUNNING` job into `FAILED`, with a message to start it again, when its
+        `updatedAt` is older than the limit. The limit is a setting in seconds, 120 if not set;
+      - the check runs for a key when a sync of it is asked for, before the 409 is decided; for a
+        job when its state is asked for; and for all jobs once per start of the HTTP API, one limit
+        after the start, as a job that died just before a quick restart is not old enough earlier.
+        Nothing is marked at the start itself, and the command-line entry does not run the check;
+      - the orders and the job's `DONE` are saved in one transaction: both or neither. If the job is
+        no longer `RUNNING`, nothing is saved;
+      - tests show each recovery: a dead job is replaced by a new sync with no restart; a live job is
+        left alone when a second copy of the API starts; if the database fails in the last save, no
+        order is stored; a sync that was marked as failed and then goes on saves nothing;
       - unit tests cover each point above, an end-to-end test covers a sync from 202 to `DONE`
         with the exchange stubbed, and `README.md` and `.claude/docs/architecture.md` describe
         the new flow and answers.
-- [ ] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
+
+      Now `OrderSyncJobService` runs the sync, and its `failDeadJobs` ends a job that is dead.
+- [x] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
       seconds between pages, because it assumes the slowest tier (Starter) and that a page
       costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
       (measured 2026-12-25), more than the published limits allow. The trades and the ledger,
@@ -698,6 +722,8 @@ second to merge is brought up to date with the first and its tests are run again
         makes: the tests use calls already there, such as `Ledgers`;
       - unit tests cover a sync with no refusal and no wait, one that slows down after a refusal,
         and retries that run out; `README.md` gives the new speed.
+
+      Now `KrakenPacer` waits only after a refusal, and takes the name of the call to pace.
 - [ ] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
       and loss: an order can be filled by several trades, and deposits, withdrawals and rewards
       are not orders. This item makes the tables; nothing fills them yet.

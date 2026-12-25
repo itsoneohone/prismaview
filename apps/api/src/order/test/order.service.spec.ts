@@ -389,7 +389,7 @@ describe('OrderService', () => {
         );
 
         // The rounding is for Kraken, so it is not done here
-        expect(exchangeSyncOrders.mock.calls).toEqual([dates]);
+        expect(exchangeSyncOrders.mock.calls).toEqual([[...dates, undefined]]);
       });
     });
 

@@ -3,7 +3,7 @@ type: reference
 title: PrismaView architecture
 description: How apps/api is put together — the two entry points, the modules, how orders and prices reach the database, auth, cache, events and the data model.
 tags: [architecture, nestjs, prisma, ccxt]
-timestamp: 2026-12-12
+timestamp: 2026-12-25
 ---
 
 # Project Architecture
@@ -11,7 +11,8 @@ timestamp: 2026-12-12
 <!-- Fill this in as you work on the project. This helps Claude Code understand your codebase. -->
 
 All paths are relative to `apps/api/` unless they start at the repository root. Each claim
-was checked against the source on 2026-12-12.
+was checked against the source on 2026-12-12, except in the passages on the order sync and its
+job, which were checked on 2026-12-25.
 
 ## Overview
 
@@ -61,9 +62,11 @@ and in `test/jest-e2e.json`. See [conventions](conventions.md) for adding one.
 **HTTP bootstrap** (`src/main.ts`, `src/app/app.config.ts`). In order: morgan logging
 (`dev` format, skips `/status`), a global `ValidationPipe` (`transform`, `whitelist`), a
 global `GlobalExceptionFilter`, handlebars views, the RabbitMQ microservice, then
-`listen(APP_PORT)`. No global prefix, versioning or CORS on the HTTP app (the socket.io
-gateway allows any origin; see Events). `BigInt` values serialise to
-strings (`BigInt.prototype.toJSON` is patched in `app.config.ts`).
+`listen(APP_PORT)`. Before the server listens, Nest runs `AppModule.onApplicationBootstrap`,
+which only sets a timer for the check for dead order sync jobs (see "Orders: sync from an
+exchange"). No global prefix, versioning or CORS on the HTTP app (the socket.io gateway allows
+any origin; see Events). `BigInt` values serialise to strings (`BigInt.prototype.toJSON` is
+patched in `app.config.ts`).
 
 **Authentication** (`src/auth`).
 - `JwtGuard` is the global `APP_GUARD` of the HTTP app; every route needs a Bearer token
@@ -124,18 +127,47 @@ key is read from the environment.
    and the key's own `userId`.
    A secret that cannot be decrypted (a different encryption key, or a row from before
    encryption) answers 500 and asks the user to delete the key and add it again.
-3. The sync mode sets the date range: `ALL` (from the Unix epoch to the oldest stored order of
-   this key), `RECENT` (from the newest stored order, or the epoch if there is none, to now) or
-   `RANGE` (both `startDate` and `endDate` required).
-4. Kraken pages through `fetchClosedOrders` 50 at a time, waiting its rate limit between pages.
+3. The sync mode sets the date range: `ALL` (from the Unix epoch to now), `RECENT` (from the
+   newest stored order, or the epoch if there is none, to now) or `RANGE` (both `startDate` and
+   `endDate` required). `OrderSyncJobService` then ends a dead job of the key (step 7) and inserts
+   a `RUNNING` row in `order_sync_job`. If the key still has one, the request answers 409 with that
+   job's id as `jobId`, before any call to the exchange. Next, the key is checked at the exchange.
+   If that fails, the row is removed and the request answers the error (403, 502 or 500); a row
+   that cannot be removed stays `RUNNING` until step 7 ends it. If the check passes, the request
+   answers 202 with `{ jobId }`, and the steps below run in the background, inside the API's own
+   process.
+4. Kraken pages through its `ClosedOrders` call 50 at a time, with no wait between pages until
+   Kraken refuses a call for its rate limit. `KrakenPacer` then waits about 9 seconds and asks
+   for the page again (at most 2 retries for a page and 4 for a sync), and keeps the rest of the
+   sync to the pace of a Starter key, about 6 seconds a page.
 5. Orders whose exchange `orderId` this user has already stored are reported as skipped (the
    same exchange order id may be stored once per user); the rest are
    mapped to `Order` rows (`createdBy = SCRIPT`, the full ccxt object in `rawData`; amounts
    are ccxt's numbers, stored into the Decimal columns; an order with no fee gets a `null` fee)
    and saved with `createManyAndReturn({ skipDuplicates: true })`. An order whose ccxt status
    matches none of `OrderStatusEnum` is left out and logged as a warning.
-6. The response is `{ saved: {orders, count}, skipped: {orders, count} }`: `saved` describes the
-   orders really inserted, and an order skipped as a duplicate is listed under `skipped`.
+6. The orders and the job's `DONE` are saved in one transaction: both or neither. It holds the
+   job's row, and saves nothing if the job is no longer `RUNNING`. The row ends with the number of
+   orders really inserted (`savedCount`) and of those already stored (`skippedCount`), and each
+   order left out with its reason (`notSaved`). A sync that fails ends as `FAILED` with a
+   `message`: that of the HTTP exception for the failure, or "Internal server error", never the
+   exchange's own text. A job that step 7 has marked keeps its message, and one whose failure
+   cannot be saved stays `RUNNING` until step 7 marks it. `GET /order/sync/:jobId` gives the row
+   to its user, with the pages read so far while the sync runs; any other job id answers 404.
+7. A `RUNNING` row blocks a new sync of its key, and can be left with no sync behind it: the API
+   stopped, the sync hung, or the database failed. Each page read moves the row's `updatedAt`, and
+   `OrderSyncJobService.failDeadJobs` turns a `RUNNING` job whose `updatedAt` is older than the
+   limit into `FAILED`, with the message "This sync did not finish, and saved no orders. Start it
+   again." The limit is `ORDER_SYNC_TIMEOUT`, in whole seconds: 120 if not set or empty, and from
+   60 to 2147483 (any other value logs a warning and gives 120). The check runs at three moments:
+   for a key when a sync of it is asked for, before the 409 is decided; for a job when its state is
+   asked for; and for all jobs once, one limit after the HTTP API starts, as a job that died just
+   before a quick restart is not old enough earlier. Nothing is marked at the start itself.
+   `AppModule` sets the timer for that last check, not `OrderModule`, which the command line loads
+   too, so the command line has no timer. A rare case is left: the database fails at the end of a
+   sync, the API stays up and nobody asks for that job. Its row then says `RUNNING` until the key
+   is synced again, the job is asked for or one limit has passed since a restart of the API; once
+   older than the limit, it blocks nothing.
 
 **Orders: by hand.** `POST`, `PATCH`, `DELETE /order/:id` and `GET /order` (paginated). Cost is
 computed as `filled × price` in `Decimal`; base, quote and currency come from a `BASE/QUOTE`
@@ -160,7 +192,11 @@ are public.
 a body whose `message` is a list `[{ field, error: [...] }]`, for example
 `{ "message": [{ "field": "email", "error": ["email already exists"] }], ... }`. Any other error
 that is not an HTTP exception (a plain `Error`, another Prisma error) is logged and answers 500
-"Internal server error".
+"Internal server error". One unique-key violation answers 409 instead: a second sync of an access
+key whose sync is running, with the running job's id as `jobId`. An order sync that fails after
+its 202 has no answer left to give, so its message is saved in its job. If that write fails, or the
+check for dead jobs has marked the job `FAILED` already, the job ends with the check's message
+instead (step 7 of "Orders: sync from an exchange").
 
 ## Data Model
 
@@ -172,10 +208,12 @@ that is not an HTTP exception (a plain `Error`, another Prisma error) is logged 
 | `UserSetting` (`user_setting`) | name/value settings per user | deleted with the user |
 | `AccessKey` (`access_key`) | a user's exchange key and secret | secret stored encrypted (TEXT); `exchange` defaults to KRAKEN; soft delete with `isDeleted` |
 | `Order` (`order`) | one trade | `orderId` (the exchange's id) unique per user (`@@unique([userId, orderId])`); `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8), null when the exchange gives none; `timestamp` BigInt; `rawData` Json |
+| `OrderSyncJob` (`order_sync_job`) | one run of the order sync | `state` RUNNING, DONE or FAILED; `pagesRead`, `savedCount`, `skippedCount`; `notSaved` Json, a list of `{ orderId, reason }`; `message` if it failed; one RUNNING row per access key, by a partial unique index that is only in the migration; deleted with the user or the access key's row; `updatedAt` moves with each page read, and a `RUNNING` row where it is older than `ORDER_SYNC_TIMEOUT` becomes `FAILED` when it is checked |
 | `Price` (`price`) | one 1-minute candle | open/high/low/close/volume Decimal(20,8); unique `(symbol, datetime, exchange)`; no relations |
 
 Enums: `RoleEnum`, `ExchangeNameEnum` (BINANCE, BITSTAMP, KRAKEN), `OrderCreatedByEnum`
-(USER, SCRIPT), `OrderStatusEnum`, `OrderTypeEnum`, `OrderSideEnum`. There is no seed file.
+(USER, SCRIPT), `OrderStatusEnum`, `OrderTypeEnum`, `OrderSideEnum`, `OrderSyncJobStateEnum`
+(RUNNING, DONE, FAILED). There is no seed file.
 
 **The Prisma client.** `PrismaService` extends the generated client and connects through the
 `pg` driver adapter (`@prisma/adapter-pg`) with `DATABASE_URL` and a 5-second connection

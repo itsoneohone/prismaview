@@ -7,7 +7,7 @@ It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and Rabb
 talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 - **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders
-  into the database. Kraken works today; Binance and Bitstamp are listed but their order sync
+  into the database, in the background. Kraken works today; Binance and Bitstamp are listed but their order sync
   is not built. You can also add, change and delete orders by hand. For the permissions the key
   needs, see [Exchange key permissions](#exchange-key-permissions).
 - **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
@@ -118,6 +118,10 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without reading a new page of orders before
+the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
+With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
+
 `ACCESS_KEY_ENCRYPTION_KEY` encrypts the exchange secrets users store with their access keys
 (AES-256-GCM): the database holds only the encrypted form, and no response returns the secret.
 It must be the base64 of 32 random bytes. Make one with:
@@ -226,8 +230,10 @@ In all these cases a new key is not saved, and a sync fetches and saves no order
 Each mode goes by the time an order was closed, and skips the orders that are already stored:
 
 - **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
-  sync, and to repair gaps. It takes long on a large account: about 6 seconds for every 50 orders
-  after the first pages, and the request stays open until it ends.
+  sync, and to repair gaps. The app asks for the orders 50 at a time, with no wait in between. If
+  Kraken refuses a request because too many were made, the app waits about 9 seconds, tries again,
+  and goes on at about 6 seconds for every 50 orders until the sync ends. So a large account can
+  still take long.
 - **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
   now. If there is none, it fetches everything. It does not fill older gaps, which you can have
   after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
@@ -242,8 +248,8 @@ Each mode goes by the time an order was closed, and skips the orders that are al
 you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
 
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
-is left out. The answer lists it under `notSaved` with its id and the reason, and the server's log
-does too. It is not remembered, so every sync that covers its period lists it again. Each one is a
+is left out. The state of the sync (see below) lists it under `notSaved` with its id and the
+reason, and the server's log names it too. It is not remembered, so every sync that covers its period lists it again. Each one is a
 kind of order that the app does not handle yet, and worth looking into.
 
 An order that was filled can be left out too, so a real trade can be missing from your history:
@@ -260,31 +266,65 @@ Kraken gives the price of a trailing order as an offset from the market, which i
 the price. Such an order is stored with the average price it was filled at, and one with no fill
 is left out.
 
-`POST /order/sync` answers 201 with the orders it saved, skipped (already stored) and did not save:
+`POST /order/sync` checks the request and the key, then answers 202 with the id of a job. It does
+not wait for the orders, which are fetched and saved in the background:
+
+```json
+{ "jobId": 12 }
+```
+
+`GET /order/sync/12` gives the state of that job:
 
 ```json
 {
-  "saved": { "orders": ["OQCLML-BW3P3-BUCMWZ"], "count": 1 },
-  "skipped": { "orders": [], "count": 0 },
-  "notSaved": {
-    "orders": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
-    "count": 1
-  }
+  "jobId": 12,
+  "state": "DONE",
+  "startedAt": "2026-12-26T10:00:00.000Z",
+  "endedAt": "2026-12-26T10:00:09.000Z",
+  "pagesRead": 3,
+  "savedCount": 120,
+  "skippedCount": 4,
+  "notSaved": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
+  "message": null
 }
 ```
 
-If it fails, the answer is one of these:
+- **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, together
+  with `DONE`, or none if it fails.
+- **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
+- **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
+- **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
+  they were already stored. Both are 0, and `notSaved` is empty, until the sync is `DONE`.
+- **`message`:** why the sync failed; `null` if it did not.
+
+A job of another user, or one that does not exist, answers 404.
+
+If a sync cannot start, `POST /order/sync` answers one of these, and makes no job:
 
 - **400:** the sync mode or a date is wrong. The message says which.
 - **401:** you are not signed in, or the access key is not one of yours.
-- **403 or 502:** as above, from the check before the sync or from the sync itself. Trying again
-  can help after a 502, but not after a 403 until you change the key.
-- **503, "The exchange is refusing requests because too many were made. Wait a few minutes, then
-  try again.":** the exchange's rate limit was reached. While it reads your orders, the app
-  waits and tries again a few times before it answers this; while it loads the exchange's list of
-  markets, it does not. If it keeps happening, check that no other program uses this key.
+- **403 or 502:** as above, from the check of the key. Trying again can help after a 502, but not
+  after a 403 until you change the key.
+- **409, "A sync of this access key is already running.":** each key has one sync at a time. The
+  answer gives the id of the running job as `jobId`.
 - **500:** something else went wrong, and the server's log says what failed. If the message says that
   the secret of the access key cannot be read, delete the key and add it again.
+
+If a sync fails after the 202, its job is `FAILED` with one of these messages:
+
+- **A message of the 403 or 502 above:** the exchange refused the key during the sync, or could not
+  be reached.
+- **"The exchange is refusing requests because too many were made. Wait a few minutes, then try
+  again.":** the exchange's rate limit was reached. While it reads your orders, the app
+  waits and tries again a few times before it gives up; while it loads the exchange's list of
+  markets, it does not. If it keeps happening, check that no other program uses this key.
+- **"This sync did not finish, and saved no orders. Start it again.":** the job was `RUNNING`, but
+  had read no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped during the sync, the
+  sync hung, or the database failed. The app looks for such a job when you sync its key again, so
+  the new sync starts at once, and when you ask for its state. It also looks for all of them once,
+  `ORDER_SYNC_TIMEOUT` after the API starts. `endedAt` is the time it was found. If the sync goes
+  on after all, it saves nothing. The command-line entry (`cli:start`) does not look for them.
+- **"Internal server error":** something else went wrong, and the server's log says what failed.
 
 Every request the app may make to an exchange is on a list in
 [`allowed-calls.ts`](apps/api/src/lib/exchange/allowed-calls.ts). Any other request is stopped
@@ -413,7 +453,7 @@ $ pnpm --filter api run test:e2e:run
 
 The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
-**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key and order. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order and sync job. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
 Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 

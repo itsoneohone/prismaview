@@ -21,6 +21,8 @@ model User {
   order        Order[]
   userSettings UserSetting[]
 
+  orderSyncJob OrderSyncJob[]
+
   @@map("user")
 }
 
@@ -57,6 +59,8 @@ model AccessKey {
   userId Int
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   order  Order[]
+
+  orderSyncJob OrderSyncJob[]
 
   @@map("access_key")
 }
@@ -147,4 +151,38 @@ enum OrderTypeEnum {
 enum OrderSideEnum {
   BUY
   SELL
+}
+
+// One run of the order sync, which goes on after its request is answered.
+// A unique index allows one RUNNING job per access key. Prisma cannot express it without a preview
+// feature, so it is only in the migration (20261226100000_order_sync_job)
+model OrderSyncJob {
+  id           Int                   @id @default(autoincrement())
+  state        OrderSyncJobStateEnum @default(RUNNING)
+  startedAt    DateTime              @default(now()) @db.Timestamptz()
+  // Moves with each page read. A RUNNING job whose value is too old is dead
+  updatedAt    DateTime              @updatedAt @db.Timestamptz()
+  // null while the job runs
+  endedAt      DateTime?             @db.Timestamptz()
+  pagesRead    Int                   @default(0)
+  savedCount   Int                   @default(0)
+  skippedCount Int                   @default(0)
+  // The orders left out, as a list of { orderId, reason }
+  notSaved     Json                  @default("[]")
+  // Why the job failed, never in the exchange's words
+  message      String?               @db.Text
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  accessKeyId Int
+  accessKey   AccessKey @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
+
+  @@map("order_sync_job")
+}
+
+enum OrderSyncJobStateEnum {
+  RUNNING
+  DONE
+  FAILED
 }
