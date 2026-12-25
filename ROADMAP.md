@@ -571,8 +571,8 @@ its docs give it (see Check); none of this was run against Kraken.
 
       Done 2026-12-25. An ALL sync (start 0) of a real key read 13 pages by cursor and saved
       616 orders. A RANGE sync of November 2026 worked too. Each page after the first ones took
-      about 6 seconds, the pace set for a Starter key (see "Kraken's real rate-limit numbers"
-      under Ideas).
+      about 6 seconds, the pace set for a Starter key (see "Profit and loss"
+      under Build).
 - [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
       `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
       ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
@@ -643,6 +643,88 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 
 ## Build
 
+### Profit and loss (from December 2026)
+
+The goal: show each user the profit or loss on what they sold, on what they still hold, and the
+income from rewards. That needs every trade, deposit, withdrawal and reward, not only orders.
+These items come first; the next ones are added here when these are done. The two marked
+"schema" both change `schema.prisma`, so the second to merge has to follow the first.
+
+- [ ] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
+      A long sync can outlast the timeout of a client or a proxy, and the user then sees a
+      failure and no result although the sync goes on. Two syncs of one key at the same time
+      also share the exchange's rate limit, so each can push the other over it.
+
+      It runs inside the API's own process, with a row in the database for its state: no queue,
+      no way to cancel it, no list of past syncs. A sync that a restart cuts short is started
+      again by the user; nothing is half-saved, as a sync saves everything or nothing.
+
+      Done when:
+      - `POST /order/sync` makes the checks it makes today (the body, the key's owner, the key at
+        the exchange), with the same answers when one fails, then answers 202 with
+        `{ "jobId": … }` and does not wait for the orders;
+      - `GET /order/sync/:jobId` gives the state (`RUNNING`, `DONE` or `FAILED`), when it started
+        and ended, the pages read so far, how many orders were saved and skipped, and the
+        orders not saved, each with its reason;
+      - a job of another user, or one that does not exist, answers 404;
+      - a second sync of a key whose sync is running answers 409 with the running job's id, before
+        any call to the exchange; of two requests at the same moment, one starts;
+      - a sync that fails ends as `FAILED` with the message that the request would have answered
+        until now. It never holds the exchange's own text, and no failure stops the app;
+      - when the API starts, a job still `RUNNING` becomes `FAILED`, with a message to start it
+        again. The command-line entry does not do this;
+      - unit tests cover each point above, an end-to-end test covers a sync from 202 to `DONE`
+        with the exchange stubbed, and `README.md` describes the new answers.
+- [ ] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
+      seconds between pages, because it assumes the slowest tier (Starter) and that a page
+      costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
+      (measured 2026-12-25), more than the published limits allow. The trades and the ledger,
+      which come later, will need the same pacing.
+
+      Done when:
+      - `KrakenPacer` paces any private history call, each at its own cost in
+        `KRAKEN_CALL_COSTS`, not only `ClosedOrders`;
+      - it does not wait before a call until Kraken refuses one for its rate limit; after that it
+        keeps to the Starter pace for the rest of the sync;
+      - the limits on retries stay: 2 for a page, 4 for a sync;
+      - no call is added to `KRAKEN_CALLS`: that list holds only calls the app makes;
+      - unit tests cover a sync with no refusal and no wait, one that slows down after a refusal,
+        and retries that run out; `README.md` gives the new speed.
+- [ ] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
+      and loss: an order can be filled by several trades, and deposits, withdrawals and rewards
+      are not orders. This item makes the tables; nothing fills them yet.
+
+      Done when:
+      - **`Trade`** holds the user, the access key and the exchange (both empty for a trade entered
+        by hand), the exchange's trade id (one we make for a trade entered by hand) and order id
+        (may be empty), the symbol, base and quote, the side, price, amount and cost, the fee and
+        its coin, the time, the source (the exchange's trades, its ledger, or by hand), a link to
+        a trade it may duplicate, and the raw answer. It is unique per user, exchange, symbol
+        and trade id;
+      - **`Transfer`** holds the user, the access key, the exchange and its id for the movement, the
+        kind (deposit, withdrawal, reward, internal or other), the coin and the exchange's own
+        name for it, the amount and fee, the time, the transaction id if there is one, the cost
+        as corrected by the user, a link to the matching transfer, and the raw answer. It is
+        unique per user, exchange, kind and id. No wallet address is stored, in the raw
+        answer either;
+      - **`FxRate`** holds one rate to USD per currency, day and source;
+      - amounts and prices in the new tables and in `Price` are `Decimal(36,18)`, and their coin
+        names and symbols are long enough for names such as `1MBABYDOGE`;
+      - **`Order`** gets the exchange, filled for stored orders from their access key and empty for
+        those entered by hand. An exchange's order id is unique per user and exchange, and the
+        sync looks for stored orders the same way. Two orders entered by hand with the same
+        order id are still refused; any number without one are fine;
+      - deleting an access key's row leaves its orders, trades and transfers, without the key.
+        Deleting a user still deletes them all;
+      - **`Price`** gets the length of its candle, part of its unique key. Stored prices become
+        1-minute ones, and the price command still stores 1-minute candles;
+      - the migration is tested on a database that holds orders and prices, which are all still
+        there after it, and `prisma migrate diff` finds no difference between the migrations
+        and the schema;
+      - the data model in `.claude/docs/architecture.md` is updated.
+
+### Other exchanges and the interface
+
 - [ ] **Binance order sync.** `BinanceExchange.syncOrders` throws "Implementation missing".
       Open question first: Binance's `allOrders` and `myTrades` need a symbol on every call,
       so a sync must know which markets the user traded. Decide how (every market with the
@@ -655,8 +737,8 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
       - unit tests with ccxt mocked cover paging and a market with no orders.
 - [ ] **Bitstamp order sync.** `BitstampExchange` has no `syncOrders`. ccxt has no order
       history for Bitstamp (`fetchOrders` and `fetchClosedOrders` are undefined); it has the
-      user's trades (`fetchMyTrades`, through `user_transactions`). Open question first: store
-      Bitstamp trades as orders, or add trades to the model.
+      user's trades (`fetchMyTrades`, through `user_transactions`). Decided: the trades are
+      stored as trades (see "Profit and loss") and the orders are rebuilt from them.
 
       Done when:
       - `POST /order/sync` with a Bitstamp key saves the user's history, as decided;
@@ -675,15 +757,14 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
         can take up to 1 minute for Kraken and 2.5 minutes for Bitstamp. The screen must show
         that the check is running, say it can take up to half a minute, and stop a second
         click.
-      - **A sync is slower still.** The same key check runs before every sync. Then the
-        orders are fetched: a Kraken Starter key needs about 40 seconds for 500 orders and
-        about 5 minutes for 2,500. Today all of this happens inside one HTTP request.
+      - **A sync is slower still.** The same key check runs before every sync, inside the
+        request. The orders are then fetched in the background (see "Profit and loss"): at
+        Kraken's slowest pace that is about 40 seconds for 500 orders and about 5 minutes for
+        2,500. The screen shows the state of the job.
       - **Timeouts.** The API sets none, so the limit is whatever sits in front of it. A proxy
         or load balancer often stops a request after 60 seconds, and the interface's own HTTP
-        client has a timeout too. Either set both to at least 3 minutes, or (better) run the
-        key check and the sync as background jobs: the API answers at once, and the interface
-        asks for progress or receives it over the socket.io connection the app already has.
-        Deciding this is part of the plan; it changes the API too.
+        client has a timeout too. Either set both to at least 3 minutes, or run the key check
+        as a background job too. Deciding this is part of the plan; it changes the API too.
       - **Errors the user can act on.** 403 means the key or one of its permissions is wrong:
         show the API's message, which names the permissions to change and points to the
         README section "Exchange key permissions". 502 means the exchange could not be
@@ -695,8 +776,8 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
       Done when:
       - a written plan in the repository covers the users, the screens, the framework and
         where the code lives, sign-in, and each point above;
-      - the plan says whether the key check and the sync move to background jobs, and lists
-        the API changes that needs;
+      - the plan says whether the key check moves to a background job, how the interface
+        follows a job's progress, and the API changes that needs;
       - the plan is turned into Build items in this file, each with a "Done when" list.
 
 ## Ideas
@@ -706,18 +787,3 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 - **Kraken's withdrawal calls are deprecated.** `WithdrawStatus` "will remain active but will
   no longer receive updates"; Kraken points to its Funding (Beta) API. Move the check when
   that API is out of beta.
-- **The order sync runs inside the HTTP request.** A long sync can outlast a client or proxy
-  timeout, and the user then sees a failure and no result although the sync may go on.
-- **Two syncs of one key at the same time share Kraken's rate-limit counter,** so each can
-  push the other over the limit.
-- **Kraken's real rate-limit numbers.** The sync waits about 6 seconds between pages, as it
-  assumes the slowest tier (Starter) and that a page costs 2 points; Kraken's guide does not
-  give the cost of `ClosedOrders`. The costs are in `KRAKEN_CALL_COSTS` (`kraken-pacer.ts`).
-  - Measure the cost once by hand: it is the same for every key. If it is 1, every sync
-    pages twice as fast.
-  - Let the sync find its own pace: start at the Starter pace, go faster while Kraken
-    accepts the calls, slow down after a refusal (the retry is already there). A key of a
-    higher tier then syncs faster, and nothing has to be stored. Considered and not chosen:
-    measuring each key's tier when it is added. It means going over the limit on purpose,
-    makes adding a key slower, leaves the counter full for the first sync, and the stored
-    tier goes stale when the account's tier changes.
