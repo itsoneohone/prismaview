@@ -765,6 +765,51 @@ second to merge is brought up to date with the first and its tests are run again
       - the data model in `.claude/docs/architecture.md` is updated.
 
       Done 2026-12-25: tried on a database with 29 orders and 24 prices, all kept unchanged.
+- [ ] **Kraken key check from the key's own list of permissions.** Profit and loss needs the ledger
+      (deposits, withdrawals and rewards), but today's check refuses a key with "Query ledger
+      entries". It also tests only some permissions, by making calls that Kraken must deny. Kraken's
+      `GetApiKeyInfo` needs no permission and lists the names of those that are on. Tried with a real
+      key on 2026-12-25: the list follows a change to the key at once.
+
+      The promise to users becomes: the app reads your history (trades, deposits, withdrawals and
+      rewards), and a key that can trade, withdraw or move funds is refused.
+
+      | Name in the list | In Kraken's words | Rule |
+      | --- | --- | --- |
+      | `query-closed-trades` | Query closed orders & trades | must be on |
+      | `query-ledger` | Query ledger entries | may be on |
+      | `query-open-trades` | Query open orders & trades | may be on |
+      | `export-data` | Export data | may be on |
+      | `create-ws-token` | WebSocket interface | may be on |
+      | `query-funds` | Query Funds | refused |
+      | `add-funds` | Deposit | refused |
+      | `withdraw-funds` | Withdraw | refused |
+      | `earn-funds` | Earn | refused |
+      | `modify-trades` | Create & modify orders | refused |
+      | `close-trades` | Cancel & close orders | refused |
+      | `add-withdraw-address` | Add withdrawal addresses | refused |
+      | `update-withdraw-address` | Update withdrawal addresses | refused |
+      | any other name | the name itself | refused |
+
+      Done when:
+      - the check makes two calls: `ClosedOrders`, as today, which proves that the key works, then
+        `GetApiKeyInfo`. The four calls that had to be denied are gone, and `KRAKEN_CALLS` and
+        `KRAKEN_CALL_COSTS` hold only the calls that the app still makes;
+      - the rules are those of the table, for a new key and before each sync. A 403 names every
+        permission to turn off, in Kraken's words;
+      - no answer to `GetApiKeyInfo`, or one without a list of names, answers 502 as an exchange
+        that cannot be reached: the key is not saved, and a sync fetches nothing. The app never
+        falls back on accepting the key;
+      - a key without "Query ledger entries" is accepted and its orders sync. The ledger is needed
+        only for profit and loss, which will ask for it;
+      - nothing else in the answer (the key, its name, the IBAN, the IP allow-list) is stored,
+        logged or sent to the user;
+      - the Binance and Bitstamp checks give the same results as before;
+      - unit tests cover every row of the table, several refused names at once, an unknown name, an
+        empty list and an answer that makes no sense;
+      - `README.md` gives the new promise and permissions, and says that a key stored earlier can be
+        refused at its next sync, because Deposit, Earn and the withdrawal addresses were not tested
+        before. This file's "Ideas" and "Exchange keys" are brought in line.
 
 ### Other exchanges and the interface
 
