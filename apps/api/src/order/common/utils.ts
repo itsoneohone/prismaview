@@ -88,3 +88,17 @@ export function toOrderType(ccxtType: unknown): OrderTypeEnum | null {
 export function toOrderSide(ccxtSide: unknown): OrderSideEnum | null {
   return toEnumValue(OrderSideEnum, ccxtSide);
 }
+
+/**
+ * The end of a sync's period, from the date the user sent. A date without a time ("2024-02-01")
+ * means the end of that day, UTC, so that the whole day is included. A date with a time is taken
+ * as given.
+ */
+export function toSyncEndDate(value: string): Date {
+  const date = new Date(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    // A UTC day always has the same length
+    return new Date(date.getTime() + 24 * 60 * 60 * 1000 - 1);
+  }
+  return date;
+}

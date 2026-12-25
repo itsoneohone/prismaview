@@ -1206,6 +1206,34 @@ describe('App e2e', () => {
         expect(startDate).toEqual(new Date('2024-01-01'));
         expect(endDate).toEqual(new Date('2024-02-01T12:00:00.000Z'));
       });
+
+      it('passes a RANGE end date without a time as the end of that day', async () => {
+        const userId: number = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+        const key = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{accessToken}')
+          .withBody({
+            accessKeyId: String(key.id),
+            syncMode: SyncMode.RANGE,
+            startDate: '2024-01-01',
+            endDate: '2024-02-01',
+          })
+          .expectStatus(HttpStatus.CREATED);
+
+        const [, , , startDate, endDate] = syncOrdersSpy.mock.calls.at(-1);
+        expect(startDate).toEqual(new Date('2024-01-01T00:00:00.000Z'));
+        expect(endDate).toEqual(new Date('2024-02-01T23:59:59.999Z'));
+      });
     });
 
     // An exchange order id is unique per user, not across users: the sync of

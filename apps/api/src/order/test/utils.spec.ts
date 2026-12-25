@@ -3,6 +3,7 @@ import {
   getTickerSymbols,
   calculateOrderAmounts,
   toOrderStatus,
+  toSyncEndDate,
 } from 'src/order/common/utils';
 import { OrderStatusEnum } from '@/generated/prisma/client';
 
@@ -107,4 +108,19 @@ describe('toOrderStatus()', () => {
   ])('answers null for a ccxt status with no match (%s)', (ccxtStatus) => {
     expect(toOrderStatus(ccxtStatus)).toBeNull();
   });
+});
+
+describe('toSyncEndDate()', () => {
+  it('should make a date without a time the last millisecond of that day, UTC', () => {
+    expect(toSyncEndDate('2024-02-01')).toEqual(
+      new Date('2024-02-01T23:59:59.999Z'),
+    );
+  });
+
+  it.each(['2024-02-01T12:00:00.000Z', '2024-02-01T00:00:00Z'])(
+    'should take a date with a time as given: %s',
+    (value) => {
+      expect(toSyncEndDate(value)).toEqual(new Date(value));
+    },
+  );
 });

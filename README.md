@@ -216,8 +216,8 @@ Each mode goes by the time an order was closed, and skips the orders that are al
   date is in the future, correct it first, so that it is no longer in the future. `ALL` leaves the
   date of a stored order as it is, and while that date is in the future, `RECENT` finds nothing.
 - **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
-  that period but closed after it is not included. A date without a time means midnight UTC at the
-  start of that day, so to include the whole of the last day, give the day after it as `endDate`.
+  that period but closed after it is not included. A date without a time means a whole day, UTC:
+  `startDate` from the start of that day, `endDate` to the end of it.
 
 `ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
 you have deleted, if it was closed in the period fetched. `ALL` brings back every one.

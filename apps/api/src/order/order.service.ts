@@ -234,8 +234,9 @@ export class OrderService {
     } else if (syncMode === SyncMode.RANGE) {
       // The orders closed within the user's dates, which are taken as given: an end in the
       // future and a start equal to the end are fine.
-      // Limits: an order opened in the range and closed after it is not included. A date
-      // without a time means midnight UTC at the start of that day.
+      // Limits: an order opened in the range and closed after it is not included. A start date
+      // without a time means midnight UTC at the start of that day; an end date without one is
+      // made the end of that day by the controller (see `toSyncEndDate`).
       startDateObj = new Date(startDate);
       endDateObj = new Date(endDate);
 

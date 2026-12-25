@@ -18,6 +18,7 @@ import { GetUserFromJwt } from 'src/auth/decorators';
 import { PaginateDto } from 'src/shared/dto';
 import { CreateOrderDto, SyncOrdersDto, UpdateOrderDto } from 'src/order/dto';
 import { OrderService } from 'src/order/order.service';
+import { toSyncEndDate } from 'src/order/common/utils';
 import { SerializedUser } from '@user/types';
 
 @Controller('order')
@@ -74,7 +75,7 @@ export class OrderController {
       accessKey,
       dto.syncMode,
       dto.startDate ? new Date(dto.startDate) : undefined,
-      dto.endDate ? new Date(dto.endDate) : undefined,
+      dto.endDate ? toSyncEndDate(dto.endDate) : undefined,
     );
   }
 }
