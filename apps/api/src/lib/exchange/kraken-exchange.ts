@@ -1,27 +1,97 @@
 import { ExchangeNameEnum } from '@/generated/prisma/client';
-import { ExchangeError, ExchangeNotAvailable, kraken } from 'ccxt';
-import { EMPTY, catchError, delay, expand, from, reduce, tap } from 'rxjs';
+import {
+  ExchangeError,
+  ExchangeNotAvailable,
+  kraken,
+  Market,
+  Order,
+} from 'ccxt';
+import { defer, Observable } from 'rxjs';
 import {
   KRAKEN_CALLS,
   KRAKEN_IMPOSSIBLE_ORDER_ID,
 } from 'src/lib/exchange/allowed-calls';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
-import { BaseExchange } from 'src/lib/exchange/exchange.base';
+import { BaseExchange, UnreadableOrder } from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
 import {
+  describeError,
   KeyCheckResult,
   runKeyCheck,
   withExchangeAnswer,
+  withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
+import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
+import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
 
-const GuardedKraken = guardClient(kraken, KRAKEN_CALLS);
+/** The period of a sync, as `ClosedOrders` takes it */
+interface ClosedOrdersWindow {
+  start: number;
+  end: number;
+  closetime: 'close';
+}
+
+/**
+ * Give the parameters that make Kraken return every order closed from one time to another, both
+ * included.
+ *
+ * - `closetime: 'close'` compares only the close time: start < closetm <= end. The default,
+ *   `both`, also wants the order opened after `start`, so it leaves out an order that was opened
+ *   before the period and closed in it.
+ * - Whole seconds are sent, as Kraken's docs do not say how it compares fractions. Both are
+ *   rounded outwards, so the period can be up to a second longer at each end, never shorter.
+ * - `start` is one second less, as Kraken leaves out the start itself. It is never below 0.
+ * - `start` is never after `end`. It would be if a stored order, where a RECENT sync starts, was
+ *   given a date in the future.
+ */
+const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
+  const end = Math.max(0, Math.ceil(to.getTime() / 1000));
+  const start = Math.max(0, Math.floor(from.getTime() / 1000) - 1);
+  return { start: Math.min(start, end), end, closetime: 'close' };
+};
+
+/**
+ * When the orders of a page were closed, for the log: ", closed <first> to <last>", or nothing
+ * for a page without a close time. ccxt puts Kraken's `closetm` in `lastUpdateTimestamp`.
+ */
+const closedBetween = (orders: (Order | UnreadableOrder)[]): string => {
+  const times = orders
+    .map((order) =>
+      'lastUpdateTimestamp' in order ? order.lastUpdateTimestamp : undefined,
+    )
+    .filter((time): time is number => typeof time === 'number');
+  if (times.length === 0) {
+    return '';
+  }
+  const when = (time: number) => new Date(time).toISOString();
+  return `, closed ${when(Math.min(...times))} to ${when(Math.max(...times))}`;
+};
+
+class GuardedKraken extends guardClient(kraken, KRAKEN_CALLS) {
+  /**
+   * Find the market of an order. For a pair that is not in Kraken's list, ccxt gives a market
+   * with the pair's name as the symbol and no currencies, so those are worked out here if the
+   * name leaves no doubt (see `resolveUnlistedPair`).
+   */
+  resolveMarketByAltnameOrId(
+    ...args: Parameters<kraken['resolveMarketByAltnameOrId']>
+  ): Market {
+    const market = super.resolveMarketByAltnameOrId(...args);
+    const [pair] = args;
+    if (pair === undefined || market?.base !== undefined) {
+      return market;
+    }
+    return resolveUnlistedPair(this, pair) ?? market;
+  }
+}
 
 export class KrakenExchange extends BaseExchange {
   declare public readonly exchange: kraken;
   declare public readonly rateLimit: number;
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
+  public readonly tradesPermission = 'Query closed orders & trades';
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.KRAKEN;
@@ -61,15 +131,11 @@ export class KrakenExchange extends BaseExchange {
           // No window: Kraken answers "EGeneral:Invalid arguments" to one in 2010, before it
           // existed (seen with a real key, December 2026). Without one it sends the latest 50
           // closed orders at most, for the same cost
-          const response = await this.exchange.privatePostClosedOrders();
-          this.throwIfRefused(response);
-          // Kraken sends an empty object when there are no orders
-          const closed = response.result?.closed;
-          if (!this.exchange.isDictionary(closed)) {
-            throw new ExchangeNotAvailable('The answer holds no closed orders');
-          }
+          this.closedOrdersResultOf(
+            await this.exchange.privatePostClosedOrders(),
+          );
         },
-        permission: 'Query closed orders & trades',
+        permission: this.tradesPermission,
       },
       mustFail: [
         {
@@ -148,91 +214,198 @@ export class KrakenExchange extends BaseExchange {
     }
   }
 
-  private _fetchClosedOrders(
-    startDateObj: Date,
-    endDateObj: Date,
-    ofs: number,
-  ) {
-    this.logger.log(
-      `Fetching orders: startDate ${startDateObj.toISOString()} (${
-        startDateObj.getTime() / 1000
-      }), endDate ${endDateObj.toISOString()} (${
-        endDateObj.getTime() / 1000
-      }), offset ${ofs}`,
-    );
-    const symbol = undefined;
-    const since = undefined;
-    const limit = undefined;
-    // See API endpoint details here: https://docs.kraken.com/rest/#tag/Account-Data/operation/getClosedOrders
-    return this.exchange.fetchClosedOrders(symbol, since, limit, {
-      trades: true,
-      start: startDateObj.getTime() / 1000,
-      end: endDateObj.getTime() / 1000,
-      ofs,
-    });
+  /**
+   * Give the result of a Kraken answer, or throw if it is an error (see `throwIfRefused`) or
+   * holds no result.
+   */
+  private resultOf(response: { error?: unknown; result?: any }) {
+    this.throwIfRefused(response);
+    if (!this.exchange.isDictionary(response.result)) {
+      throw new ExchangeNotAvailable('The answer holds no result');
+    }
+    return response.result;
+  }
+
+  /** Give the result of a `ClosedOrders` answer. Its `closed` is empty if there are no orders */
+  private closedOrdersResultOf(response: { error?: unknown; result?: any }) {
+    const result = this.resultOf(response);
+    if (!this.exchange.isDictionary(result.closed)) {
+      throw new ExchangeNotAvailable('The answer holds no closed orders');
+    }
+    return result;
   }
 
   /**
-   * Sync the orders of a user with his exchange account
+   * Load the markets, which ccxt's parser needs to name an order's symbol. Unlike
+   * `BaseExchange.loadMarkets`, this throws if it fails.
    *
-   *
+   * ccxt keeps the answers to itself, and makes an empty list of an answer with an error or
+   * without a result. So each answer is checked on its way to ccxt.
    */
-  syncOrders(startDateObj: Date, endDateObj: Date) {
-    // Default kraken API page size
-    const pageSize = 50;
+  private async loadMarketsOrThrow() {
+    const { exchange } = this;
+    const { fetch } = exchange;
+    exchange.fetch = async (...args: Parameters<kraken['fetch']>) => {
+      const response = await fetch.apply(exchange, args);
+      this.resultOf(response);
+      return response;
+    };
+    try {
+      await exchange.loadMarkets();
+    } finally {
+      exchange.fetch = fetch;
+    }
+  }
 
-    this.logger.log(
-      `[START] Sync orders from "${this.name}" using key #${this.accessKeyId}`,
-    );
+  /**
+   * Parse the orders of one page, oldest first, as ccxt's `parseOrders` gives them. That one
+   * fails on the whole page if it cannot read one order, such as one with the price "#5.0". Here
+   * such an order is given after the others as an `UnreadableOrder`, with the reason, and
+   * `OrderService` answers it as not saved, like one that cannot be stored.
+   *
+   * Only a SyntaxError means that. ccxt's parser does its sums with `BigInt`, which throws one
+   * for a text that is not a number, such as a price or an amount; nothing else that runs here
+   * is known to throw one. Any other error, such as a TypeError, can be a fault in the code, for
+   * which every order would be left out as if there were none. So it fails the sync.
+   */
+  private parsePage(rawOrders: { id: string }[]): (Order | UnreadableOrder)[] {
+    const orders: Order[] = [];
+    const unreadable: UnreadableOrder[] = [];
+    for (const rawOrder of rawOrders) {
+      try {
+        orders.push(this.exchange.parseOrder(rawOrder));
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
+        // Not the text of the error, which can quote the order. OrderService logs it
+        unreadable.push({
+          id: rawOrder.id,
+          unreadable: `ccxt cannot parse it (${describeError(error).description})`,
+        });
+      }
+    }
+    return [...this.exchange.sortBy(orders, 'timestamp'), ...unreadable];
+  }
 
-    let page = 1;
-    let ofs = 0;
-    // Request the first page
-    const paginationObs = from(
-      this._fetchClosedOrders(startDateObj, endDateObj, ofs),
-    )
-      .pipe(
-        tap(() => {
-          this.logger.log(`Fetched page: ${page}, ofs: ${ofs}`);
-          this.logger.log(`Sleeping for ${this.rateLimit / 1000}secs...`);
-        }),
-        // Delay the next request to respect the exchange rate limits
-        delay(this.rateLimit),
-        // Use expand to recursively request the next pages
-        expand((res) => {
-          if (res.length < pageSize) {
-            return EMPTY;
-          }
+  /**
+   * Read one page of closed orders: one request, with no waiting (see `KrakenPacer`).
+   *
+   * @param window The same for every page of a sync
+   * @param cursor The `nextCursor` of the page before; none for the first page
+   * @returns The orders as ccxt's `fetchClosedOrders` gives them, those that it cannot parse
+   * as `UnreadableOrder` (see `parsePage`), and no `nextCursor` if this is the last page
+   */
+  private async readClosedOrdersPage(
+    window: ClosedOrdersWindow,
+    cursor?: string,
+  ): Promise<{ orders: (Order | UnreadableOrder)[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-closed-orders
+    const response = await this.exchange.privatePostClosedOrders({
+      trades: true,
+      ...window,
+      with_cursor: true,
+      ...(cursor && { cursor }),
+    });
+    const { closed, cursor: cursors } = this.closedOrdersResultOf(response);
 
-          // Adjust pagination params to fetch the next page
-          page += 1;
-          ofs += res.length;
+    const nextCursor = cursors?.next ?? '';
+    if (typeof nextCursor !== 'string') {
+      // Not the last page, so ending here would leave orders out
+      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
+    }
+    const rawOrders = Object.entries<object>(closed).map(([id, order]) => ({
+      id,
+      ...order,
+    }));
+    return {
+      orders: this.parsePage(rawOrders),
+      nextCursor: nextCursor || undefined,
+    };
+  }
 
-          return from(
-            // Use ofset pagination for a given date window
-            this._fetchClosedOrders(startDateObj, endDateObj, ofs),
-          ).pipe(
-            tap(() => {
-              this.logger.log(`Fetched page: ${page}, ofs: ${ofs}`);
-              this.logger.log(`Sleeping for ${this.rateLimit / 1000}secs...`);
-            }),
-            delay(this.rateLimit),
-          );
-        }),
-        reduce((allOrders, orderPage) => allOrders.concat(orderPage), []),
-        tap(() => {
-          this.logger.log(
-            `[END] Sync orders from "${this.name}" using key #${this.accessKeyId}`,
-          );
-        }),
-      )
-      .pipe(
-        catchError((error: any) => {
-          this.logger.error(error);
-          throw new Error(`An ${error.name} error occurred (${error})`);
-        }),
+  /** Read every page of closed orders. If one fails, all fail: a part is never returned */
+  private async readClosedOrders(
+    startDateObj: Date,
+    endDateObj: Date,
+    pacer: KrakenPacer,
+  ) {
+    const window = closedOrdersWindow(startDateObj, endDateObj);
+    const orders: (Order | UnreadableOrder)[] = [];
+    const usedCursors = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+
+    do {
+      const page = await pacer.call(() =>
+        this.readClosedOrdersPage(window, cursor),
       );
+      pages += 1;
+      this.logger.log(
+        `Fetched page ${pages}: ${page.orders.length} orders${closedBetween(page.orders)}`,
+      );
+      orders.push(...page.orders);
 
-    return paginationObs;
+      cursor = page.nextCursor;
+      if (usedCursors.has(cursor)) {
+        throw new ExchangeNotAvailable('The answer repeats a cursor');
+      }
+      usedCursors.add(cursor);
+    } while (cursor);
+
+    return orders;
+  }
+
+  /**
+   * Run a sync without ccxt's own throttle, which would add its wait to that of `KrakenPacer`.
+   * It is put back as it was at the end, for the key check and the price calls.
+   */
+  private async withoutThrottle<T>(sync: () => Promise<T>): Promise<T> {
+    const { exchange } = this;
+    const { enableRateLimit } = exchange;
+    exchange.enableRateLimit = false;
+    try {
+      return await sync();
+    } finally {
+      exchange.enableRateLimit = enableRateLimit;
+    }
+  }
+
+  /**
+   * Fetch the orders of a user that were closed in a window of time (see `closedOrdersWindow`),
+   * all of them or none: a failure of a request fails the sync, with ccxt's own error. An order
+   * that ccxt cannot parse is given as an `UnreadableOrder` (see `parsePage`). Only a
+   * page that Kraken refuses for its rate limit is asked for again, a limited number of times
+   * (see `KrakenPacer`). The pacing makes a long window slow: about 6 seconds per page of 50
+   * orders after the first pages.
+   *
+   * The requests are made when the Observable is subscribed to. The markets and every page are
+   * read with the strict handling of the key check (see `withStrictAnswers`).
+   */
+  syncOrders(startDateObj: Date, endDateObj: Date): Observable<any> {
+    return defer(async () => {
+      const sync = `Sync orders from "${this.name}" using key #${this.accessKeyId}`;
+      this.logger.log(
+        `[START] ${sync}: startDate ${startDateObj.toISOString()}, endDate ${endDateObj.toISOString()}`,
+      );
+      try {
+        const pacer = new KrakenPacer();
+        const orders = await this.withoutThrottle(() =>
+          withStrictAnswers(this.exchange, async () => {
+            // Public calls, which do not count for the key
+            await this.loadMarketsOrThrow();
+            return this.readClosedOrders(startDateObj, endDateObj, pacer);
+          }),
+        );
+        this.logger.log(`[END] ${sync}`);
+        return orders;
+      } catch (error) {
+        // Never the error itself: it may carry what was sent or answered
+        this.logger.error(
+          `[FAILED] ${sync}: ${describeError(error).description}`,
+        );
+        throw error;
+      }
+    });
   }
 }

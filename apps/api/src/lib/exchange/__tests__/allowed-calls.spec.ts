@@ -430,7 +430,6 @@ describe('Allowed calls', () => {
 
     it('should fetch the closed orders of Kraken', async () => {
       const client = createClient(KRAKEN) as KrakenExchange;
-      Object.assign(client, { rateLimit: 0 });
 
       const orders = await lastValueFrom(
         client.syncOrders(new Date(0), new Date()),
@@ -854,7 +853,7 @@ describe('Allowed calls', () => {
       const client = createClient(KRAKEN) as KrakenExchange;
       const exchange: any = client.exchange;
       jest
-        .spyOn(exchange, 'fetchClosedOrders')
+        .spyOn(exchange, 'privatePostClosedOrders')
         .mockImplementation(() => exchange.privatePostTradesHistory());
 
       const error = await errorOf(() =>
@@ -862,9 +861,15 @@ describe('Allowed calls', () => {
       );
 
       expect(error).not.toBeInstanceOf(HttpException);
-      expect(error.message).toContain('CallNotAllowedError');
-      expect(errorSpy).toHaveBeenCalled();
-      expect(sent).toEqual([]);
+      expect(error).toBeInstanceOf(CallNotAllowedError);
+      expect(JSON.stringify(errorSpy.mock.calls)).toContain(
+        'CallNotAllowedError',
+      );
+      // Only the markets were loaded: the refused call was not sent
+      expect(sent).toEqual([
+        'GET api.kraken.com/0/public/Assets',
+        'GET api.kraken.com/0/public/AssetPairs',
+      ]);
     });
   });
 });

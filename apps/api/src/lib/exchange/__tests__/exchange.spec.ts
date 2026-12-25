@@ -450,14 +450,26 @@ describe('Exchanges', () => {
     });
 
     it('should log each call that must be denied but went through', async () => {
-      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
 
       await check({ ...readOnlyKey, Ledgers: undefined });
 
-      expect(warnSpy.mock.calls).toEqual([
-        [
-          'A key check call that must be denied went through: Query ledger entries',
-        ],
+      expect(logSpy).toHaveBeenCalledWith(
+        'Check 4 of 5: "Query ledger entries" must be off: the call went through, failed',
+      );
+    });
+
+    it('should log every check of an accepted key, in order', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(readOnlyKey);
+
+      expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
+        'Check 1 of 5: "Query closed orders & trades" must be on: the call went through, passed',
+        'Check 2 of 5: "Query Funds" must be off: the exchange denied the permission, passed',
+        'Check 3 of 5: "Create & modify orders", "Cancel & close orders" must be off: the exchange denied the permission, passed',
+        'Check 4 of 5: "Query ledger entries" must be off: the exchange denied the permission, passed',
+        'Check 5 of 5: "Withdraw" must be off: the exchange denied the permission, passed',
       ]);
     });
 
@@ -967,7 +979,7 @@ describe('Exchanges', () => {
       });
       const before = [client.exchange.fetch, client.exchange.onRestResponse];
       const result = await client.validateCredentials();
-      // The order sync must not get the behaviour of the key check
+      // The behaviour of the key check must end with it
       expect([client.exchange.fetch, client.exchange.onRestResponse]).toEqual(
         before,
       );
@@ -1383,6 +1395,10 @@ describe('Exchanges', () => {
           ),
       ],
       ['a rate limit', json({ code: -1003, msg: 'Too many requests' }, 429)],
+      [
+        'a rate limit that is not JSON',
+        async () => new Response('<p>secret text</p>', { status: 429 }),
+      ],
       ['a clock that is off', json({ code: -1021, msg: 'Timestamp' }, 400)],
       // ccxt gives these the class OperationFailed, not NetworkError
       ['an unknown error', json({ code: -1000, msg: 'Unknown error' }, 400)],

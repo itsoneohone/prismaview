@@ -1,4 +1,9 @@
-import { OrderStatusEnum, Prisma } from '@/generated/prisma/client';
+import {
+  OrderSideEnum,
+  OrderStatusEnum,
+  OrderTypeEnum,
+  Prisma,
+} from '@/generated/prisma/client';
 import { DECIMAL_ROUNDING, Decimal } from 'src/shared/utils/amounts';
 
 /**
@@ -41,6 +46,18 @@ export function calculateOrderAmounts(
   };
 }
 
+/** Give the value of an enum that a ccxt value names in any case, or null if none does */
+function toEnumValue<T extends string>(
+  values: Record<string, T>,
+  ccxtValue: unknown,
+): T | null {
+  if (typeof ccxtValue !== 'string') {
+    return null;
+  }
+  const name = ccxtValue.toUpperCase();
+  return Object.values(values).find((value) => value === name) ?? null;
+}
+
 /**
  * Map the status of a ccxt order to an `OrderStatusEnum` value.
  *
@@ -53,11 +70,35 @@ export function calculateOrderAmounts(
  * @returns the matching OrderStatusEnum value, or null when there is none
  */
 export function toOrderStatus(ccxtStatus: unknown): OrderStatusEnum | null {
-  if (typeof ccxtStatus !== 'string') {
-    return null;
+  return toEnumValue(OrderStatusEnum, ccxtStatus);
+}
+
+/**
+ * Map the type of a ccxt order to an `OrderTypeEnum` value, or to null when there is none.
+ *
+ * ccxt passes some of Kraken's types through, such as `trailing-stop`, `iceberg` and
+ * `settle-position`. The schema has no value for them: such an order is stored as MARKET, and
+ * the order sync logs it.
+ */
+export function toOrderType(ccxtType: unknown): OrderTypeEnum | null {
+  return toEnumValue(OrderTypeEnum, ccxtType);
+}
+
+/** Map the side of a ccxt order to an `OrderSideEnum` value, or to null when there is none */
+export function toOrderSide(ccxtSide: unknown): OrderSideEnum | null {
+  return toEnumValue(OrderSideEnum, ccxtSide);
+}
+
+/**
+ * The end of a sync's period, from the date the user sent. A date without a time ("2024-02-01")
+ * means the end of that day, UTC, so that the whole day is included. A date with a time is taken
+ * as given.
+ */
+export function toSyncEndDate(value: string): Date {
+  const date = new Date(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    // A UTC day always has the same length
+    return new Date(date.getTime() + 24 * 60 * 60 * 1000 - 1);
   }
-  const status = ccxtStatus.toUpperCase();
-  return Object.values(OrderStatusEnum).includes(status as OrderStatusEnum)
-    ? (status as OrderStatusEnum)
-    : null;
+  return date;
 }

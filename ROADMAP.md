@@ -268,6 +268,213 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
 
       Now "Exchange key permissions" in `README.md` covers all three exchanges; each 403 names it.
 
+### Kraken order sync (December 2026)
+
+Found by reading `KrakenExchange.syncOrders`, `OrderService.syncOrders`, the order mapper and
+ccxt 4.5.96, and by running ccxt offline with made-up answers. Kraken's own behaviour is as
+its docs give it (see Check); none of this was run against Kraken.
+
+- [x] **The sync pages by offset, which Kraken has deprecated.** It passes `ofs`; Kraken's
+      docs point to `with_cursor` and `cursor`. ccxt's `fetchClosedOrders` returns only the
+      orders and drops the cursor, so the sync needs the raw `privatePostClosedOrders`.
+
+      Done when:
+      - pages are asked for with `with_cursor`, then with the `cursor` of
+        `result.cursor.next`, and the sync ends when an answer has no next cursor;
+      - no `ofs` is sent, and neither `count` nor the size of a page decides what to ask for;
+      - unit tests with ccxt mocked cover one page, several pages and no orders.
+
+      Now each page is asked for with the cursor of the one before; a repeated cursor fails.
+- [x] **A long sync can reach Kraken's rate limit, and nothing retries.** ccxt already spaces
+      `ClosedOrders` calls 3 seconds apart (`rateLimit` 1000 ms, cost 3), raw calls too. A
+      Starter key's counter (maximum 15, falling by 0.33 a second) then holds if a call counts
+      1, and fills after about 15 calls if it counts 2. The key check just before the sync
+      spends part of it. Today a rate-limit answer with HTTP 200 does not even fail the sync
+      (see below); only HTTP 429 does.
+
+      Done when:
+      - the time between calls suits a Starter key, counting a `ClosedOrders` call as 2 and
+        the calls of the key check just before;
+      - a rate-limit error on a page of orders is retried after a wait, a limited number of
+        times, and then the sync fails; one while the markets load fails it at once with a 503,
+        as those are public requests, which do not count against the key;
+      - unit tests cover a retry that succeeds and retries that run out.
+
+      Now `KrakenPacer` spaces the calls for a Starter key and retries 2 times a page, 4 a sync.
+- [x] **The RECENT sync can miss orders.** It starts at the open time of the newest stored
+      order, and Kraken's default `closetime` (`both`) asks for orders opened after `start`
+      and closed by `end`. An order opened before that start and closed since is never
+      fetched. RANGE leaves out orders opened before its start and closed inside it. ALL has
+      the gap too, and ends at the oldest stored order, so it cannot recover an order that was
+      missed earlier.
+
+      Done when:
+      - the sync selects orders by their close time (`closetime: close`), and RECENT starts
+        where no order closed since the last sync can be left out, unless the user changed the
+        date of a stored order, which one `ALL` sync repairs (after the date is corrected, if
+        it is in the future);
+      - ALL asks for the whole history up to now, and skips the orders already stored;
+      - a sync that fails part of the way does not make a later RECENT sync miss the rest
+        (pages come most recent first);
+      - unit tests cover an order opened before the newest stored one and closed after it.
+
+      Now all modes go by close time, and ALL runs to now; a failed sync saves nothing.
+- [x] **Every sync error is a generic 500.** Both `syncOrders` methods rethrow a plain
+      `Error`, so the user cannot tell a refused key from an outage or a rate limit.
+
+      Done when:
+      - an authentication or permission error answers 403;
+      - a network error, timeout or outage answers 502 with the key check's text;
+      - a rate limit that outlasts the retries answers 503;
+      - no response carries ccxt's text, and unit tests cover each case.
+
+      Now `throwSyncFailureAnswer` answers a failed fetch with 403, 502 or 503, and it is a
+      500 only if the error is of none of these kinds.
+- [x] **The sync also waits after the last page.** The delay follows every page.
+
+      Done when:
+      - the sync waits only before another request, and a unit test shows it.
+
+      Now the only wait is before a call that needs it, so none follows the last page.
+- [x] **A Kraken error during a sync looks like "no orders".** Kraken answers HTTP 200 with an
+      `error` array, ccxt 4.5.96 returns that as a success, and `fetchClosedOrders` makes an
+      empty list of it. The sync ends there and reports success, with the pages it had. A
+      failed load of the markets is just as quiet.
+
+      Done when:
+      - every call of a sync, the loading of the markets included, fails on a non-empty
+        `error` array, using the key check's own code;
+      - a unit test covers an error on the first page, on a later page and on the markets.
+
+      Now every answer goes through `throwIfRefused`. A failure fails the whole sync, but a
+      page refused for the rate limit is first asked for again.
+- [x] **A dropped connection inside a compressed answer hangs the sync.** ccxt reads the body
+      through a decompressor that never learns the connection is gone, and the timeout has been
+      cleared by then. Seen offline with gzip: the call neither returns nor fails. No uncaught
+      exception appeared, although the comment on `withStrictAnswers` says one stops the
+      process. The key check asks for uncompressed answers; the sync does not.
+
+      Done when:
+      - every call of a sync sends `Accept-Encoding: identity`, as the key check does;
+      - a connection lost while an answer is read counts as a network error;
+      - a unit test covers both, and the comment on `withStrictAnswers` says what happens.
+
+      Now the whole sync, markets included, runs in the key check's `withStrictAnswers`.
+- [x] **The raw closed-orders call does not load the markets the parser needs.** Without them
+      ccxt's parser gives Kraken's pair name (`XBTEUR`) as the symbol, which the mapper
+      refuses. `BaseExchange.loadMarkets` cannot be relied on: it returns a failure as a value
+      instead of throwing.
+
+      Done when:
+      - the sync loads the markets before it parses an order, and fails if that fails;
+      - a unit test covers a failed load.
+
+      Now the sync loads the markets first, with ccxt's own call, and a failure ends it.
+- [x] **A cancelled order with no fill is stored as fully filled.** The mapper takes
+      `filled || amount`, so a `filled` of 0 becomes the ordered amount.
+
+      Done when:
+      - a `filled` of 0 is stored as 0, and a unit test covers a cancelled order with no fill.
+
+      Now amounts are stored as reported, 0 included, and never guessed. A price that is an
+      offset is not stored (see the entry on trailing orders below).
+- [x] **A cancelled market order with no fill fails the whole sync.** It has no price (none
+      was ordered and there is no average), ccxt leaves `price` and `cost` undefined, and the
+      database requires both, so no order of the batch is saved.
+
+      Done when:
+      - such an order does not stop the others from being saved, and a unit test covers it.
+
+      Now it is left out and logged, as it has no price to store; the others are saved.
+- [ ] **An order type other than limit or market is stored as MARKET without notice.** ccxt
+      passes `trailing-stop`, `iceberg` and `settle-position` through, the mapper finds no
+      match, and the database's default applies. ccxt also turns the stop-loss and
+      take-profit types into `market` or `limit`; only `info.descr.ordertype` keeps them.
+
+      Done when:
+      - until the schema changes, each such case is logged with the order's id and type, and a
+        unit test covers it;
+      - the schema holds Kraken's order types, and each order is stored with its own.
+
+      Parked: needs a schema change. Logged meanwhile, but not a type ccxt calls market or limit.
+- [x] **One order the mapper cannot map fails the whole sync.** An unknown pair, for example,
+      makes `getTickerSymbols` throw.
+
+      Done when:
+      - such an order is left out, its id and the reason are logged, and the rest is saved;
+      - a unit test covers it.
+
+      Now the mapper refuses it with an `UnmappableOrderError`, which the sync logs and passes.
+- [x] **The sync sends times with fractions of a second.** `start` and `end` are
+      `getTime() / 1000`, and Kraken's `start` is exclusive, so RANGE can drop an order at its
+      first second.
+
+      Done when:
+      - `start` and `end` are whole seconds, and an order closed in the first or last second
+        of a RANGE is included;
+      - unit tests check the values sent.
+
+      Now `start` is rounded down, less 1 second, and `end` up; RANGE goes by close time only.
+- [x] **The sync logs the whole ccxt error.** Both `catchError` blocks pass the error object
+      to the logger, with whatever it holds of the request and the answer.
+
+      Done when:
+      - for a ccxt error and for any failed fetch, the log names the class and code, as the key
+        check's does, and not the text; a mapper or database error is logged with its message
+        and stack, to find the fault;
+      - a unit test covers it.
+
+      Now a failed fetch logs only classes and codes; a mapper or database error, its text too.
+- [x] **A trailing order's offset is stored as its price.** Kraken describes the price of a
+      `trailing-stop` or `trailing-stop-limit` order as an offset from the market, such as
+      `+50.0` or `+5.0000%`. ccxt makes the plain number 50 of the first and gives it as the
+      order's price, so an order filled at 99.5 can be stored with price 50. ccxt calls a
+      `trailing-stop-limit` simply `limit`, so nothing shows in the log.
+
+      Done when:
+      - an offset, absolute or in percent, is never stored as a price: an order with a fill
+        gets its average fill price, and one with no fill is left out and logged;
+      - limit and market orders with an ordinary price get the same price as before; a filled
+        order of a type with no match, such as `iceberg`, now gets its average fill price;
+      - unit tests with ccxt's own parser cover both types, filled, partly filled and
+        cancelled with no fill, and a limit and a market order.
+
+      Now the mapper reads Kraken's raw `descr` to recognise an offset, and never stores it.
+- [x] **A filled order on a pair Kraken no longer lists is left out.** ccxt gives such a pair's
+      name (`EOSEUR`) as the symbol, which the mapper refuses. Its own fallback for delisted pairs
+      never runs, and splits by length (`MATI/CEUR`). Seen only offline: it is not known whether
+      Kraken leaves a delisted pair out of `AssetPairs` and still returns its orders.
+
+      Done when:
+      - the base and quote of an unlisted pair are found from the currencies already known, and
+        the order is left out and logged if the split is in doubt;
+      - unit tests cover a filled order on an unlisted pair, stored and left out.
+
+      Now `resolveUnlistedPair` gives ccxt's parser the two currencies if both are known and no
+      other split is possible, or the order is left out. So a pair whose base neither Kraken's
+      list nor ccxt's table has is left out, as is every pair quoted in PYUSD or RLUSD. A wrong
+      split stays possible, with nothing in the log: if the real quote currency is not known as
+      one, a pair of an unknown `AN` with `TUSD` is stored as `ANT/USD`.
+- [x] **One order that ccxt cannot parse fails the whole sync.** Its parser throws on a price such
+      as `#5.0`, and `parseOrders` then gives nothing of the page. Seen only offline (see Check).
+
+      Done when:
+      - such an order is left out, its id and the class of the error are logged, and the rest is
+        saved, in the same order as before;
+      - a fault in the code still fails the sync;
+      - unit tests cover both.
+
+      Now the sync parses the orders of a page one at a time, and leaves one out only for a
+      `SyntaxError`, which ccxt's parser throws for a text that is not a number.
+- [x] **A 429 that is not JSON is answered 502, with no retry.** `withStrictAnswers` took it for a
+      page that is not from the API. No such answer from Kraken has been seen.
+
+      Done when:
+      - it counts as a rate limit: it is retried, and then answered 503;
+      - the key check still answers 502 to it, and unit tests cover both.
+
+      Now `withStrictAnswers` throws ccxt's `RateLimitExceeded` for it.
+
 ## Check
 
 - [x] **Try the Kraken key checks with two real keys** (by hand, not in CI). One with only
@@ -332,8 +539,34 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       the Nest build rewrites them to relative paths (74 files with relative requires, 0 with aliases).
 - [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
 - [ ] **Which port does the app use when `APP_PORT` is unset?**
-- [ ] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
+- [x] **Does Kraken honour `start`, `end` and `ofs`** the way the order sync assumes, and does
       the last, short page end the loop?
+      Kraken's docs for ClosedOrders (docs.kraken.com/api/docs/rest-api/get-closed-orders,
+      read 2026-12-23):
+      - 50 results at a time, most recent first;
+      - `start` is exclusive and `end` inclusive; each is a unix timestamp or an order id;
+      - `closetime` is `open`, `close` or `both` (the default). `both` asks for
+        `start < opentm` and `closetm <= end`; `open` uses `opentm` only, `close` uses
+        `closetm` only;
+      - `ofs` is deprecated in favour of `with_cursor` and `cursor`;
+      - `count` is not the total and must not be used to plan requests;
+      - the next cursor is `result.cursor.next`, and its absence means the last page.
+
+      So a short page is not how the docs mark the end. What to change is under Fix,
+      "Kraken order sync".
+- [ ] **Try cursor paging by hand** (not in CI), once, with a real key that has more than 50
+      closed orders: every order comes back once, and the last answer has no next cursor.
+      Does Kraken accept 0 as `start`, which an ALL sync sends? Record the outcome here.
+- [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
+      `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
+      ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
+      out both `limitprice` and `price` on an order whose `descr.price` and `descr.price2` are
+      both in percent, such as a `trailing-stop-limit`? ccxt's parser then throws, whatever the
+      order type, and the order is left out and logged (seen only offline, with made-up orders).
+      It also throws, filled or not, on an order of any type whose `descr.price` starts with
+      `#` and is not in percent, and on a stop-loss or take-profit type, `-limit` or not, whose
+      `descr.price2` is in percent or starts with `#` (also only offline). Does Kraken report
+      closed orders that way? Record the outcome here.
 - [ ] **Does the migration history match the schema?** Run `prisma migrate status`.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
@@ -420,3 +653,7 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 - **Kraken's withdrawal calls are deprecated.** `WithdrawStatus` "will remain active but will
   no longer receive updates"; Kraken points to its Funding (Beta) API. Move the check when
   that API is out of beta.
+- **The order sync runs inside the HTTP request.** A long sync can outlast a client or proxy
+  timeout, and the user then sees a failure and no result although the sync may go on.
+- **Two syncs of one key at the same time share Kraken's rate-limit counter,** so each can
+  push the other over the limit.

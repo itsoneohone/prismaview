@@ -203,6 +203,70 @@ What the check can answer:
 
 In all these cases a new key is not saved, and a sync fetches and saves no orders.
 
+`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
+Each mode goes by the time an order was closed, and skips the orders that are already stored:
+
+- **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
+  sync, and to repair gaps. It takes long on a large account: about 6 seconds for every 50 orders
+  after the first pages, and the request stays open until it ends.
+- **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
+  now. If there is none, it fetches everything. It does not fill older gaps, which you can have
+  after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
+  after you changed the date of a stored order. One `ALL` sync repairs them, but if the changed
+  date is in the future, correct it first, so that it is no longer in the future. `ALL` leaves the
+  date of a stored order as it is, and while that date is in the future, `RECENT` finds nothing.
+- **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
+  that period but closed after it is not included. A date without a time means a whole day, UTC:
+  `startDate` from the start of that day, `endDate` to the end of it.
+
+`ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
+you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
+
+An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
+is left out. The answer lists it under `notSaved` with its id and the reason, and the server's log
+does too. It is not remembered, so every sync that covers its period lists it again. Each one is a
+kind of order that the app does not handle yet, and worth looking into.
+
+An order that was filled can be left out too, so a real trade can be missing from your history:
+
+- **Its pair is one that Kraken no longer lists.** The app then works out the two currencies from
+  the pair's name. It stores the order only if both are currencies it knows and the name can be
+  split in one way only. `EOSEUR` is stored as `EOS/EUR`; `EOSPYUSD` is left out, as it can end in
+  USD or PYUSD. This is not certain: in a rare case, a pair quoted in a currency that the app does
+  not know as a quote currency can be stored with the wrong two currencies, and nothing in the log
+  shows it.
+- **It holds a price or an amount that the app cannot read,** such as `#5.0`.
+
+Kraken gives the price of a trailing order as an offset from the market, which is never stored as
+the price. Such an order is stored with the average price it was filled at, and one with no fill
+is left out.
+
+`POST /order/sync` answers 201 with the orders it saved, skipped (already stored) and did not save:
+
+```json
+{
+  "saved": { "orders": ["OQCLML-BW3P3-BUCMWZ"], "count": 1 },
+  "skipped": { "orders": [], "count": 0 },
+  "notSaved": {
+    "orders": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
+    "count": 1
+  }
+}
+```
+
+If it fails, the answer is one of these:
+
+- **400:** the sync mode or a date is wrong. The message says which.
+- **401:** you are not signed in, or the access key is not one of yours.
+- **403 or 502:** as above, from the check before the sync or from the sync itself. Trying again
+  can help after a 502, but not after a 403 until you change the key.
+- **503, "The exchange is refusing requests because too many were made. Wait a few minutes, then
+  try again.":** the exchange's rate limit was reached. While it reads your orders, the app
+  waits and tries again a few times before it answers this; while it loads the exchange's list of
+  markets, it does not. If it keeps happening, check that no other program uses this key.
+- **500:** something else went wrong, and the server's log says what failed. If the message says that
+  the secret of the access key cannot be read, delete the key and add it again.
+
 Every request the app may make to an exchange is on a list in
 [`allowed-calls.ts`](apps/api/src/lib/exchange/allowed-calls.ts). Any other request is stopped
 before it is sent. Some requests on the list are there only for the check: the exchange must

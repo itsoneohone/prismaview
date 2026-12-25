@@ -1061,6 +1061,10 @@ describe('App e2e', () => {
       const syncResponse = {
         saved: { orders: [] as string[], count: 0 },
         skipped: { orders: [] as string[], count: 0 },
+        notSaved: {
+          orders: [] as { orderId: string; reason: string }[],
+          count: 0,
+        },
       };
 
       beforeEach(() => {
@@ -1205,6 +1209,34 @@ describe('App e2e', () => {
         expect(syncMode).toBe(SyncMode.RANGE);
         expect(startDate).toEqual(new Date('2024-01-01'));
         expect(endDate).toEqual(new Date('2024-02-01T12:00:00.000Z'));
+      });
+
+      it('passes a RANGE end date without a time as the end of that day', async () => {
+        const userId: number = await pactum
+          .spec()
+          .get('/user/me')
+          .withBearerToken('$S{accessToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('id');
+        const key = await prisma.accessKey.create({
+          data: AccessKeyStub(userId),
+        });
+
+        await pactum
+          .spec()
+          .post('/order/sync')
+          .withBearerToken('$S{accessToken}')
+          .withBody({
+            accessKeyId: String(key.id),
+            syncMode: SyncMode.RANGE,
+            startDate: '2024-01-01',
+            endDate: '2024-02-01',
+          })
+          .expectStatus(HttpStatus.CREATED);
+
+        const [, , , startDate, endDate] = syncOrdersSpy.mock.calls.at(-1);
+        expect(startDate).toEqual(new Date('2024-01-01T00:00:00.000Z'));
+        expect(endDate).toEqual(new Date('2024-02-01T23:59:59.999Z'));
       });
     });
 
@@ -1412,6 +1444,61 @@ describe('App e2e', () => {
         });
         expect(stored).toEqual([
           { orderId: noFeeOrder.id, fee: null, status: 'CLOSED' },
+        ]);
+      });
+
+      it('stores a cancelled order with no fill as filled 0, and succeeds when no order can be stored', async () => {
+        const userId: number = await signUpAndIn(
+          { email: 'sync-cancelled-user@mailinator.com', password: 'qwerty1!' },
+          'syncCancelledUser',
+        );
+        const key = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const cancelledLimit = {
+          ...ccxtOrderStatic,
+          id: `E2E-CANCELLED-LIMIT-${Date.now()}`,
+          status: 'canceled',
+          filled: 0,
+          cost: 0,
+          average: undefined,
+        };
+        const cancelledMarket = {
+          ...cancelledLimit,
+          id: `E2E-CANCELLED-MARKET-${Date.now()}`,
+          type: 'market',
+          price: undefined,
+          cost: undefined,
+        };
+
+        exchangeSyncSpy.mockImplementation(() => of([cancelledMarket]));
+        const none = await sync('syncCancelledUser', key.id);
+        expect(none.saved).toEqual({ orders: [], count: 0 });
+        expect(none.skipped).toEqual({ orders: [], count: 0 });
+
+        exchangeSyncSpy.mockImplementation(() =>
+          of([cancelledMarket, cancelledLimit]),
+        );
+        const one = await sync('syncCancelledUser', key.id);
+        expect(one.saved).toEqual({ orders: [cancelledLimit.id], count: 1 });
+
+        const stored = await prisma.order.findMany({ where: { userId } });
+        expect(
+          stored.map(({ orderId, status, filled, price, cost }) => ({
+            orderId,
+            status,
+            filled: filled.toNumber(),
+            price: price.toNumber(),
+            cost: cost.toNumber(),
+          })),
+        ).toEqual([
+          {
+            orderId: cancelledLimit.id,
+            status: 'CANCELED',
+            filled: 0,
+            price: cancelledLimit.price,
+            cost: 0,
+          },
         ]);
       });
 

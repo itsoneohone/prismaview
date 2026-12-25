@@ -1,27 +1,41 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { BaseError } from 'ccxt';
 import { catchError, from, map, mergeMap, of, tap, zip } from 'rxjs';
 import {
   CreateOrderDbDto,
   CreateOrderDto,
   UpdateOrderDto,
   OrderDtoMappers,
+  UnmappableOrderError,
 } from '@order/dto';
-import { toOrderStatus } from '@order/common/utils';
+import { toOrderType } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { AccessKey, Order } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
+import { describeError } from '@lib/exchange/shared/key-check';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
+import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
+
+/** A failed fetch that is logged already, and that the user gets the generic 500 for */
+class OrderFetchError extends Error {}
+
+/** An order of the exchange that a sync did not save, and why */
+export interface NotSavedOrder {
+  orderId: string;
+  reason: string;
+}
 
 @Injectable()
 export class OrderService {
@@ -177,6 +191,9 @@ export class OrderService {
   /**
    * Determine a START and END date depending on the selected syncrhonization mode.
    *
+   * The sync is to fetch the orders closed from START to END, both included. How an exchange
+   * is asked for them is up to its class. ALL and RECENT ignore the dates of the user.
+   *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
@@ -196,37 +213,36 @@ export class OrderService {
 
     // Determine startDate and endDate based on the sync mode
     if (syncMode === SyncMode.ALL) {
-      // Ensure a previous sync all operation has completed.
-      // - Find the oldest order and start syncing any orders before this one.
-      // - If there are no orders, it means that this is the first sync, so we fetch all
-      const firstOrder = await this.prisma.order.findFirst({
-        // select: { id: true, orderId: true, datetime: true, timestamp: true },
-        where: { userId, accessKeyId: accessKey.id },
-        orderBy: {
-          datetime: 'asc',
-        },
-      });
-
-      // The Unix epoch: fetch from the start of time
+      // The whole history, from the Unix epoch to now, on every run. The orders already stored
+      // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
+      // there is never a half-done one to resume.
+      // Limits: it brings back synced orders that the user has deleted, and it takes long on a
+      // large account, inside the HTTP request (see `syncOrders` of the exchange's class).
       startDateObj = new Date(0);
-      endDateObj = firstOrder ? new Date(firstOrder.datetime) : new Date();
+      endDateObj = new Date();
     } else if (syncMode === SyncMode.RECENT) {
-      // Find the most recent and start syncing any order after this one.
-      // - If there are no orders, it means that this is the first sync, so we fetch all
+      // From the open time of the newest order stored for this user and key (the epoch if there
+      // is none) to now. An order not stored yet was closed after the last sync, so after the
+      // newest stored order was opened.
+      // Limit: older gaps stay. There can be one after a RANGE sync over a later period, for
+      // orders that earlier versions of RECENT missed, or if the date of a stored order was
+      // edited. One ALL sync repairs them, but an edited date that is in the future must first be
+      // corrected: ALL leaves it as it is, and while it is in the future, RECENT finds nothing.
       const lastOrder = await this.prisma.order.findFirst({
-        // select: { id: true, orderId: true, datetime: true, timestamp: true },
         where: { userId, accessKeyId: accessKey.id },
         orderBy: {
           datetime: 'desc',
         },
       });
 
-      startDateObj = lastOrder
-        ? new Date(lastOrder.datetime)
-        : // The Unix epoch: fetch from the start of time
-          new Date(0);
+      startDateObj = lastOrder ? new Date(lastOrder.datetime) : new Date(0);
       endDateObj = new Date();
     } else if (syncMode === SyncMode.RANGE) {
+      // The orders closed within the user's dates, which are taken as given: an end in the
+      // future and a start equal to the end are fine.
+      // Limits: an order opened in the range and closed after it is not included. A start date
+      // without a time means midnight UTC at the start of that day; an end date without one is
+      // made the end of that day by the controller (see `toSyncEndDate`).
       startDateObj = new Date(startDate);
       endDateObj = new Date(endDate);
 
@@ -267,12 +283,67 @@ export class OrderService {
       endDateObj,
     };
   }
+
+  /**
+   * Map the orders of an exchange to rows. An order that cannot be mapped, or that the exchange's
+   * class could not read (an `UnreadableOrder`), is left out, logged and listed with the reason
+   * in `notSaved`, so that it does not stop the others from being saved.
+   *
+   * An order left out is not remembered: a later sync that covers its period meets it again
+   * and lists it again.
+   *
+   * @param userId
+   * @param accessKeyId
+   * @param ccxtOrders Orders that are not stored yet
+   * @returns
+   */
+  private _mapOrders(
+    userId: number,
+    accessKeyId: number,
+    ccxtOrders: any[],
+  ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedOrder[] } {
+    const notSaved: NotSavedOrder[] = [];
+    const leaveOut = (orderId: string, reason: string) => {
+      this.logger.warn(`Order "${orderId}" is not saved: ${reason}`);
+      notSaved.push({ orderId, reason });
+      return [];
+    };
+    const dtos = ccxtOrders.flatMap((order) => {
+      if (typeof order.unreadable === 'string') {
+        return leaveOut(order.id, order.unreadable);
+      }
+      try {
+        const dto = OrderDtoMappers.ccxtToCreateOrderDbDto(
+          userId,
+          accessKeyId,
+          order,
+        );
+        if (!toOrderType(order.type)) {
+          this.logger.warn(
+            `Order "${order.id}" is stored as ${dto.type}: its type "${order.type}" has no match`,
+          );
+        }
+        return [dto];
+      } catch (error) {
+        // Any other error is a fault of ours, and fails the sync
+        if (!(error instanceof UnmappableOrderError)) {
+          throw error;
+        }
+        return leaveOut(order.id, error.message);
+      }
+    });
+    return { dtos, notSaved };
+  }
+
   /**
    * Sync orders with an exchange
    *
    * The user can change the key's permissions at the exchange at any time, so the key is
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
-   * the exchange cannot be reached), and no order is fetched.
+   * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
+   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
+   * that cannot be stored is not a failure: it is left out, logged and listed in `notSaved` with
+   * the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
@@ -303,17 +374,29 @@ export class OrderService {
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
-    // Outside the pipe below, whose `catchError` would turn the 403 or 502 into a 500. The
-    // same client checks and fetches, so its rate limit and nonces cover both.
-    assertKeyAccepted(await exchange.validateCredentials());
-
     this.logger.log(
-      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,
+      `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${startDateObj.toISOString()} to ${endDateObj.toISOString()}`,
     );
+
+    // Outside the pipe below, which handles only the failures of the sync itself. The same
+    // client checks and fetches, so its nonces cover both. The sync's own pacing counts
+    // the calls of this check (see `KrakenPacer`).
+    this.logger.log('Checking the key, one call per check...');
+    assertKeyAccepted(await exchange.validateCredentials());
+    this.logger.log('Key accepted');
 
     return exchange
       .syncOrders(startDateObj, endDateObj)
       .pipe(
+        // Before the steps of our own, whose errors are handled at the end
+        catchError((error: unknown) => {
+          // Only the class and code: a ccxt error may carry what was sent or answered. This
+          // goes for the new error too, as the global filter logs its message
+          const message = `The order sync failed: ${describeError(error).description}`;
+          this.logger.error(message);
+          throwSyncFailureAnswer(error, exchange.tradesPermission);
+          throw new OrderFetchError(message);
+        }),
         // Merge allOrders with the output of the Observable that checks the existing orders
         mergeMap((allOrders) => {
           this.logger.log('Fetching existing orders...');
@@ -352,31 +435,15 @@ export class OrderService {
             delete allOrdersDict[order.orderId];
           });
 
-          // Leave out the orders whose ccxt status has no match (for example
-          // `rejected`): they are not saved, so no invalid status is written
-          // (see toOrderStatus).
-          Object.values(allOrdersDict).forEach((curr: any) => {
-            if (!toOrderStatus(curr.status)) {
-              this.logger.warn(
-                `Order "${curr.id}" is not saved: its ccxt status "${curr.status}" has no match`,
-              );
-              delete allOrdersDict[curr.id];
-            }
-          });
-
-          // Prepare the order DTOs;
-          const dtos: CreateOrderDbDto[] = Object.values(allOrdersDict).map(
-            (curr: any) => {
-              return OrderDtoMappers.ccxtToCreateOrderDbDto(
-                userId,
-                accessKey.id,
-                curr,
-              );
-            },
+          // Prepare the order DTOs
+          const { dtos, notSaved } = this._mapOrders(
+            userId,
+            accessKey.id,
+            Object.values(allOrdersDict),
           );
 
           return zip(
-            of(skippedOrders),
+            of({ skippedOrders, notSaved }),
             from(
               // Insert the orders and get back the ones really inserted: an
               // order stored since the check above (by a sync running at the
@@ -390,7 +457,7 @@ export class OrderService {
             of(dtos.map((dto) => dto.orderId)),
           );
         }),
-        map(([skippedOrders, createdOrders, triedOrderIds]) => {
+        map(([{ skippedOrders, notSaved }, createdOrders, triedOrderIds]) => {
           // The saved list and count describe the same orders: those inserted
           const savedOrders = createdOrders.map((o) => o.orderId);
           const saved = new Set(savedOrders);
@@ -408,6 +475,11 @@ export class OrderService {
               orders: skippedOrders,
               count: skippedOrders.length,
             },
+            // To look into: each is a kind of order that the app does not handle yet
+            notSaved: {
+              orders: notSaved,
+              count: notSaved.length,
+            },
           };
         }),
         tap(() =>
@@ -417,9 +489,25 @@ export class OrderService {
         ),
       )
       .pipe(
-        catchError((error: any) => {
-          this.logger.error(error);
-          throw new Error(`An ${error.name} error occurred (${error})`);
+        catchError((error: unknown) => {
+          if (
+            error instanceof HttpException ||
+            error instanceof OrderFetchError
+          ) {
+            throw error;
+          }
+          const message = `The order sync failed: ${describeError(error).description}`;
+          if (error instanceof Error && !(error instanceof BaseError)) {
+            // A mapper or database error: its text and stack are needed to find the fault
+            this.logger.error(
+              `The order sync failed: ${error.name}: ${error.message}`,
+              error.stack,
+            );
+          } else {
+            this.logger.error(message);
+          }
+          // A new error, as the global filter answers some database errors with a 400
+          throw new Error(message);
         }),
       );
   }
