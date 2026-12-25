@@ -178,10 +178,14 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
   what one read-only Kraken call costs on the key's rate-limit counter, and which tier the account
   is on. Stop the API server first: it shares the key's counter. Each run takes about two minutes,
   and nothing is written anywhere.
-- `pnpm run kraken:ledger-sample <accessKeyId>` reads the key's whole Kraken ledger and prints
-  how many rows there are of each kind, which kinds share a reference id, and the newest rows of
-  each kind. The key needs "Query ledger entries". The rows hold amounts and balances, so look
-  the output over before sharing it.
+- `pnpm run kraken:ledger-sample <accessKeyId> [pages]` reads a sample of the key's Kraken ledger
+  (the newest 20 pages of 50 rows, one page per row type, one page of KFEE rows) and prints how
+  many rows there are of each kind, which kinds share a reference id, and the newest rows of each
+  kind. The key needs "Query ledger entries". The rows hold amounts and balances, so look the
+  output over before sharing it.
+- `pnpm run kraken:key-info <accessKeyId>` prints the permission list Kraken gives for the key,
+  with its query window and expiry. The key itself, its name, the IBAN and the IP allow-list in
+  the same answer are never printed.
 
 ## Exchange key permissions
 
