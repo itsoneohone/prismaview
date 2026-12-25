@@ -100,6 +100,26 @@ export const krakenMarketAnswers = {
   }),
 };
 
+/** What Kraken's answer to `GetApiKeyInfo` holds besides the permissions. The app may read none */
+export const krakenKeyPrivateFields = {
+  api_key: 'KEY-IN-THE-ANSWER',
+  api_key_name: 'NAME-OF-THE-KEY',
+  iban: 'IBAN-OF-THE-ACCOUNT',
+  ip_allowlist: ['203.0.113.77'],
+};
+
+/**
+ * Kraken's answer to `GetApiKeyInfo`.
+ *
+ * @param permissions The names of those that are on; as given, so that a test can send nonsense
+ */
+export const krakenKeyInfo = (
+  permissions: unknown = ['query-closed-trades'],
+) => ({
+  error: [],
+  result: { ...krakenKeyPrivateFields, permissions },
+});
+
 /** A closed order as Kraken's API gives it. Its id is the key it is listed under */
 export const krakenOrder = (opentm = 1700000000, closetm = opentm + 60) => ({
   refid: null,

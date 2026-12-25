@@ -22,12 +22,8 @@ export const KRAKEN_CALL_COSTS = {
   // Kraken's guide does not say whether it counts 1, as most calls do, or 2, as those for the
   // history of an account do. This assumes the worse
   ClosedOrders: 2,
-  // From Kraken's guide
-  Balance: 1,
-  Ledgers: 2,
-  WithdrawStatus: 1,
-  // Has a limit of its own; counted as 1 to be safe
-  CancelOrder: 1,
+  // Kraken's docs do not state the cost of this call. This assumes 1, as most calls count
+  GetApiKeyInfo: 1,
 } as const;
 
 // One point is left as a margin, as the counter is only estimated: a call reaches Kraken some

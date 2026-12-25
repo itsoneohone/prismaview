@@ -107,8 +107,9 @@ export class BaseExchange {
   }
 
   /**
-   * Check that the key can read the user's trades and do nothing else. The answer is a
-   * result, not an HTTP exception: `assertKeyAccepted` turns it into one.
+   * Check that the key can read the user's trades, and has no permission that the class of the
+   * exchange does not allow. The answer is a result, not an HTTP exception: `assertKeyAccepted`
+   * turns it into one.
    */
   validateCredentials(): Promise<KeyCheckResult> {
     return withStrictAnswers(this.exchange, () => this.checkKey());

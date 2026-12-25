@@ -17,6 +17,7 @@ import {
 } from '@lib/exchange/shared/key-check';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { KRAKEN_CALL_COSTS } from '@lib/exchange/shared/kraken-pacer';
+import { krakenKeyInfo } from '@lib/exchange/stubs';
 import { PriceService } from '@price/price.service';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
@@ -26,7 +27,6 @@ const exchanges = [KRAKEN, BINANCE, BITSTAMP];
 const API_KEY = 'theapikeyoftheuser000000';
 const API_SECRET = 'thesecretoftheuser000000';
 
-const krakenDenied = { error: ['EGeneral:Permission denied'] };
 const bitstampDenied = {
   status: 'error',
   reason: 'No permission found',
@@ -88,10 +88,7 @@ const answers: Record<string, unknown> = {
       count: 1,
     },
   },
-  'POST api.kraken.com/0/private/Balance': krakenDenied,
-  'POST api.kraken.com/0/private/CancelOrder': krakenDenied,
-  'POST api.kraken.com/0/private/Ledgers': krakenDenied,
-  'POST api.kraken.com/0/private/WithdrawStatus': krakenDenied,
+  'POST api.kraken.com/0/private/GetApiKeyInfo': krakenKeyInfo(),
 
   'GET api.binance.com/api/v3/exchangeInfo': {
     symbols: [
@@ -301,15 +298,7 @@ describe('Allowed calls', () => {
         { method: 'GET', api: 'public', path: 'AssetPairs' },
         { method: 'GET', api: 'public', path: 'OHLC' },
         { method: 'POST', api: 'private', path: 'ClosedOrders' },
-        { method: 'POST', api: 'private', path: 'Balance' },
-        {
-          method: 'POST',
-          api: 'private',
-          path: 'CancelOrder',
-          params: { txid: 'OAAAAA-AAAAA-AAAAAA' },
-        },
-        { method: 'POST', api: 'private', path: 'Ledgers' },
-        { method: 'POST', api: 'private', path: 'WithdrawStatus' },
+        { method: 'POST', api: 'private', path: 'GetApiKeyInfo' },
       ]);
     });
 
@@ -644,7 +633,6 @@ describe('Allowed calls', () => {
 
     it('should be each one that can cancel, order or move funds', () => {
       expect(pinned.map(([, path]) => path)).toEqual([
-        'CancelOrder',
         'cancel_order/',
         'buy/{pair}/',
         'buy/market/{pair}/',
@@ -800,7 +788,7 @@ describe('Allowed calls', () => {
     // The key check of each class, changed by mistake to make another call
     it.each([
       [KRAKEN, 'privatePostClosedOrders', 'privatePostAddOrder'],
-      [KRAKEN, 'privatePostBalance', 'privatePostWithdraw'],
+      [KRAKEN, 'privatePostGetApiKeyInfo', 'privatePostWithdraw'],
       [BITSTAMP, 'privatePostUserTransactions', 'privatePostCancelAllOrders'],
       [BITSTAMP, 'privatePostBuyPair', 'privatePostEthWithdrawal'],
       [BINANCE, 'sapiGetAccountApiRestrictions', 'privatePostOrder'],
