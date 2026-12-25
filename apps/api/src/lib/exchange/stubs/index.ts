@@ -2,8 +2,10 @@ import { Exchange } from 'ccxt';
 import { SyncPartEnum } from '@/generated/prisma/client';
 import {
   BaseExchange,
+  Period,
   SyncRow,
   SyncSession,
+  TradeValue,
 } from '@lib/exchange/exchange.base';
 
 /**
@@ -178,11 +180,14 @@ export const krakenOrdersPage = (
  * - `start` is exclusive and `end` inclusive;
  * - `closetime` says which times they are compared with. Without it, that is `both`.
  *
- * @param orders Order id => its open and close times, in seconds
+ * @param orders Order id => its open and close times, in seconds, and other fields to change
  */
 export const krakenAccount =
   (
-    orders: Record<string, { opentm: number; closetm: number }>,
+    orders: Record<
+      string,
+      { opentm: number; closetm: number } & Record<string, unknown>
+    >,
     pageSize = 50,
   ): FakeAnswer =>
   async ({ start, end, closetime = 'both', cursor }) => {
@@ -201,9 +206,9 @@ export const krakenAccount =
         closed: Object.fromEntries(
           found
             .slice(first, next)
-            .map(([id, { opentm, closetm }]) => [
+            .map(([id, { opentm, closetm, ...changes }]) => [
               id,
-              krakenOrder(opentm, closetm),
+              { ...krakenOrder(opentm, closetm), ...changes },
             ]),
         ),
         count: found.length,
@@ -211,6 +216,65 @@ export const krakenAccount =
       },
     })();
   };
+
+/** A trade as Kraken's API gives it, for spot unless `changes` make it one on margin */
+export const krakenTrade = (
+  ordertxid: string,
+  time: number,
+  changes: object = {},
+) => ({
+  ordertxid,
+  postxid: 'TKH2SE-M7IF5-CFI7LT',
+  pair: 'XXBTZUSD',
+  time,
+  type: 'buy',
+  ordertype: 'limit',
+  price: '100.0',
+  cost: '50.00000',
+  fee: '0.05000',
+  vol: '0.50000000',
+  margin: '0.00000',
+  leverage: '0',
+  misc: '',
+  trade_id: 1,
+  maker: true,
+  ...changes,
+});
+
+/**
+ * Kraken's `TradesHistory` and `QueryTrades` for an account with these trades. The first gives those
+ * in the period asked for as `krakenAccount` does, the second those that are asked for by id.
+ */
+export const krakenTradesAccount = (
+  trades: Record<string, ReturnType<typeof krakenTrade>>,
+  pageSize = 100,
+): Record<'TradesHistory' | 'QueryTrades', FakeAnswer> => ({
+  TradesHistory: async ({ start, end, cursor }) => {
+    const found = Object.entries(trades)
+      .filter(([, { time }]) => Number(start) < time && time <= Number(end))
+      .sort(([, a], [, b]) => b.time - a.time);
+    const first = Number(cursor?.replace('after-', '') ?? 0);
+    const next = first + pageSize;
+    return jsonAnswer({
+      error: [],
+      result: {
+        trades: Object.fromEntries(found.slice(first, next)),
+        count: found.length,
+        ...(next < found.length && { cursor: { next: `after-${next}` } }),
+      },
+    })();
+  },
+  QueryTrades: async ({ txid }) =>
+    jsonAnswer({
+      error: [],
+      result: Object.fromEntries(
+        txid
+          .split(',')
+          .filter((id) => id in trades)
+          .map((id) => [id, trades[id]]),
+      ),
+    })(),
+});
 
 /** Orders of ccxt as rows of a sync, each at the time it was opened */
 export const orderRows = (
@@ -224,12 +288,30 @@ export const orderRows = (
 
 /**
  * What `withSyncSession` of an exchange's class can be replaced by. It has nothing to set up, and
- * reads the pages with this function.
+ * reads the pages of the orders with this function.
+ *
+ * @param trades What the account has of trades; without it, none
  */
 export const syncSession =
-  (readPages: SyncSession['readPages']) =>
+  (
+    readOrderPages: SyncSession['readPages'],
+    {
+      readTradePages = async function* () {},
+      tradeIdsOf = () => [],
+      readTradesById = async function* () {},
+    }: {
+      readTradePages?: (period: Period) => AsyncIterable<SyncRow<TradeValue>[]>;
+    } & Partial<Omit<SyncSession, 'readPages'>> = {},
+  ) =>
   (sync: (session: SyncSession) => Promise<void>) =>
-    sync({ readPages });
+    sync({
+      readPages: (part, period) =>
+        part === SyncPartEnum.ORDERS
+          ? readOrderPages(part, period)
+          : readTradePages(period),
+      tradeIdsOf,
+      readTradesById,
+    });
 
 /** The same, giving these pages of ccxt orders for every period */
 export const syncSessionOf = (

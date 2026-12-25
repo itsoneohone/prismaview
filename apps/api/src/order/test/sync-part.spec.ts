@@ -290,6 +290,22 @@ describe('syncPart', () => {
       expect(warn).toHaveBeenCalledTimes(1);
     });
 
+    it('should claim nothing also if the page that shows it cannot be saved', async () => {
+      await expect(
+        sync(pages([900, 800], [850]), {
+          savePage: async (tx, rows) => {
+            if (rows[0].time === 850) {
+              throw stop;
+            }
+            return savePage(tx, rows);
+          },
+        }),
+      ).rejects.toBe(stop);
+
+      expect(saved).toEqual([['row-900', 'row-800']]);
+      expect(await unread()).toEqual([all]);
+    });
+
     it('should cover the period once the last page is saved', async () => {
       await sync(pages(...odd));
 

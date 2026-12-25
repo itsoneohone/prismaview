@@ -1452,6 +1452,9 @@ describe('App e2e', () => {
             pagesRead: 1,
             savedCount: exchangeOrders.length,
             skippedCount: 0,
+            savedTradeCount: 0,
+            skippedTradeCount: 0,
+            marginTradeCount: 0,
             notSaved: [],
             message: null,
           });

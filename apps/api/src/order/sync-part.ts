@@ -21,19 +21,23 @@ const SAVE_TIMEOUT_MS = 30_000;
 /** The job of a sync has ended before the sync did, so the sync may save nothing more */
 export class SyncJobEndedError extends Error {}
 
-/** A row of the exchange that a sync did not save, and why */
-export interface NotSavedOrder {
-  orderId: string;
-  reason: string;
-}
+/** An order or a trade that a sync did not save, and why */
+export type NotSavedRow =
+  { orderId: string; reason: string } | { tradeId: string; reason: string };
+
+/** The columns of a job that count rows. Each saver adds to those of its own part */
+type CountColumn =
+  | 'savedCount'
+  | 'skippedCount'
+  | 'savedTradeCount'
+  | 'skippedTradeCount'
+  | 'marginTradeCount';
 
 /** What a sync did with the rows of one page */
-export interface PageResult {
-  savedCount: number;
-  skippedCount: number;
+export type PageResult = Partial<Record<CountColumn, number>> & {
   // To look into: each is a kind of row that the app does not handle yet
-  notSaved: NotSavedOrder[];
-}
+  notSaved: NotSavedRow[];
+};
 
 /** Saves the rows of one page. Every query in it must go through `tx` */
 export type PageSaver<T> = (
@@ -56,6 +60,52 @@ export async function updateRunningJob(
     data,
   });
   return count > 0;
+}
+
+/**
+ * Do some work in a transaction whose first statement updates the job, if it is still RUNNING. That
+ * locks the job's row, so nobody can mark it as failed in between, and moves its `updatedAt`. If
+ * it is not RUNNING, nothing is written and this throws a `SyncJobEndedError`.
+ */
+export function whileRunning<R>(
+  prisma: PrismaService,
+  jobId: number,
+  data: Prisma.OrderSyncJobUpdateManyMutationInput,
+  work: (tx: Prisma.TransactionClient) => Promise<R>,
+): Promise<R> {
+  return prisma.$transaction(
+    async (tx) => {
+      if (!(await updateRunningJob(tx, jobId, data))) {
+        throw new SyncJobEndedError();
+      }
+      return work(tx);
+    },
+    { timeout: SAVE_TIMEOUT_MS },
+  );
+}
+
+/**
+ * Save one page of rows and what was done with them, only while the job is RUNNING.
+ *
+ * @param saveProgress What else must be saved with the page, or not at all
+ */
+export function saveRows<T>(
+  prisma: PrismaService,
+  jobId: number,
+  rows: SyncRow<T>[],
+  savePage: PageSaver<T>,
+  saveProgress: (tx: Prisma.TransactionClient) => Promise<unknown> = async () =>
+    undefined,
+): Promise<void> {
+  return whileRunning(
+    prisma,
+    jobId,
+    { pagesRead: { increment: 1 } },
+    async (tx) => {
+      await addToJob(tx, jobId, await savePage(tx, rows));
+      await saveProgress(tx);
+    },
+  );
 }
 
 /** Give the periods of a part, up to `end`, that no sync of this key has read yet */
@@ -86,9 +136,7 @@ export async function findUnreadPeriods(
  * how far the reading has got. This is the same for every part and mode; only `readPages` and
  * `savePage` differ from part to part.
  *
- * Every write is a transaction whose first statement updates the job, if it is still RUNNING. That
- * locks the job's row, so nobody can mark it as failed in between, and moves its `updatedAt`. If
- * it is not RUNNING, nothing is written and this throws a `SyncJobEndedError`.
+ * Every write goes through `whileRunning`, so a job that has ended meanwhile gets nothing more.
  *
  * @param readPages Gives the pages of a period one at a time, the next one only when it is asked
  * for, so that no more than one is held in memory
@@ -109,25 +157,11 @@ export async function syncPart<T>(
     savePage: PageSaver<T>;
   },
 ): Promise<void> {
-  const whileRunning = <R>(
-    data: Prisma.OrderSyncJobUpdateManyMutationInput,
-    work: (tx: Prisma.TransactionClient) => Promise<R>,
-  ) =>
-    prisma.$transaction(
-      async (tx) => {
-        if (!(await updateRunningJob(tx, jobId, data))) {
-          throw new SyncJobEndedError();
-        }
-        return work(tx);
-      },
-      { timeout: SAVE_TIMEOUT_MS },
-    );
-
   // Also if there is nothing to read, so that a failure is never put down to the part before
-  await whileRunning({ part }, async () => undefined);
+  await whileRunning(prisma, jobId, { part }, async () => undefined);
 
   for (const period of periods) {
-    const { id } = await whileRunning({ part }, (tx) =>
+    const { id } = await whileRunning(prisma, jobId, { part }, (tx) =>
       tx.syncProgress.create({
         data: {
           jobId,
@@ -151,22 +185,25 @@ export async function syncPart<T>(
         new Logger('SyncPart').warn(
           `Order sync job "#${jobId}": the pages of the ${PART_NAMES[part]} do not come newest first. If the sync stops, the next one reads this period again`,
         );
+        // Before the page is saved, as that can fail, and the claim of the page before is wrong now
+        await whileRunning(prisma, jobId, { part }, (tx) =>
+          tx.syncProgress.update({
+            where: { id },
+            data: { reachedBackTo: null },
+          }),
+        );
       }
       oldest = Math.min(oldest, ...times);
       const reachedBackTo =
         isNewestFirst && oldest !== Infinity ? new Date(oldest) : null;
 
-      await whileRunning({ pagesRead: { increment: 1 } }, async (tx) => {
-        await addToJob(tx, jobId, await savePage(tx, rows));
-        await tx.syncProgress.update({
-          where: { id },
-          data: { reachedBackTo },
-        });
-      });
+      await saveRows(prisma, jobId, rows, savePage, (tx) =>
+        tx.syncProgress.update({ where: { id }, data: { reachedBackTo } }),
+      );
     }
 
     // The whole period is read, in whatever order the rows came
-    await whileRunning({ part }, (tx) =>
+    await whileRunning(prisma, jobId, { part }, (tx) =>
       tx.syncProgress.update({
         where: { id },
         data: { finishedAt: new Date() },
@@ -179,14 +216,16 @@ export async function syncPart<T>(
 async function addToJob(
   tx: Prisma.TransactionClient,
   jobId: number,
-  { savedCount, skippedCount, notSaved }: PageResult,
+  { notSaved, ...counts }: PageResult,
 ): Promise<void> {
   await tx.orderSyncJob.updateMany({
     where: { id: jobId },
-    data: {
-      savedCount: { increment: savedCount },
-      skippedCount: { increment: skippedCount },
-    },
+    data: Object.fromEntries(
+      Object.entries(counts).map(([column, increment]) => [
+        column,
+        { increment },
+      ]),
+    ),
   });
   if (notSaved.length > 0) {
     // Prisma cannot append to a Json column. The database does it, so that the list of the whole

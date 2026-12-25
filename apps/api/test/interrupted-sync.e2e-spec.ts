@@ -11,8 +11,18 @@ import { AppClientModule } from '@app/app.client.module';
 import { setupPipes } from '@app/app.config';
 import { AppModule } from '@app/app.module';
 import { Period, SyncMode } from '@lib/exchange/exchange.base';
+import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
-import { orderRows, syncSession, syncSessionOf } from '@lib/exchange/stubs';
+import {
+  fakeNetwork,
+  krakenAccount,
+  krakenMarketAnswers,
+  krakenTrade,
+  krakenTradesAccount,
+  orderRows,
+  syncSession,
+  syncSessionOf,
+} from '@lib/exchange/stubs';
 import { OrderSyncJobService } from '@order/order-sync-job.service';
 import {
   ORDER_SYNC_TIMEOUT_SETTING,
@@ -476,6 +486,101 @@ describe('The recovery of an order sync', () => {
     });
     expect(await countOrders()).toBe(4000);
   }, 60_000);
+
+  it('stores the trades after the orders, and by id those made before the period, once each', async () => {
+    // The real client on a faked network: how it reads and what is asked of the database are both
+    // part of this
+    exchangeSync.mockRestore();
+    const { syncJobs, prisma: appPrisma } = await startApp();
+    const at = (time: string) => new Date(time).getTime() / 1000;
+    const exact = '0.123456789012345678';
+    const trades = {
+      'T-EARLY': krakenTrade('STRADDLES', at('2024-01-06T00:00:00Z')),
+      'T-LATE': krakenTrade('STRADDLES', at('2024-01-16T00:00:00Z'), {
+        vol: exact,
+      }),
+      'T-MARGIN': krakenTrade('OTHER', at('2024-01-16T00:00:00Z'), {
+        margin: '10.0',
+      }),
+    };
+    const askedById: string[] = [];
+    const sync = async (syncMode: SyncMode) => {
+      const client = new KrakenExchange({
+        userId,
+        accessKeyId,
+        exchange: 'KRAKEN',
+        key: 'the-exchange-key',
+        secret: Buffer.from('the-exchange-secret').toString('base64'),
+      });
+      const account = krakenTradesAccount(trades);
+      fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ...account,
+        QueryTrades: (params) => {
+          askedById.push(params.txid);
+          return account.QueryTrades(params);
+        },
+        ClosedOrders: krakenAccount({
+          STRADDLES: {
+            opentm: at('2024-01-05T00:00:00Z'),
+            // ccxt reads this 1 ms too low, as the period starts at this very time
+            closetm: 1708443071.703,
+            trades: ['T-EARLY', 'T-LATE', 'GONE'],
+          },
+          BEFORE: {
+            opentm: at('2024-01-02T00:00:00Z'),
+            closetm: at('2024-01-03T00:00:00Z'),
+            trades: ['T-NOT-ASKED'],
+          },
+        }),
+      });
+      jest.spyOn(ExchangeFactory, 'create').mockReturnValue(client);
+      const { jobId } = await syncJobs.start(
+        userId,
+        await appPrisma.accessKey.findUniqueOrThrow({
+          where: { id: accessKeyId },
+        }),
+        syncMode,
+        new Date(1708443071703),
+        new Date('2024-03-01T00:00:00Z'),
+      );
+      await syncJobs.waitForJobs();
+      return storedJob(jobId);
+    };
+
+    expect(await sync(SyncMode.RANGE)).toMatchObject({
+      state: 'DONE',
+      savedCount: 1,
+      savedTradeCount: 2,
+      marginTradeCount: 0,
+      notSaved: [{ tradeId: 'GONE', reason: 'the exchange did not return it' }],
+    });
+    expect(askedById).toEqual(['T-EARLY,T-LATE,GONE']);
+
+    expect(await sync(SyncMode.ALL)).toMatchObject({
+      state: 'DONE',
+      savedCount: 1,
+      skippedCount: 1,
+      savedTradeCount: 0,
+      skippedTradeCount: 2,
+      marginTradeCount: 1,
+    });
+    expect(askedById).toHaveLength(1);
+    const stored = await prisma.trade.findMany({
+      where: { userId },
+      orderBy: { datetime: 'asc' },
+    });
+    expect(stored).toMatchObject([
+      {
+        tradeId: 'T-EARLY',
+        orderId: 'STRADDLES',
+        accessKeyId,
+        source: 'TRADES',
+      },
+      { tradeId: 'T-LATE', exchange: 'KRAKEN', symbol: 'BTC/USD' },
+    ]);
+    expect(stored[1].amount.toFixed()).toBe(exact);
+  });
 
   // Prisma does not know them, so a generated migration could drop them
   it('has the two unique indexes that are written by hand in the migrations', async () => {

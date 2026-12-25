@@ -1,5 +1,10 @@
 import { Logger } from '@nestjs/common';
-import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
+import {
+  ExchangeNameEnum,
+  OrderSideEnum,
+  Prisma,
+  SyncPartEnum,
+} from '@/generated/prisma/client';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 import {
@@ -20,10 +25,11 @@ export interface Period {
   end: number;
 }
 
-/** One row of the user's history at the exchange: an order, say */
+/** One row of the user's history at the exchange: an order or a trade */
 export interface SyncRow<T = unknown> {
   id: string;
-  // What the row is sorted into a period by, in whole milliseconds. For an order, when it closed
+  // What the row is sorted into a period by, in whole milliseconds. For an order, when it closed;
+  // for a trade, when it was made
   time: number;
   value: T;
 }
@@ -36,16 +42,57 @@ export interface SyncSession {
    * page can be empty, and it is not promised that the pages come newest first.
    */
   readPages(part: SyncPartEnum, period: Period): AsyncIterable<SyncRow[]>;
+
+  /**
+   * Give the exchange's ids of the trades that filled an order, as `readPages` gave the order. None
+   * for a margin order, whose trades the app leaves out.
+   */
+  tradeIdsOf(order: unknown): string[];
+
+  /**
+   * Read these trades, in batches of what the exchange gives in one call. A batch is requested only
+   * when the one before it has been dealt with. Each id gets a row: one that the exchange does not
+   * return is an `UnreadableRow`.
+   */
+  readTradesById(ids: string[]): AsyncIterable<SyncRow<TradeValue>[]>;
 }
 
 /**
- * An order that the exchange's class could not read. It is given among the orders, so that the
- * sync reports it as not saved, with the reason.
+ * An order or a trade that the exchange's class could not read. It is given among the others, so
+ * that the sync reports it as not saved, with the reason.
  */
-export interface UnreadableOrder {
-  id: string;
+export interface UnreadableRow {
   unreadable: string;
 }
+
+/** An unreadable order. An order carries its own id, as those of ccxt do */
+export interface UnreadableOrder extends UnreadableRow {
+  id: string;
+}
+
+/** A trade on margin. The app does not store these, but counts them */
+export interface MarginTrade {
+  isMargin: true;
+}
+
+/** One execution, with the app's own names for the coins */
+export interface ExchangeTrade {
+  orderId: string | null;
+  datetime: Date;
+  symbol: string;
+  base: string;
+  quote: string;
+  side: OrderSideEnum;
+  price: Prisma.Decimal;
+  amount: Prisma.Decimal;
+  cost: Prisma.Decimal;
+  fee: Prisma.Decimal | null;
+  feeCurrency: string | null;
+  rawData: Prisma.InputJsonObject;
+}
+
+/** What the rows of the trades hold */
+export type TradeValue = ExchangeTrade | MarginTrade | UnreadableRow;
 
 export class BaseExchange {
   protected logger = new Logger(BaseExchange.name);

@@ -119,7 +119,9 @@ model Order {
   @@map("order")
 }
 
-// One execution. An order can be filled by several
+// One execution. An order can be filled by several. A trade finds its order by user, exchange and the
+// exchange's order id, not by a foreign key: it can be stored before its order, or without one.
+// The order sync fills this from the exchange's list of trades. It leaves out trades on margin
 model Trade {
   id          Int             @id @default(autoincrement())
   // The exchange's id, or one the app makes for a trade entered by hand
@@ -127,6 +129,7 @@ model Trade {
   // The exchange's id of the order that the trade filled, if known
   orderId     String?         @db.VarChar(256)
   datetime    DateTime        @db.Timestamptz()
+  // The coins by the app's own names, such as BTC for the exchange's XXBT
   symbol      String          @db.VarChar(65)
   base        String          @db.VarChar(32)
   quote       String          @db.VarChar(32)
@@ -284,25 +287,31 @@ enum TransferKindEnum {
 // A unique index allows one RUNNING job per access key. Prisma cannot express it without a preview
 // feature, so it is only in the migration (20261226100000_order_sync_job)
 model OrderSyncJob {
-  id           Int                   @id @default(autoincrement())
-  state        OrderSyncJobStateEnum @default(RUNNING)
+  id                Int                   @id @default(autoincrement())
+  state             OrderSyncJobStateEnum @default(RUNNING)
   // Also the end of what the sync reads, for every part: nothing later than this is read
-  startedAt    DateTime              @default(now()) @db.Timestamptz()
+  startedAt         DateTime              @default(now()) @db.Timestamptz()
   // Moves with each page saved. A RUNNING job whose value is too old is dead
-  updatedAt    DateTime              @updatedAt @db.Timestamptz()
+  updatedAt         DateTime              @updatedAt @db.Timestamptz()
   // null while the job runs
-  endedAt      DateTime?             @db.Timestamptz()
+  endedAt           DateTime?             @db.Timestamptz()
   // The part being read. Null before the first one and once the job is DONE. After a failure it
   // stays, to say where the sync stopped
-  part         SyncPartEnum?
-  // The pages read and saved, and what was done with their rows. They move with each page
-  pagesRead    Int                   @default(0)
-  savedCount   Int                   @default(0)
-  skippedCount Int                   @default(0)
-  // The orders left out, as a list of { orderId, reason }
-  notSaved     Json                  @default("[]")
+  part              SyncPartEnum?
+  // The pages read and saved, and what was done with their rows. They move with each page. A batch
+  // of trades asked for by id counts as a page
+  pagesRead         Int                   @default(0)
+  // Of the orders
+  savedCount        Int                   @default(0)
+  skippedCount      Int                   @default(0)
+  // Of the trades. Those on margin are left out, and only counted
+  savedTradeCount   Int                   @default(0)
+  skippedTradeCount Int                   @default(0)
+  marginTradeCount  Int                   @default(0)
+  // The orders and trades left out, as a list of { orderId, reason } and { tradeId, reason }
+  notSaved          Json                  @default("[]")
   // Why the job failed, never in the exchange's words
-  message      String?               @db.Text
+  message           String?               @db.Text
 
   userId Int
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)

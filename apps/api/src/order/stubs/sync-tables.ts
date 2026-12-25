@@ -18,6 +18,7 @@ export function syncTables() {
   const jobs: Row[] = [];
   const progress: Row[] = [];
   const orders: Row[] = [];
+  const trades: Row[] = [];
   let lastId = 0;
   let lastJobId = 0;
 
@@ -25,6 +26,20 @@ export function syncTables() {
     Object.entries(where).every(([column, value]) => {
       if (column === 'OR') {
         return value.some((other: Row) => matches(row, other));
+      }
+      if (column === 'AND') {
+        return value.every((other: Row) => matches(row, other));
+      }
+      if (column === 'rawData') {
+        const { path, gte = -Infinity, lte = Infinity, lt = Infinity } = value;
+        const found = path.reduce(
+          (o: Row, key: string) => o?.[key],
+          row[column],
+        );
+        return found >= gte && found <= lte && found < lt;
+      }
+      if (value?.gt !== undefined) {
+        return row[column] > value.gt;
       }
       if (column === 'job') {
         return matches(
@@ -62,6 +77,9 @@ export function syncTables() {
         pagesRead: 0,
         savedCount: 0,
         skippedCount: 0,
+        savedTradeCount: 0,
+        skippedTradeCount: 0,
+        marginTradeCount: 0,
         notSaved: [],
         message: null,
         ...data,
@@ -110,8 +128,12 @@ export function syncTables() {
     ),
   };
   const order = {
-    findMany: jest.fn(async ({ where }: Row) =>
-      orders.filter((row) => matches(row, where)).map((row) => ({ ...row })),
+    // Rows are stored in the order of their ids
+    findMany: jest.fn(async ({ where, take }: Row) =>
+      orders
+        .filter((row) => matches(row, where))
+        .slice(0, take)
+        .map((row) => ({ ...row })),
     ),
     createMany: jest.fn(async ({ data, skipDuplicates }: Row) => {
       let count = 0;
@@ -129,6 +151,27 @@ export function syncTables() {
       return { count };
     }),
   };
+  const trade = {
+    findMany: jest.fn(async ({ where }: Row) =>
+      trades.filter((row) => matches(row, where)).map((row) => ({ ...row })),
+    ),
+    createMany: jest.fn(async ({ data, skipDuplicates }: Row) => {
+      let count = 0;
+      for (const row of data as Row[]) {
+        const { userId, exchange, symbol, tradeId } = row;
+        const key = { userId, exchange, symbol, tradeId };
+        if (trades.some((other) => matches(other, key))) {
+          if (!skipDuplicates) {
+            throw duplicateRow();
+          }
+          continue;
+        }
+        trades.push({ id: nextId(), ...row });
+        count += 1;
+      }
+      return { count };
+    }),
+  };
   // The one statement written by hand, which appends to the job's list
   const $executeRaw = jest.fn(
     async (_sql: TemplateStringsArray, notSaved: string, jobId: number) => {
@@ -140,10 +183,16 @@ export function syncTables() {
   const $transaction = jest.fn(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async (work: (tx: object) => Promise<unknown>, _options?: Row) => {
-      const tables = [jobs, progress, orders];
+      const tables = [jobs, progress, orders, trades];
       const before = tables.map((rows) => rows.map((row) => ({ ...row })));
       try {
-        return await work({ orderSyncJob, syncProgress, order, $executeRaw });
+        return await work({
+          orderSyncJob,
+          syncProgress,
+          order,
+          trade,
+          $executeRaw,
+        });
       } catch (error) {
         tables.forEach((rows, i) => rows.splice(0, rows.length, ...before[i]));
         throw error;
@@ -155,11 +204,13 @@ export function syncTables() {
     jobs,
     progress,
     orders,
+    trades,
     orderSyncJob,
     syncProgress,
     order,
+    trade,
     $transaction,
-    // The orders are not here: a sync may use them only through a transaction
+    // The orders and trades are not here: a sync may use them only through a transaction
     prisma: {
       orderSyncJob,
       syncProgress,

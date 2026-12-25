@@ -1,7 +1,7 @@
 import { ArgumentsHost, HttpException, Logger } from '@nestjs/common';
 import { BaseError } from 'ccxt';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
-import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
 import {
   BINANCE_CALLS,
   BITSTAMP_CALLS,
@@ -16,7 +16,7 @@ import {
 } from '@lib/exchange/shared/key-check';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { KRAKEN_CALL_COSTS } from '@lib/exchange/shared/kraken-pacer';
-import { krakenKeyInfo, readOrders } from '@lib/exchange/stubs';
+import { krakenKeyInfo, krakenTrade, readOrders } from '@lib/exchange/stubs';
 import { PriceService } from '@price/price.service';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
@@ -86,6 +86,14 @@ const answers: Record<string, unknown> = {
       },
       count: 1,
     },
+  },
+  'POST api.kraken.com/0/private/TradesHistory': {
+    error: [],
+    result: { trades: { 'TAAAAA-BBBBB-CCCCCC': krakenTrade('O-1', minute) } },
+  },
+  'POST api.kraken.com/0/private/QueryTrades': {
+    error: [],
+    result: { 'TAAAAA-BBBBB-CCCCCC': krakenTrade('O-1', minute) },
   },
   'POST api.kraken.com/0/private/GetApiKeyInfo': krakenKeyInfo(),
 
@@ -297,6 +305,8 @@ describe('Allowed calls', () => {
         { method: 'GET', api: 'public', path: 'AssetPairs' },
         { method: 'GET', api: 'public', path: 'OHLC' },
         { method: 'POST', api: 'private', path: 'ClosedOrders' },
+        { method: 'POST', api: 'private', path: 'TradesHistory' },
+        { method: 'POST', api: 'private', path: 'QueryTrades' },
         { method: 'POST', api: 'private', path: 'GetApiKeyInfo' },
       ]);
     });
@@ -417,6 +427,34 @@ describe('Allowed calls', () => {
       });
     });
 
+    const readTrades = async (client: KrakenExchange) => {
+      const read: string[][] = [];
+      await client.withSyncSession(async (session) => {
+        const period = { start: 0, end: Date.now() };
+        for (const pages of [
+          session.readPages(SyncPartEnum.TRADES, period),
+          session.readTradesById(['TAAAAA-BBBBB-CCCCCC']),
+        ]) {
+          for await (const rows of pages) {
+            read.push(rows.map(({ id }) => id));
+          }
+        }
+      });
+      return read;
+    };
+
+    it('should fetch the trades of Kraken, of a period and by id', async () => {
+      await expect(
+        readTrades(createClient(KRAKEN) as KrakenExchange),
+      ).resolves.toEqual([['TAAAAA-BBBBB-CCCCCC'], ['TAAAAA-BBBBB-CCCCCC']]);
+      expect(sent).toEqual([
+        'GET api.kraken.com/0/public/Assets',
+        'GET api.kraken.com/0/public/AssetPairs',
+        'POST api.kraken.com/0/private/TradesHistory',
+        'POST api.kraken.com/0/private/QueryTrades',
+      ]);
+    });
+
     it('should fetch the closed orders of Kraken', async () => {
       const client = createClient(KRAKEN) as KrakenExchange;
 
@@ -450,6 +488,9 @@ describe('Allowed calls', () => {
           }
         }
         await createClient(name).validateCredentials();
+        if (name === KRAKEN) {
+          await readTrades(createClient(name) as KrakenExchange);
+        }
 
         expect([...new Set(sent)].sort()).toEqual(requestsTo(host).sort());
         expect(new Set(sent).size).toBe(calls.length);
@@ -840,7 +881,7 @@ describe('Allowed calls', () => {
       const exchange: any = client.exchange;
       jest
         .spyOn(exchange, 'privatePostClosedOrders')
-        .mockImplementation(() => exchange.privatePostTradesHistory());
+        .mockImplementation(() => exchange.privatePostOpenOrders());
 
       const error = await errorOf(() =>
         readOrders(client, [new Date(0), new Date()]),

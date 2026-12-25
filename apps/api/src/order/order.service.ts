@@ -21,7 +21,8 @@ import { AccessKey, Order, SyncPartEnum } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import {
   SyncMode,
-  SyncSession,
+  SyncRow,
+  TradeValue,
   UnreadableOrder,
 } from '@lib/exchange/exchange.base';
 import { describeError } from '@lib/exchange/shared/key-check';
@@ -31,12 +32,14 @@ import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
 import {
   findUnreadPeriods,
-  NotSavedOrder,
+  NotSavedRow,
   PageSaver,
   SyncJobEndedError,
   syncPart,
+  whileRunning,
 } from '@order/sync-part';
 import { requestedPeriods } from '@order/sync-periods';
+import { syncMissingTrades, tradeSaver } from '@order/sync-trades';
 
 /** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
@@ -209,8 +212,8 @@ export class OrderService {
     userId: number,
     accessKey: AccessKey,
     ccxtOrders: any[],
-  ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedOrder[] } {
-    const notSaved: NotSavedOrder[] = [];
+  ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedRow[] } {
+    const notSaved: NotSavedRow[] = [];
     const leaveOut = (orderId: string, reason: string) => {
       this.logger.warn(`Order "${orderId}" is not saved: ${reason}`);
       notSaved.push({ orderId, reason });
@@ -294,14 +297,13 @@ export class OrderService {
     throw new OrderFetchError(message);
   }
 
-  /** The pages of a session, with a failure to read one thrown by `_throwFetchError` */
-  private async *_readPages(
-    session: SyncSession,
+  /** Pages of a session, with a failure to read one thrown by `_throwFetchError` */
+  private async *_fromExchange<T>(
+    pages: AsyncIterable<T>,
     tradesPermission: string | undefined,
-    ...args: Parameters<SyncSession['readPages']>
   ) {
     try {
-      yield* session.readPages(...args);
+      yield* pages;
     } catch (error) {
       this._throwFetchError(error, tradesPermission);
     }
@@ -318,7 +320,8 @@ export class OrderService {
    * exchange at any time, so the key is checked again first, as when it was added. A key that fails
    * gets the same 403 (or 502 if the exchange cannot be reached), and nothing is read.
    *
-   * The returned function saves each page as it is read (see `syncPart`), so what was saved before a
+   * The returned function reads the orders, then the trades, then by id the trades that the orders of
+   * this sync still lack (see `syncMissingTrades`). It saves each page as it is read (see `syncPart`), so what was saved before a
    * failure stays. A read that fails gets its message from `throwSyncFailureAnswer`; any other
    * failure is a plain Error; if the job has ended meanwhile, it is a `SyncJobEndedError`. An order
    * that cannot be stored is not a failure: it is left out, logged and listed in the job's
@@ -376,25 +379,62 @@ export class OrderService {
         await exchange
           .withSyncSession(async (session) => {
             hasBegun = true;
-            const part = SyncPartEnum.ORDERS;
-            await syncPart(this.prisma, {
-              jobId,
-              part,
-              periods:
+            const readPart = async <T>(
+              part: SyncPartEnum,
+              savePage: PageSaver<T>,
+            ) => {
+              // First, so that a failure to find the periods is not put down to the part before
+              await whileRunning(
+                this.prisma,
+                jobId,
+                { part },
+                async () => undefined,
+              );
+              const periods =
                 requested ??
                 (await findUnreadPeriods(
                   this.prisma,
                   accessKey,
                   part,
                   startedAt,
-                )),
-              readPages: (period) =>
-                this._readPages(session, tradesPermission, part, period),
-              savePage: this._orderSaver(userId, accessKey),
+                ));
+              await syncPart(this.prisma, {
+                jobId,
+                part,
+                periods,
+                readPages: (period) =>
+                  this._fromExchange(
+                    session.readPages(part, period) as AsyncIterable<
+                      SyncRow<T>[]
+                    >,
+                    tradesPermission,
+                  ),
+                savePage,
+              });
+              return periods;
+            };
+
+            const orderPeriods = await readPart(
+              SyncPartEnum.ORDERS,
+              this._orderSaver(userId, accessKey),
+            );
+            const saveTrades = tradeSaver(accessKey);
+            await readPart<TradeValue>(SyncPartEnum.TRADES, saveTrades);
+            await syncMissingTrades(this.prisma, {
+              jobId,
+              accessKey,
+              orderPeriods,
+              tradeIdsOf: session.tradeIdsOf,
+              readTradesById: (ids) =>
+                this._fromExchange(
+                  session.readTradesById(ids),
+                  tradesPermission,
+                ),
+              savePage: saveTrades,
             });
           })
           .catch((error: unknown) => {
-            // Once it has begun, `_readPages` handles the failures of the exchange, and any other
+            // Once it has begun, `_fromExchange` handles the failures of the exchange, and any other
             // is one of ours
             if (hasBegun) {
               throw error;

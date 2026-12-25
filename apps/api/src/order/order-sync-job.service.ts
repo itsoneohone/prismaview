@@ -127,6 +127,9 @@ export class OrderSyncJobService {
       pagesRead: job.pagesRead,
       savedCount: job.savedCount,
       skippedCount: job.skippedCount,
+      savedTradeCount: job.savedTradeCount,
+      skippedTradeCount: job.skippedTradeCount,
+      marginTradeCount: job.marginTradeCount,
       notSaved: job.notSaved,
       message: job.message,
     };

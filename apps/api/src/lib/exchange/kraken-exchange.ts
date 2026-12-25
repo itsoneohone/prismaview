@@ -13,6 +13,7 @@ import {
   Period,
   SyncRow,
   SyncSession,
+  TradeValue,
   UnreadableOrder,
 } from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
@@ -27,6 +28,10 @@ import {
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
+import {
+  isMarginOrder,
+  toTradeValue,
+} from 'src/lib/exchange/shared/kraken-trade';
 import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
 
@@ -146,6 +151,9 @@ const historyWindow = ({ start, end }: Period): HistoryWindow => ({
   start: Math.max(0, Math.floor(start / 1000) - 1),
   end: Math.floor(end / 1000) + 1,
 });
+
+// How many trades Kraken gives by id in one call
+const TRADES_PER_CALL = 20;
 
 /**
  * Give the time of a row in whole milliseconds, from Kraken's seconds with a fraction, or
@@ -362,6 +370,16 @@ export class KrakenExchange extends BaseExchange {
     return result;
   }
 
+  /** Give the cursor to the page after this one, or `undefined` if this is the last */
+  private nextCursorOf(result: { cursor?: any }): string | undefined {
+    const nextCursor = result.cursor?.next ?? '';
+    if (typeof nextCursor !== 'string') {
+      // Not the last page, so ending here would leave rows out
+      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
+    }
+    return nextCursor || undefined;
+  }
+
   /**
    * Load the markets, which ccxt's parser needs to name an order's symbol. Unlike
    * `BaseExchange.loadMarkets`, this throws if it fails.
@@ -439,13 +457,8 @@ export class KrakenExchange extends BaseExchange {
       with_cursor: true,
       ...(cursor && { cursor }),
     });
-    const { closed, cursor: cursors } = this.closedOrdersResultOf(response);
-
-    const nextCursor = cursors?.next ?? '';
-    if (typeof nextCursor !== 'string') {
-      // Not the last page, so ending here would leave orders out
-      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
-    }
+    const result = this.closedOrdersResultOf(response);
+    const { closed } = result;
     const rawOrders = Object.entries<object>(closed).map(([id, order]) => ({
       id,
       ...order,
@@ -458,8 +471,96 @@ export class KrakenExchange extends BaseExchange {
         time: toRowTime(closed[value.id].closetm) ?? period.end,
         value,
       })),
-      nextCursor: nextCursor || undefined,
+      nextCursor: this.nextCursorOf(result),
     };
+  }
+
+  /** Map one of Kraken's trades to a row. `timeIfNone` is for one that has no time */
+  private toTradeRow(
+    id: string,
+    trade: any,
+    timeIfNone: number,
+  ): SyncRow<TradeValue> {
+    const time = toRowTime(trade?.time);
+    return {
+      id,
+      time: time ?? timeIfNone,
+      value: toTradeValue(this.exchange, trade, time),
+    };
+  }
+
+  /**
+   * Read one page of trades, as `readClosedOrdersPage` does for orders. ccxt's `fetchMyTrades` sends
+   * no cursor, and Kraken's offset is deprecated.
+   */
+  private async readTradesPage(
+    window: HistoryWindow,
+    period: Period,
+    cursor?: string,
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-trade-history
+    const result = this.resultOf(
+      await this.exchange.privatePostTradesHistory({
+        ...window,
+        with_cursor: true,
+        ...(cursor && { cursor }),
+      }),
+    );
+    if (!this.exchange.isDictionary(result.trades)) {
+      throw new ExchangeNotAvailable('The answer holds no trades');
+    }
+    return {
+      rows: Object.entries(result.trades).map(([id, trade]) =>
+        this.toTradeRow(id, trade, period.end),
+      ),
+      nextCursor: this.nextCursorOf(result),
+    };
+  }
+
+  /** See `SyncSession.readTradesById` */
+  private async *readTradesById(
+    ids: string[],
+    pacer: KrakenPacer,
+  ): AsyncGenerator<SyncRow<TradeValue>[]> {
+    for (let i = 0; i < ids.length; i += TRADES_PER_CALL) {
+      const asked = ids.slice(i, i + TRADES_PER_CALL);
+      let trades: Record<string, unknown>;
+      try {
+        // https://docs.kraken.com/api/docs/rest-api/get-trades-info
+        trades = await pacer.call('QueryTrades', async () =>
+          this.resultOf(
+            await this.exchange.privatePostQueryTrades({
+              txid: asked.join(','),
+            }),
+          ),
+        );
+      } catch (error) {
+        this.logSyncFailure(error);
+        throw error;
+      }
+      const isGiven = (id: string) => Object.hasOwn(trades, id);
+      this.logger.log(
+        `Fetched ${asked.filter(isGiven).length} of ${asked.length} trades by id`,
+      );
+      // The time of these rows is not used: they are no part of a period
+      yield asked.map((id) =>
+        isGiven(id)
+          ? this.toTradeRow(id, trades[id], 0)
+          : {
+              id,
+              time: 0,
+              value: { unreadable: 'the exchange did not return it' },
+            },
+      );
+    }
+  }
+
+  /** See `SyncSession.tradeIdsOf`. The order lists them because it was asked for with `trades` */
+  private tradeIdsOf(order: any): string[] {
+    const trades: unknown = order?.info?.trades;
+    return Array.isArray(trades) && !isMarginOrder(order.info)
+      ? trades.filter((id) => typeof id === 'string' && id !== '')
+      : [];
   }
 
   /** Read one page of a part, paced. Only the call and its mapping differ from part to part */
@@ -473,6 +574,8 @@ export class KrakenExchange extends BaseExchange {
         return pacer.call('ClosedOrders', () =>
           this.readClosedOrdersPage(...page),
         );
+      case SyncPartEnum.TRADES:
+        return pacer.call('TradesHistory', () => this.readTradesPage(...page));
       default:
         throw new Error(`The sync of ${part} is not built`);
     }
@@ -582,6 +685,8 @@ export class KrakenExchange extends BaseExchange {
         }
         await sync({
           readPages: (part, period) => this.readPages(part, period, pacer),
+          tradeIdsOf: (order) => this.tradeIdsOf(order),
+          readTradesById: (ids) => this.readTradesById(ids, pacer),
         });
       }),
     );

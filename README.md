@@ -7,7 +7,7 @@ It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and Rabb
 talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 - **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders
-  into the database, in the background. Kraken works today; Binance and Bitstamp are listed but their order sync
+  and your trades into the database, in the background. Kraken works today; Binance and Bitstamp are listed but their order sync
   is not built. You can also add, change and delete orders by hand. For the permissions the key
   needs, see [Exchange key permissions](#exchange-key-permissions).
 - **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
@@ -118,7 +118,7 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
-`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a new page of orders before
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a new page before
 the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
 With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
 
@@ -226,32 +226,34 @@ What the check can answer:
   wrong with the key; the server log names the exchange's answer (for Kraken, such as
   "EGeneral:Invalid arguments").
 
-In all these cases a new key is not saved, and a sync fetches and saves no orders.
+In all these cases a new key is not saved, and a sync fetches and saves nothing.
 
-`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
-Each mode goes by the time an order was closed, and skips the orders that are already stored from
-the same exchange, and those that you entered by hand with the exchange's order id:
+`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says what to fetch.
+A sync reads your closed orders first, then your trades. Each mode does the same for both, and goes
+by the time an order was closed and a trade was made. It skips the orders and trades that are
+already stored from the same exchange, and the orders that you entered by hand with the exchange's
+order id:
 
-- **`ALL`:** every closed order that can be stored (see below), up to now, whatever was read
-  before. Use it to repair gaps, or to get back orders that you deleted.
+- **`ALL`:** every closed order and every trade that can be stored (see below), up to now, whatever
+  was read before. Use it to repair gaps, or to get back orders that you deleted.
 - **`RECENT`:** everything, from the start until now, that no sync of this key has read yet. So it
   also fetches what lies before or between the periods of earlier `RANGE` syncs, and goes on where
   a sync of any mode stopped. This is the one for every day, and for the first sync too.
-- **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
-  that period but closed after it is not included. A date without a time means a whole day, UTC:
+- **`RANGE`:** the orders closed, and the trades made, from `startDate` to `endDate`, both included.
+  An order opened in that period but closed after it is not included. A date without a time means a whole day, UTC:
   `startDate` from the start of that day, `endDate` to the end of it. What lies in the future is
-  not read: a period wholly in the future ends as `DONE` with no orders.
+  not read: a period wholly in the future ends as `DONE` with nothing saved.
 
 `ALL` and `RECENT` ignore `startDate` and `endDate`. "Now" is the time the sync started, for the
-whole sync. An order closed after that is left for the next one.
+whole sync. An order closed after that, or a trade made after it, is left for the next one.
 
-The app asks for the orders 50 at a time, the newest first, with no wait in between. If Kraken
-refuses a request because too many were made, the app waits about 9 seconds, tries again, and goes
-on at about 6 seconds for every 50 orders until the sync ends. So a large account can still take
-long.
+The app asks for the orders 50 at a time and the trades 100 at a time, the newest first, with no
+wait in between. If Kraken refuses a request because too many were made, the app waits about 9
+seconds, tries again, and goes on at about 6 seconds a page until the sync ends. So a large account
+can still take long.
 
 **Each page is saved as soon as it is read**, together with how far back the sync has got. A sync
-that fails or is stopped keeps the orders it saved, and the next `RECENT` reads only the rest. The
+that fails or is stopped keeps what it saved, and the next `RECENT` reads only the rest. The
 progress belongs to the access key: a key that you delete and add again starts from nothing.
 
 `RECENT` does not bring back a synced order that you have deleted, with these exceptions:
@@ -263,7 +265,8 @@ progress belongs to the access key: a key that you delete and add again starts f
 - **A sync stopped while Kraken's pages did not come newest first.** The app then cannot tell how
   far the sync got, so the next `RECENT` reads that whole period again. The server's log says so.
 - **The first `RECENT` after the update to this version of the app.** The orders stored earlier do
-  not say what was read, so it reads everything once more, and skips what is stored.
+  not say what was read, so it reads everything once more, and skips what is stored. In the same
+  way, the first `RECENT` after the update that added the trades reads all of them.
 
 `ALL` brings back every deleted order, and `RANGE` those closed in its period.
 
@@ -286,8 +289,32 @@ Kraken gives the price of a trailing order as an offset from the market, which i
 the price. Such an order is stored with the average price it was filled at, and one with no fill
 is left out.
 
+An order can be filled by several trades. About the trades:
+
+- **A trade names its order by the exchange's order id.** If the order closes after the period of the
+  sync, the trade is stored without its order, which a later sync brings.
+- **The orders of a `RANGE` have all their trades.** If an order was opened before the period, the
+  app asks Kraken by id, at most 20 in one request, for its trades that are not stored yet. They do
+  not count as read for that time, so a `RECENT` still reads it. The app does not look at orders that
+  were stored with another key: a `RECENT` reads their trades. The other modes do not need any of
+  this, as they read the trades from the start.
+- **Trades on margin are left out,** and only counted. Their orders are stored.
+- **The coins have the app's own names:** `BTC` for Kraken's `XBT` and `XXBT`, `EUR` for `ZEUR`, `ETH`
+  for `ETH2`. A coin in another wallet of Kraken, such as `ETH.F` or `MATIC04.S`, has the name of the
+  coin. A name that the app does not know is stored as Kraken gives it.
+- **The fee is in the quote currency,** as Kraken lists it with the trade. Kraken can have taken it in
+  another coin.
+- **A trade that the app cannot read,** such as one of a pair that cannot be split (see above), or that
+  Kraken does not return when asked by id, does not stop the sync. It is listed under `notSaved` like
+  an order. For a pair that Kraken no longer lists, a trade can name it in an older form, such as
+  `XICNXETH`, which the app does not split. So an order can be stored and its trade left out.
+- **Two keys of the same account share their trades:** one that both read is stored once.
+
+**A Kraken key with a query start date gives only part of your history:** Kraken returns nothing
+older, and the app does not notice that something is missing. Make the key without such a date.
+
 `POST /order/sync` checks the request and the key, then answers 202 with the id of a job. It does
-not wait for the orders, which are fetched and saved in the background:
+not wait for the orders and trades, which are fetched and saved in the background:
 
 ```json
 { "jobId": 12 }
@@ -302,21 +329,32 @@ not wait for the orders, which are fetched and saved in the background:
   "startedAt": "2026-12-26T10:00:00.000Z",
   "endedAt": "2026-12-26T10:00:09.000Z",
   "part": null,
-  "pagesRead": 3,
+  "pagesRead": 6,
   "savedCount": 120,
   "skippedCount": 4,
-  "notSaved": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
+  "savedTradeCount": 210,
+  "skippedTradeCount": 7,
+  "marginTradeCount": 2,
+  "notSaved": [
+    { "orderId": "OAAAAA-BBBBB-CCCCCC", "reason": "it has no price" },
+    { "tradeId": "TAAAAA-BBBBB-CCCCCC", "reason": "its price cannot be read" }
+  ],
   "message": null
 }
 ```
 
-- **`state`:** `RUNNING`, `DONE` or `FAILED`. The orders saved before a sync failed stay.
+- **`state`:** `RUNNING`, `DONE` or `FAILED`. What was saved before a sync failed stays.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
-- **`part`:** what the sync is reading: `ORDERS`, the only part today. After a failure it says where
-  the sync stopped. It is `null` before the first part and once the sync is `DONE`.
-- **`pagesRead`:** how many pages of up to 50 orders the app has read and saved so far.
+- **`part`:** what the sync is reading: `ORDERS`, then `TRADES`. After a failure it says where the
+  sync stopped. It is `null` before the first part and once the sync is `DONE`.
+- **`pagesRead`:** how many pages the app has read and saved so far, of up to 50 orders or 100 trades.
+  A request for trades by id counts as a page.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
-  they were already stored. They and `notSaved` grow with each page.
+  they were already stored.
+- **`savedTradeCount`, `skippedTradeCount`:** the same for the trades.
+- **`marginTradeCount`:** how many trades were left out because they were on margin.
+- **`notSaved`:** the orders (`orderId`) and trades (`tradeId`) that could not be stored, each with the
+  reason. This list and the counts grow with each page.
 - **`message`:** why the sync failed; `null` if it did not.
 
 A job of another user, or one that does not exist, answers 404.
@@ -333,14 +371,14 @@ If a sync cannot start, `POST /order/sync` answers one of these, and makes no jo
   the secret of the access key cannot be read, delete the key and add it again.
 
 If a sync fails after the 202, its job is `FAILED` with one of these messages. All but the one of a
-sync that did not finish begin with the part that failed, such as "The sync of the orders failed.",
+sync that did not finish begin with the part that failed, such as "The sync of the trades failed.",
 unless the sync failed before the first part, while it loaded the exchange's list of markets. A
 `RECENT` sync reads what is left:
 
 - **A message of the 403 or 502 above:** the exchange refused the key during the sync, or could not
   be reached.
 - **"The exchange is refusing requests because too many were made. Wait a few minutes, then try
-  again.":** the exchange's rate limit was reached. While it reads your orders, the app
+  again.":** the exchange's rate limit was reached. While it reads your orders and trades, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
 - **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.":** the

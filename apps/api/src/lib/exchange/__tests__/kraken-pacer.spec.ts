@@ -35,6 +35,8 @@ describe('KrakenPacer', () => {
   // Written out, so that a call paced at the cost of another one is seen
   it.each([
     ['ClosedOrders', 2],
+    ['TradesHistory', 2],
+    ['QueryTrades', 1],
     ['GetApiKeyInfo', 1],
   ] as const)(
     'should pace %s at its own cost of %i, only after a refusal',

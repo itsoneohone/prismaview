@@ -49,6 +49,7 @@ import {
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
+  krakenTradesAccount,
   orderRows,
   syncSession,
   syncSessionOf,
@@ -499,6 +500,7 @@ describe('OrderService', () => {
         let pagesAnswered = -1; // The first request is the key check's
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
+          ...krakenTradesAccount({}),
           GetApiKeyInfo: jsonAnswer(krakenKeyInfo(permissions)),
           ClosedOrders: (params) => {
             pagesAnswered += 1;
@@ -997,6 +999,7 @@ describe('OrderService', () => {
         });
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
+          ...krakenTradesAccount({}),
           GetApiKeyInfo: jsonAnswer(krakenKeyInfo()),
           // The first one is for the key check
           ClosedOrders: [jsonAnswer(krakenOrdersPage({})), ...pages],
@@ -1451,6 +1454,7 @@ describe('OrderService', () => {
         jest.spyOn(client, 'validateCredentials').mockImplementation(acceptKey);
         fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
+          ...krakenTradesAccount({}),
           ClosedOrders: jsonAnswer({ error: [], result: { closed } }),
         });
         createSpy.mockReturnValue(client);

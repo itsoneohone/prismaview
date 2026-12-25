@@ -11,7 +11,7 @@ import {
   RateLimitExceeded,
 } from 'ccxt';
 import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
-import { SyncRow } from '@lib/exchange/exchange.base';
+import { SyncRow, SyncSession } from '@lib/exchange/exchange.base';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import {
   droppedAnswer,
@@ -21,6 +21,8 @@ import {
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
+  krakenTrade,
+  krakenTradesAccount,
   readOrders as readOrdersOf,
 } from '@lib/exchange/stubs';
 import { sleep } from '@/shared/utils/time';
@@ -364,13 +366,157 @@ describe('KrakenExchange.withSyncSession', () => {
       await expect(
         client.withSyncSession(async ({ readPages }) => {
           const period = { start: start.getTime(), end: end.getTime() };
-          await readPages(SyncPartEnum.TRADES, period)
+          await readPages(SyncPartEnum.LEDGER, period)
             [Symbol.asyncIterator]()
             .next();
         }),
-      ).rejects.toThrow('The sync of TRADES is not built');
+      ).rejects.toThrow('The sync of LEDGER is not built');
       expect(requests).toHaveLength(2);
     });
+  });
+
+  describe('trades', () => {
+    const period = { start: start.getTime(), end: end.getTime() };
+    const readTrades = async (
+      answers: Record<string, FakeAnswer | FakeAnswer[]>,
+      pagesOf: (session: SyncSession) => AsyncIterable<SyncRow[]> = (session) =>
+        session.readPages(SyncPartEnum.TRADES, period),
+    ) => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ...answers,
+      });
+      const pages: SyncRow<any>[][] = [];
+      await client.withSyncSession(async (session) => {
+        for await (const page of pagesOf(session)) {
+          pages.push(page as SyncRow<any>[]);
+        }
+      });
+      return {
+        pages,
+        calls: requests
+          .filter(({ method }) => method === 'POST')
+          .map(({ endpoint, params }) => [endpoint, params]),
+      };
+    };
+
+    it('should be read newest first by cursor, in the same window on every page', async () => {
+      const { pages, calls } = await readTrades(
+        krakenTradesAccount(
+          {
+            'T-OLD': krakenTrade('O-1', start.getTime() / 1000 - 0.5),
+            'T-1': krakenTrade('O-1', 1700000100.703),
+            'T-2': krakenTrade('O-1', 1700000200),
+            'T-3': krakenTrade('O-1', 1700000300),
+          },
+          2,
+        ),
+      );
+
+      expect(pages.map(ids)).toEqual([['T-3', 'T-2'], ['T-1']]);
+      expect(pages[1][0].time).toBe(1700000100703);
+      const window = {
+        start: firstPageParams.start,
+        end: firstPageParams.end,
+        with_cursor: 'true',
+      };
+      // In full: no offset, and not the deprecated `ledgers`
+      expect(calls).toEqual([
+        ['TradesHistory', window],
+        ['TradesHistory', { ...window, cursor: 'after-2' }],
+      ]);
+    });
+
+    it('should be asked for by id, at most 20 in one call, with a row for each', async () => {
+      const wanted = Array.from({ length: 41 }, (_, i) => `T-${i}`);
+      const account = Object.fromEntries(
+        wanted
+          .filter((id) => id !== 'T-7')
+          .map((id) => [id, krakenTrade('O-1', 1700000000)]),
+      );
+
+      const { pages, calls } = await readTrades(
+        krakenTradesAccount(account),
+        ({ readTradesById }) => readTradesById(wanted),
+      );
+
+      expect(calls).toEqual(
+        [wanted.slice(0, 20), wanted.slice(20, 40), wanted.slice(40)].map(
+          (batch) => ['QueryTrades', { txid: batch.join(',') }],
+        ),
+      );
+      expect(pages.flatMap(ids)).toEqual(wanted);
+      expect(pages[0][7].value).toEqual({
+        unreadable: 'the exchange did not return it',
+      });
+      expect(pages[0][8].value).toMatchObject({ symbol: 'BTC/USD' });
+    });
+
+    it('should not be asked for if there is no id', async () => {
+      const { calls } = await readTrades({}, ({ readTradesById }) =>
+        readTradesById([]),
+      );
+
+      expect(calls).toEqual([]);
+    });
+
+    it('should share the retries of a sync with the orders', async () => {
+      const limited = refuse('EAPI:Rate limit exceeded');
+      const none = jsonAnswer({ error: [], result: { trades: {} } });
+
+      await expect(
+        readTrades(
+          {
+            ClosedOrders: [limited, limited, jsonAnswer(krakenOrdersPage({}))],
+            TradesHistory: [limited, limited, none],
+            QueryTrades: limited,
+          },
+          async function* (session) {
+            yield* session.readPages(SyncPartEnum.ORDERS, period);
+            yield* session.readPages(SyncPartEnum.TRADES, period);
+            yield* session.readTradesById(['T-1']);
+          },
+        ),
+      ).rejects.toBeInstanceOf(DDoSProtection);
+      // Four calls were repeated, and not the fifth that was refused
+      expect(Logger.prototype.warn).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ['no list of trades', { result: {} }],
+      ['an unusable cursor', { result: { trades: {}, cursor: { next: 5 } } }],
+    ])('should fail on an answer with %s', async (_name, answer) => {
+      await expect(
+        readTrades({ TradesHistory: jsonAnswer({ error: [], ...answer }) }),
+      ).rejects.toBeInstanceOf(ExchangeNotAvailable);
+    });
+
+    it.each<[string, object, string[]]>([
+      ['a common order', {}, ['T-1', 'T-2']],
+      ['an order without trades', { trades: undefined }, []],
+      ['a margin order', { descr: { leverage: '5:1' } }, []],
+      [
+        'an order that settles a position',
+        { descr: { leverage: 'none', ordertype: 'settle-position' } },
+        [],
+      ],
+    ])('should give the trade ids of %s', async (_name, changes, expected) => {
+      let given: string[];
+      await createSession(async ({ tradeIdsOf }) => {
+        given = tradeIdsOf({
+          info: { ...krakenOrder(), trades: ['T-1', 'T-2'], ...changes },
+        });
+      });
+
+      expect(given).toEqual(expected);
+    });
+
+    const createSession = (sync: (session: SyncSession) => Promise<void>) => {
+      const client = createClient();
+      fakeNetwork(client.exchange, krakenMarketAnswers);
+      return client.withSyncSession(sync);
+    };
   });
 
   describe('the time of an order', () => {

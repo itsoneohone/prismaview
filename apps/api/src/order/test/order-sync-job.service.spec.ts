@@ -363,6 +363,9 @@ describe('OrderSyncJobService', () => {
         pagesRead: 2,
         savedCount: 1,
         skippedCount: 1,
+        savedTradeCount: 0,
+        skippedTradeCount: 0,
+        marginTradeCount: 0,
         notSaved: [],
         message: null,
       });
@@ -384,6 +387,9 @@ describe('OrderSyncJobService', () => {
         pagesRead: 3,
         savedCount: 1,
         skippedCount: 1,
+        savedTradeCount: 0,
+        skippedTradeCount: 0,
+        marginTradeCount: 0,
         notSaved: [{ orderId: 'REJECTED', reason: expect.any(String) }],
         message: null,
       });
@@ -397,12 +403,15 @@ describe('OrderSyncJobService', () => {
       await service.waitForJobs();
 
       const { startedAt } = await getJob(jobId);
-      expect(tables.progress).toEqual([
-        expect.objectContaining({
-          periodStart: new Date(0),
-          periodEnd: startedAt,
-        }),
-      ]);
+      expect(tables.progress).toEqual(
+        ['ORDERS', 'TRADES'].map((part) =>
+          expect.objectContaining({
+            part,
+            periodStart: new Date(0),
+            periodEnd: startedAt,
+          }),
+        ),
+      );
     });
 
     it('should have an `updatedAt` that each page saved moves', async () => {
@@ -533,6 +542,9 @@ describe('OrderSyncJobService', () => {
           pagesRead: 2,
           savedCount: 1,
           skippedCount: 1,
+          savedTradeCount: 0,
+          skippedTradeCount: 0,
+          marginTradeCount: 0,
           notSaved: [],
           message: `The sync of the orders failed. ${message}`,
         });
@@ -586,7 +598,8 @@ describe('OrderSyncJobService', () => {
 
       await expect(getJob(jobId)).resolves.toMatchObject({
         state: 'FAILED',
-        message: `The sync of the orders failed. ${internal}`,
+        // The last part that it read
+        message: `The sync of the trades failed. ${internal}`,
         savedCount: 1,
       });
     });
@@ -596,8 +609,9 @@ describe('OrderSyncJobService', () => {
       orders.open();
       await service.waitForJobs();
 
-      // The part, the start of the period, three pages and its end
-      expect(tables.$transaction).toHaveBeenCalledTimes(6);
+      // The part, twice, the start of the period, three pages and its end; for the trades the same
+      // without a page, and the search for the trades that the orders lack
+      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1);
       for (const [, { timeout }] of tables.$transaction.mock.calls) {
         expect(timeout).toBeGreaterThan(5_000);
         expect(timeout).toBeLessThan(60_000);
