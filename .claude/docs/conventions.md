@@ -3,7 +3,7 @@ type: reference
 title: PrismaView code conventions
 description: The patterns apps/api follows — tools and versions, style, tests, commits, errors and file layout — and the rules a change must respect.
 tags: [conventions, nestjs, testing]
-timestamp: 2026-12-12
+timestamp: 2026-12-25
 ---
 
 # Code Conventions
@@ -84,11 +84,19 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - Always `await` (or return) `expect(promise).resolves` and `.rejects`; without it the assertion
   never runs. Never commit `describe.only` or `it.only`, or a test that only asserts `true`. A
   test's name says what it checks.
-- End-to-end: `test/app.e2e-spec.ts` (and `test/access-key-encryption-key.e2e-spec.ts`, the
-  start-time check of the encryption key), run with `test:e2e:run` against a real PostgreSQL and
-  Redis. It boots the HTTP app from `appMetadata`, calls it over HTTP with pactum, and empties
-  the user, user setting, access key, order, trade and transfer tables first. **It refuses to run unless the
-  database in `DATABASE_URL` ends in `_test`.** It stubs the exchange credential check.
+- End-to-end: `test/app.e2e-spec.ts` (with `test/access-key-encryption-key.e2e-spec.ts`, the
+  start-time check of the encryption key, and `test/interrupted-sync.e2e-spec.ts`, how a sync's
+  job recovers from a stop of the API, a sync that hangs and a database error), run with
+  `test:e2e:run` against a real PostgreSQL and Redis. `app.e2e-spec.ts` boots the HTTP app from
+  `appMetadata`, so the start hook of the `AppModule` class does not run there; a test of the
+  hook builds `AppModule` with `NestFactory`, or calls it on a `new AppModule` with fake timers
+  (`src/app/__tests__/app.module.spec.ts`). `app.e2e-spec.ts` calls the app over HTTP with
+  pactum, and
+  empties the user, user setting, access key, order, trade, transfer and order sync job tables
+  first. **It refuses
+  to run unless the database in `DATABASE_URL` ends in `_test`**; every spec that empties the
+  database calls `assertTestDatabase` (`test/assert-test-database.ts`) first. It stubs the
+  exchange credential check.
   It reads `apps/api/.env.test` (copy `.env.test.example`), which must also hold
   `ACCESS_KEY_ENCRYPTION_KEY`, because the app does not start without it.
 - No coverage threshold is set; `test:cov` reports coverage.
@@ -112,8 +120,14 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 
 - Throw Nest's built-in HTTP exceptions (`NotFoundException`, `ForbiddenException`,
   `BadRequestException`).
-- Validation errors and unique-key violations answer 400 with `{ message: [{ field, error: [...] }] }`;
-  any other error that is not an HTTP exception is logged and answers 500.
+- Validation errors and unique-key violations answer 400 with `{ message: [{ field, error: [...] }] }`,
+  except that starting a sync of an access key whose sync is already running answers 409 with the
+  running job's `jobId`. Any other error that is not an HTTP exception is logged and answers 500.
+  An error that ends an order sync after its 202 has no request to answer: the job ends as
+  `FAILED`, with the message the request would have answered. Two exceptions: if that cannot be
+  saved, the job stays `RUNNING` until the check for dead jobs marks it, with the check's own
+  message; a job that the check has marked already keeps that message (step 7 of "Orders: sync
+  from an exchange" in [architecture](architecture.md)).
 - Log with a per-class `new Logger(ClassName.name)`.
 
 ## File Organization

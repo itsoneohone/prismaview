@@ -152,7 +152,11 @@ export class BinanceExchange extends BaseExchange {
    * Sync the orders of a user with his exchange account
    */
   /* eslint-disable @typescript-eslint/no-unused-vars */
-  syncOrders(_startDateObj: Date, _endDateObj: Date): Observable<any> {
+  syncOrders(
+    _startDateObj: Date,
+    _endDateObj: Date,
+    _onPage?: () => void,
+  ): Observable<any> {
     throw new Error(`Implementation missing`);
   }
 }

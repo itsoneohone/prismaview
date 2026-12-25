@@ -8,7 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { BaseError } from 'ccxt';
-import { catchError, from, map, mergeMap, of, tap, zip } from 'rxjs';
+import { catchError, from, mergeMap, of, tap, zip } from 'rxjs';
 import {
   CreateOrderDbDto,
   CreateOrderDto,
@@ -19,7 +19,7 @@ import {
 import { toOrderType } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
-import { AccessKey, Order } from '@/generated/prisma/client';
+import { AccessKey, Order, Prisma } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { describeError } from '@lib/exchange/shared/key-check';
@@ -28,13 +28,40 @@ import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
 
-/** A failed fetch that is logged already, and that the user gets the generic 500 for */
+/** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
+
+/** The job of a sync has ended before the sync did, so nothing of the sync may be saved */
+export class SyncJobEndedError extends Error {}
 
 /** An order of the exchange that a sync did not save, and why */
 export interface NotSavedOrder {
   orderId: string;
   reason: string;
+}
+
+/** What a sync did with the orders of the exchange */
+export interface SyncResult {
+  saved: { orders: string[]; count: number };
+  skipped: { orders: string[]; count: number };
+  // To look into: each is a kind of order that the app does not handle yet
+  notSaved: { orders: NotSavedOrder[]; count: number };
+}
+
+/** What the job of a sync adds to it (see `OrderSyncJobService`) */
+export interface SyncHooks {
+  /** Awaited after the checks that need no exchange, and before the first call to it */
+  claim?: () => Promise<void>;
+  /** Called for each page of orders read */
+  onPage?: () => void;
+  /**
+   * Called once, for the last step. It calls `insert` with the client of a transaction, to save
+   * the end of the job together with the orders. It throws a `SyncJobEndedError` if the job has
+   * ended already
+   */
+  save?: (
+    insert: (db: Prisma.TransactionClient) => Promise<SyncResult>,
+  ) => Promise<SyncResult>;
 }
 
 @Injectable()
@@ -216,8 +243,8 @@ export class OrderService {
       // The whole history, from the Unix epoch to now, on every run. The orders already stored
       // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
       // there is never a half-done one to resume.
-      // Limits: it brings back synced orders that the user has deleted, and it takes long on a
-      // large account, inside the HTTP request (see `syncOrders` of the exchange's class).
+      // Limits: it brings back synced orders that the user has deleted, and it can take long on a
+      // large account (see `syncOrders` of the exchange's class).
       startDateObj = new Date(0);
       endDateObj = new Date();
     } else if (syncMode === SyncMode.RECENT) {
@@ -338,18 +365,22 @@ export class OrderService {
   /**
    * Sync orders with an exchange
    *
+   * The checks are made before this returns, and the orders are fetched when the returned
+   * Observable is subscribed to. `OrderSyncJobService` does that in the background.
+   *
    * The user can change the key's permissions at the exchange at any time, so the key is
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
    * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
-   * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
-   * that cannot be stored is not a failure: it is left out, logged and listed in `notSaved` with
-   * the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
+   * check gets its message from `throwSyncFailureAnswer`; any other failure is a plain Error. An
+   * order that cannot be stored is not a failure: it is left out, logged and listed in `notSaved`
+   * with the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
    * @param syncMode One of SyncMode(ALL | RECENT | RANGE)
    * @param startDate Required only in case of SyncMode.RANGE
    * @param endDate Required only in case of SyncMode.RANGE
+   * @param hooks What the job of this sync adds
    * @returns
    */
   async syncOrders(
@@ -358,6 +389,7 @@ export class OrderService {
     syncMode: SyncMode,
     startDate?: Date,
     endDate?: Date,
+    hooks: SyncHooks = {},
   ) {
     const exchange = getCryptoExchange(
       accessKey,
@@ -374,24 +406,26 @@ export class OrderService {
     if (exchange.orderSyncMissing) {
       throw new Error(`The order sync of ${accessKey.exchange} is not built`);
     }
+    await hooks.claim?.();
     this.logger.log(
       `[START] Sync user's "#${userId}" orders from "${accessKey.exchange}", ${syncMode}: ${startDateObj.toISOString()} to ${endDateObj.toISOString()}`,
     );
 
     // Outside the pipe below, which handles only the failures of the sync itself. The same
-    // client checks and fetches, so its nonces cover both. The sync's own pacing counts
-    // the calls of this check (see `KrakenPacer`).
+    // client checks and fetches, so its nonces cover both. This check's calls count
+    // toward the key's rate limit too, but the sync does not allow for them: it waits only
+    // after Kraken refuses a call (see `KrakenPacer`).
     this.logger.log('Checking the key, one call per check...');
     assertKeyAccepted(await exchange.validateCredentials());
     this.logger.log('Key accepted');
 
     return exchange
-      .syncOrders(startDateObj, endDateObj)
+      .syncOrders(startDateObj, endDateObj, hooks.onPage)
       .pipe(
         // Before the steps of our own, whose errors are handled at the end
         catchError((error: unknown) => {
           // Only the class and code: a ccxt error may carry what was sent or answered. This
-          // goes for the new error too, as the global filter logs its message
+          // goes for the new error too
           const message = `The order sync failed: ${describeError(error).description}`;
           this.logger.error(message);
           throwSyncFailureAnswer(error, exchange.tradesPermission);
@@ -446,45 +480,35 @@ export class OrderService {
             Object.values(allOrdersDict),
           );
 
-          return zip(
-            of({ skippedOrders, notSaved }),
-            from(
-              // Insert the orders and get back the ones really inserted: an
-              // order stored since the check above (by a sync running at the
-              // same time) is skipped as a duplicate, not saved
-              this.prisma.order.createManyAndReturn({
-                data: dtos,
-                skipDuplicates: true,
-                select: { orderId: true },
-              }),
-            ),
-            of(dtos.map((dto) => dto.orderId)),
-          );
-        }),
-        map(([{ skippedOrders, notSaved }, createdOrders, triedOrderIds]) => {
-          // The saved list and count describe the same orders: those inserted
-          const savedOrders = createdOrders.map((o) => o.orderId);
-          const saved = new Set(savedOrders);
-          // The orders tried but not inserted were already stored: skipped
-          triedOrderIds
-            .filter((orderId) => !saved.has(orderId))
-            .forEach((orderId) => skippedOrders.push(orderId));
+          const insert = async (
+            db: Prisma.TransactionClient,
+          ): Promise<SyncResult> => {
+            // Insert the orders and get back the ones really inserted: an
+            // order stored since the check above (by a sync running at the
+            // same time) is skipped as a duplicate, not saved
+            const createdOrders = await db.order.createManyAndReturn({
+              data: dtos,
+              skipDuplicates: true,
+              select: { orderId: true },
+            });
+            // The saved list and count describe the same orders: those inserted
+            const savedOrders = createdOrders.map((o) => o.orderId);
+            const saved = new Set(savedOrders);
+            // The orders tried but not inserted were already stored: skipped
+            const skipped = [
+              ...skippedOrders,
+              ...dtos
+                .map((dto) => dto.orderId)
+                .filter((orderId) => !saved.has(orderId)),
+            ];
 
-          return {
-            saved: {
-              orders: savedOrders,
-              count: savedOrders.length,
-            },
-            skipped: {
-              orders: skippedOrders,
-              count: skippedOrders.length,
-            },
-            // To look into: each is a kind of order that the app does not handle yet
-            notSaved: {
-              orders: notSaved,
-              count: notSaved.length,
-            },
+            return {
+              saved: { orders: savedOrders, count: savedOrders.length },
+              skipped: { orders: skipped, count: skipped.length },
+              notSaved: { orders: notSaved, count: notSaved.length },
+            };
           };
+          return hooks.save ? hooks.save(insert) : insert(this.prisma);
         }),
         tap(() =>
           this.logger.log(
@@ -496,7 +520,8 @@ export class OrderService {
         catchError((error: unknown) => {
           if (
             error instanceof HttpException ||
-            error instanceof OrderFetchError
+            error instanceof OrderFetchError ||
+            error instanceof SyncJobEndedError
           ) {
             throw error;
           }
@@ -510,7 +535,7 @@ export class OrderService {
           } else {
             this.logger.error(message);
           }
-          // A new error, as the global filter answers some database errors with a 400
+          // A new error, so that the text of this one goes no further than the log
           throw new Error(message);
         }),
       );

@@ -18,12 +18,16 @@ import { GetUserFromJwt } from 'src/auth/decorators';
 import { PaginateDto } from 'src/shared/dto';
 import { CreateOrderDto, SyncOrdersDto, UpdateOrderDto } from 'src/order/dto';
 import { OrderService } from 'src/order/order.service';
+import { OrderSyncJobService } from 'src/order/order-sync-job.service';
 import { toSyncEndDate } from 'src/order/common/utils';
 import { SerializedUser } from '@user/types';
 
 @Controller('order')
 export class OrderController {
-  constructor(private orderService: OrderService) {}
+  constructor(
+    private orderService: OrderService,
+    private orderSyncJobService: OrderSyncJobService,
+  ) {}
 
   // ------------------------
   // Public routes
@@ -63,6 +67,8 @@ export class OrderController {
     return this.orderService.getOrders(userId, paginate);
   }
 
+  // Answers when the sync has started. `getSyncJob` gives its result
+  @HttpCode(HttpStatus.ACCEPTED)
   @Post('sync')
   @UseGuards(AccessKeyOwnerGuard)
   syncOrders(
@@ -70,12 +76,21 @@ export class OrderController {
     @GetAccessKeyFromReq() accessKey: AccessKey,
     @Body() dto: SyncOrdersDto,
   ) {
-    return this.orderService.syncOrders(
+    return this.orderSyncJobService.start(
       userId,
       accessKey,
       dto.syncMode,
       dto.startDate ? new Date(dto.startDate) : undefined,
       dto.endDate ? toSyncEndDate(dto.endDate) : undefined,
     );
+  }
+
+  // The id is taken as text, so that one that is not a number gets the same 404 as an unknown one
+  @Get('sync/:jobId')
+  getSyncJob(
+    @GetUserFromJwt('id') userId: number,
+    @Param('jobId') jobId: string,
+  ) {
+    return this.orderSyncJobService.getJob(userId, jobId);
   }
 }

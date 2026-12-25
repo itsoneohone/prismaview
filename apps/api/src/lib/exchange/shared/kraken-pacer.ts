@@ -7,7 +7,7 @@ import { sleep } from '@/shared/utils/time';
  * that takes it over the maximum is refused.
  *
  * The numbers are those of Starter, the lowest tier: the app cannot see the tier of a key, and
- * the higher ones allow more.
+ * the higher ones allow more. So they are used only after Kraken has refused a call.
  * https://support.kraken.com/articles/206548367-what-are-the-api-rate-limits-#2
  */
 const MAXIMUM = 15;
@@ -30,20 +30,9 @@ export const KRAKEN_CALL_COSTS = {
   CancelOrder: 1,
 } as const;
 
-const CLOSED_ORDERS_COST = KRAKEN_CALL_COSTS.ClosedOrders;
 // One point is left as a margin, as the counter is only estimated: a call reaches Kraken some
 // time after it is sent
 const CEILING = MAXIMUM - 1;
-// The most that the key check just before a sync can have used: it makes each of these once
-const KEY_CHECK_COST = (
-  [
-    'ClosedOrders',
-    'Balance',
-    'CancelOrder',
-    'Ledgers',
-    'WithdrawStatus',
-  ] as const
-).reduce((total, call) => total + KRAKEN_CALL_COSTS[call], 0);
 
 // How often a refused call is repeated, for one page and for one sync. After a refusal the
 // pacing waits long enough for one key, so more refusals suggest that something else uses it
@@ -55,26 +44,30 @@ export const isRateLimitError = (error: unknown) =>
   error instanceof DDoSProtection || error instanceof RateLimitExceeded;
 
 /**
- * Makes the `ClosedOrders` calls of one sync: it keeps an estimate of the key's counter, waits
- * before a call that would take it too high, and repeats a call that Kraken refuses for its
- * rate limit. Create one at the start of each sync, right after the key check.
+ * Makes the private history calls of one sync, with no wait until Kraken refuses one for its rate
+ * limit. It repeats a refused call, and from the first refusal it keeps an estimate of the key's
+ * counter and waits before a call that would take it too high. Create one for each sync.
  *
  * ccxt's `maxRetriesOnFailure` is no use here: it cannot see an error in an HTTP 200 answer.
  */
 export class KrakenPacer {
   private readonly logger = new Logger(KrakenPacer.name);
-  private counter = KEY_CHECK_COST;
+  // The estimate; none until Kraken refuses a call
+  private counter?: number;
   // From the monotonic clock: a change of the system's time must not count as decay
-  private updatedAt = performance.now();
+  private updatedAt: number;
   private syncRetries = 0;
 
   /**
-   * Make a call for one page. If the retries run out, the last error is thrown as it is; any
-   * error but a rate limit is thrown at once.
+   * Make a call for one page, paced at the cost of the endpoint `name`. If the retries run out,
+   * the last error is thrown as it is; any error but a rate limit is thrown at once.
    */
-  async call<T>(readPage: () => Promise<T>): Promise<T> {
+  async call<T>(
+    name: keyof typeof KRAKEN_CALL_COSTS,
+    readPage: () => Promise<T>,
+  ): Promise<T> {
     for (let pageRetries = 0; ; pageRetries += 1) {
-      await this.makeRoom();
+      await this.makeRoom(KRAKEN_CALL_COSTS[name]);
       try {
         return await readPage();
       } catch (error) {
@@ -86,8 +79,7 @@ export class KrakenPacer {
           throw error;
         }
         this.syncRetries += 1;
-        // The estimate was too low, so take the counter as full. This makes the next wait
-        // about 9 seconds
+        // Take the counter as full. This makes the next wait about 9 seconds
         this.counter = MAXIMUM;
         this.updatedAt = performance.now();
         this.logger.warn(
@@ -98,12 +90,16 @@ export class KrakenPacer {
   }
 
   /**
-   * Wait until a call fits under the ceiling, then count it. The wait is always before a call,
-   * so nothing waits after the last one.
+   * Wait until a call of this cost fits under the ceiling, then count it. Does nothing until
+   * Kraken has refused a call. The wait is always before a call, so nothing waits after the
+   * last one.
    */
-  private async makeRoom() {
+  private async makeRoom(cost: number) {
+    if (this.counter === undefined) {
+      return;
+    }
     this.decay();
-    const excess = this.counter + CLOSED_ORDERS_COST - CEILING;
+    const excess = this.counter + cost - CEILING;
     if (excess > 0) {
       const wait = Math.ceil((excess / DECAY_PER_SECOND) * 1000);
       this.logger.log(
@@ -112,7 +108,7 @@ export class KrakenPacer {
       await sleep(wait);
       this.decay();
     }
-    this.counter += CLOSED_ORDERS_COST;
+    this.counter += cost;
   }
 
   /** Let the estimate fall for the time since it was last updated */
