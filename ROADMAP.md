@@ -657,5 +657,3 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
   timeout, and the user then sees a failure and no result although the sync may go on.
 - **Two syncs of one key at the same time share Kraken's rate-limit counter,** so each can
   push the other over the limit.
-- **Tell the user how many orders a sync left out.** An order that cannot be stored is only
-  logged, so the user does not learn from the sync's response that their history lacks it.

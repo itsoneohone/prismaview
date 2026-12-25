@@ -260,7 +260,7 @@ describe('KrakenExchange.syncOrders', () => {
       ],
       ['a limit order whose price starts with #', { price: '#5.0' }],
     ])(
-      'should leave out %s, which ccxt cannot parse, and log its id',
+      'should give %s, which ccxt cannot parse, as unreadable, with its id and reason',
       async (_name, descr) => {
         const order = krakenOrder(1700000250);
         const { orders, error, logged, pageParams } = await sync([
@@ -279,13 +279,15 @@ describe('KrakenExchange.syncOrders', () => {
         ]);
 
         expect(error).toBeUndefined();
-        // The others keep the order of their page, oldest first
-        expect(ids(orders)).toEqual(['O-3', 'O-4', 'O-1', 'O-2']);
+        // The others keep the order of their page, oldest first; the unreadable one follows them
+        expect(ids(orders)).toEqual(['O-3', 'O-4', 'O-ODD', 'O-1', 'O-2']);
+        expect(orders[2]).toEqual({
+          id: 'O-ODD',
+          unreadable: 'ccxt cannot parse it (SyntaxError)',
+        });
         expect(pageParams).toHaveLength(2);
-        expect(logged).toContain(
-          'Order "O-ODD" is not saved: ccxt cannot parse it (SyntaxError)',
-        );
-        expect(logged).not.toMatch(/#5|%/);
+        // OrderService logs it, with the other orders it does not save
+        expect(logged).not.toMatch(/O-ODD|#5|%/);
       },
     );
 

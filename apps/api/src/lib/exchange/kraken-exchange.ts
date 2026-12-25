@@ -12,7 +12,7 @@ import {
   KRAKEN_IMPOSSIBLE_ORDER_ID,
 } from 'src/lib/exchange/allowed-calls';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
-import { BaseExchange } from 'src/lib/exchange/exchange.base';
+import { BaseExchange, UnreadableOrder } from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
 import {
   describeError,
@@ -55,9 +55,11 @@ const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
  * When the orders of a page were closed, for the log: ", closed <first> to <last>", or nothing
  * for a page without a close time. ccxt puts Kraken's `closetm` in `lastUpdateTimestamp`.
  */
-const closedBetween = (orders: Order[]): string => {
+const closedBetween = (orders: (Order | UnreadableOrder)[]): string => {
   const times = orders
-    .map((order) => order.lastUpdateTimestamp)
+    .map((order) =>
+      'lastUpdateTimestamp' in order ? order.lastUpdateTimestamp : undefined,
+    )
     .filter((time): time is number => typeof time === 'number');
   if (times.length === 0) {
     return '';
@@ -258,29 +260,32 @@ export class KrakenExchange extends BaseExchange {
   /**
    * Parse the orders of one page, oldest first, as ccxt's `parseOrders` gives them. That one
    * fails on the whole page if it cannot read one order, such as one with the price "#5.0". Here
-   * such an order is left out and logged, like one that cannot be stored (see `OrderService`).
+   * such an order is given after the others as an `UnreadableOrder`, with the reason, and
+   * `OrderService` answers it as not saved, like one that cannot be stored.
    *
    * Only a SyntaxError means that. ccxt's parser does its sums with `BigInt`, which throws one
    * for a text that is not a number, such as a price or an amount; nothing else that runs here
    * is known to throw one. Any other error, such as a TypeError, can be a fault in the code, for
    * which every order would be left out as if there were none. So it fails the sync.
    */
-  private parsePage(rawOrders: { id: string }[]): Order[] {
-    const orders = rawOrders.flatMap((rawOrder) => {
+  private parsePage(rawOrders: { id: string }[]): (Order | UnreadableOrder)[] {
+    const orders: Order[] = [];
+    const unreadable: UnreadableOrder[] = [];
+    for (const rawOrder of rawOrders) {
       try {
-        return [this.exchange.parseOrder(rawOrder)];
+        orders.push(this.exchange.parseOrder(rawOrder));
       } catch (error) {
         if (!(error instanceof SyntaxError)) {
           throw error;
         }
-        // Not the text of the error, which can quote the order
-        this.logger.warn(
-          `Order "${rawOrder.id}" is not saved: ccxt cannot parse it (${describeError(error).description})`,
-        );
-        return [];
+        // Not the text of the error, which can quote the order. OrderService logs it
+        unreadable.push({
+          id: rawOrder.id,
+          unreadable: `ccxt cannot parse it (${describeError(error).description})`,
+        });
       }
-    });
-    return this.exchange.sortBy(orders, 'timestamp');
+    }
+    return [...this.exchange.sortBy(orders, 'timestamp'), ...unreadable];
   }
 
   /**
@@ -288,13 +293,13 @@ export class KrakenExchange extends BaseExchange {
    *
    * @param window The same for every page of a sync
    * @param cursor The `nextCursor` of the page before; none for the first page
-   * @returns The orders as ccxt's `fetchClosedOrders` gives them, without any that it cannot
-   * parse (see `parsePage`), and no `nextCursor` if this is the last page
+   * @returns The orders as ccxt's `fetchClosedOrders` gives them, those that it cannot parse
+   * as `UnreadableOrder` (see `parsePage`), and no `nextCursor` if this is the last page
    */
   private async readClosedOrdersPage(
     window: ClosedOrdersWindow,
     cursor?: string,
-  ): Promise<{ orders: Order[]; nextCursor?: string }> {
+  ): Promise<{ orders: (Order | UnreadableOrder)[]; nextCursor?: string }> {
     // https://docs.kraken.com/api/docs/rest-api/get-closed-orders
     const response = await this.exchange.privatePostClosedOrders({
       trades: true,
@@ -326,7 +331,7 @@ export class KrakenExchange extends BaseExchange {
     pacer: KrakenPacer,
   ) {
     const window = closedOrdersWindow(startDateObj, endDateObj);
-    const orders: Order[] = [];
+    const orders: (Order | UnreadableOrder)[] = [];
     const usedCursors = new Set<string>();
     let cursor: string | undefined;
     let pages = 0;
@@ -368,8 +373,8 @@ export class KrakenExchange extends BaseExchange {
 
   /**
    * Fetch the orders of a user that were closed in a window of time (see `closedOrdersWindow`),
-   * all of them or none: a failure of a request fails the sync, with ccxt's own error. The only
-   * orders left out are those that ccxt cannot parse, which are logged (see `parsePage`). Only a
+   * all of them or none: a failure of a request fails the sync, with ccxt's own error. An order
+   * that ccxt cannot parse is given as an `UnreadableOrder` (see `parsePage`). Only a
    * page that Kraken refuses for its rate limit is asked for again, a limited number of times
    * (see `KrakenPacer`). The pacing makes a long window slow: about 6 seconds per page of 50
    * orders after the first pages.

@@ -15,6 +15,15 @@ export enum SyncMode {
   RANGE = 'RANGE',
 }
 
+/**
+ * An order that the exchange's class could not read. `syncOrders` gives it among the orders, so
+ * that the sync answers it as not saved, with the reason.
+ */
+export interface UnreadableOrder {
+  id: string;
+  unreadable: string;
+}
+
 export class BaseExchange {
   protected logger = new Logger(BaseExchange.name);
   protected name: ExchangeNameEnum;

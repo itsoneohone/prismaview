@@ -31,6 +31,12 @@ import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
 /** A failed fetch that is logged already, and that the user gets the generic 500 for */
 class OrderFetchError extends Error {}
 
+/** An order of the exchange that a sync did not save, and why */
+export interface NotSavedOrder {
+  orderId: string;
+  reason: string;
+}
+
 @Injectable()
 export class OrderService {
   private logger = new Logger(OrderService.name);
@@ -279,11 +285,12 @@ export class OrderService {
   }
 
   /**
-   * Map the orders of an exchange to rows. An order that cannot be mapped is left out and
-   * logged, so that it does not stop the others from being saved.
+   * Map the orders of an exchange to rows. An order that cannot be mapped, or that the exchange's
+   * class could not read (an `UnreadableOrder`), is left out, logged and listed with the reason
+   * in `notSaved`, so that it does not stop the others from being saved.
    *
    * An order left out is not remembered: a later sync that covers its period meets it again
-   * and logs it again. It counts neither as saved nor as skipped.
+   * and lists it again.
    *
    * @param userId
    * @param accessKeyId
@@ -294,8 +301,17 @@ export class OrderService {
     userId: number,
     accessKeyId: number,
     ccxtOrders: any[],
-  ): CreateOrderDbDto[] {
-    return ccxtOrders.flatMap((order) => {
+  ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedOrder[] } {
+    const notSaved: NotSavedOrder[] = [];
+    const leaveOut = (orderId: string, reason: string) => {
+      this.logger.warn(`Order "${orderId}" is not saved: ${reason}`);
+      notSaved.push({ orderId, reason });
+      return [];
+    };
+    const dtos = ccxtOrders.flatMap((order) => {
+      if (typeof order.unreadable === 'string') {
+        return leaveOut(order.id, order.unreadable);
+      }
       try {
         const dto = OrderDtoMappers.ccxtToCreateOrderDbDto(
           userId,
@@ -313,10 +329,10 @@ export class OrderService {
         if (!(error instanceof UnmappableOrderError)) {
           throw error;
         }
-        this.logger.warn(`Order "${order.id}" is not saved: ${error.message}`);
-        return [];
+        return leaveOut(order.id, error.message);
       }
     });
+    return { dtos, notSaved };
   }
 
   /**
@@ -326,8 +342,8 @@ export class OrderService {
    * checked again first, as when it was added. A key that fails gets the same 403 (or 502 if
    * the exchange cannot be reached), and no order is fetched. A fetch that fails after the
    * check is answered by `throwSyncFailureAnswer`; any other failure is a generic 500. An order
-   * that cannot be stored is not a failure: it is left out and logged (see `_mapOrders`), as is
-   * one that the exchange's class cannot parse.
+   * that cannot be stored is not a failure: it is left out, logged and listed in `notSaved` with
+   * the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
    *
    * @param userId
    * @param accessKey Needed in order to define the date range based on the orders already fetched using a given accessKey
@@ -420,14 +436,14 @@ export class OrderService {
           });
 
           // Prepare the order DTOs
-          const dtos = this._mapOrders(
+          const { dtos, notSaved } = this._mapOrders(
             userId,
             accessKey.id,
             Object.values(allOrdersDict),
           );
 
           return zip(
-            of(skippedOrders),
+            of({ skippedOrders, notSaved }),
             from(
               // Insert the orders and get back the ones really inserted: an
               // order stored since the check above (by a sync running at the
@@ -441,7 +457,7 @@ export class OrderService {
             of(dtos.map((dto) => dto.orderId)),
           );
         }),
-        map(([skippedOrders, createdOrders, triedOrderIds]) => {
+        map(([{ skippedOrders, notSaved }, createdOrders, triedOrderIds]) => {
           // The saved list and count describe the same orders: those inserted
           const savedOrders = createdOrders.map((o) => o.orderId);
           const saved = new Set(savedOrders);
@@ -458,6 +474,11 @@ export class OrderService {
             skipped: {
               orders: skippedOrders,
               count: skippedOrders.length,
+            },
+            // To look into: each is a kind of order that the app does not handle yet
+            notSaved: {
+              orders: notSaved,
+              count: notSaved.length,
             },
           };
         }),

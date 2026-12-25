@@ -1479,6 +1479,7 @@ describe('OrderService', () => {
           expect(response).toEqual({
             saved: { orders: ['FIRST', 'LAST'], count: 2 },
             skipped: { orders: [], count: 0 },
+            notSaved: { orders: [{ orderId: 'MIDDLE', reason }], count: 1 },
           });
         },
       );
@@ -1518,12 +1519,20 @@ describe('OrderService', () => {
         expect(first.response).toEqual({
           saved: { orders: [], count: 0 },
           skipped: { orders: [], count: 0 },
+          notSaved: {
+            orders: [
+              { orderId: 'O-1', reason: 'it has no price' },
+              { orderId: 'O-2', reason: 'it has no price' },
+            ],
+            count: 2,
+          },
         });
         expect(first.stored).toEqual([]);
         expect(first.warnings).toEqual(expected);
 
         const second = await sync(orders);
         expect(second.warnings).toEqual([...expected, ...expected]);
+        expect(second.response.notSaved).toEqual(first.response.notSaved);
       });
 
       it.each([

@@ -223,8 +223,9 @@ Each mode goes by the time an order was closed, and skips the orders that are al
 you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
 
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
-is left out, and the server's log gives its id and the reason. It is not remembered, so every sync
-that covers its period logs it again. It is not in the answer, neither as saved nor as skipped.
+is left out. The answer lists it under `notSaved` with its id and the reason, and the server's log
+does too. It is not remembered, so every sync that covers its period lists it again. Each one is a
+kind of order that the app does not handle yet, and worth looking into.
 
 An order that was filled can be left out too, so a real trade can be missing from your history:
 
@@ -240,8 +241,20 @@ Kraken gives the price of a trailing order as an offset from the market, which i
 the price. Such an order is stored with the average price it was filled at, and one with no fill
 is left out.
 
-`POST /order/sync` answers 201 with the orders it saved and skipped. If it fails, the answer is
-one of these:
+`POST /order/sync` answers 201 with the orders it saved, skipped (already stored) and did not save:
+
+```json
+{
+  "saved": { "orders": ["OQCLML-BW3P3-BUCMWZ"], "count": 1 },
+  "skipped": { "orders": [], "count": 0 },
+  "notSaved": {
+    "orders": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
+    "count": 1
+  }
+}
+```
+
+If it fails, the answer is one of these:
 
 - **400:** the sync mode or a date is wrong. The message says which.
 - **401:** you are not signed in, or the access key is not one of yours.

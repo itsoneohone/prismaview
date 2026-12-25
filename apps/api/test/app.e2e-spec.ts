@@ -1061,6 +1061,10 @@ describe('App e2e', () => {
       const syncResponse = {
         saved: { orders: [] as string[], count: 0 },
         skipped: { orders: [] as string[], count: 0 },
+        notSaved: {
+          orders: [] as { orderId: string; reason: string }[],
+          count: 0,
+        },
       };
 
       beforeEach(() => {
