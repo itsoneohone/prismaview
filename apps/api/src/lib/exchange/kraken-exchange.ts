@@ -70,6 +70,20 @@ const closedBetween = (orders: (Order | UnreadableOrder)[]): string => {
 
 class GuardedKraken extends guardClient(kraken, KRAKEN_CALLS) {
   /**
+   * Leave Kraken's list of errors to `throwIfRefused`. From 4.5.98, ccxt reads that list itself
+   * and throws with Kraken's whole answer in the message, and without Kraken's outage codes
+   * (such as "EService:Timeout", which it would report as a refused key). Only the check on the
+   * HTTP status stays, as in ccxt's own Kraken client.
+   */
+  handleErrors(...args: Parameters<kraken['handleErrors']>) {
+    const [code, reason] = args;
+    if (code === 520) {
+      throw new ExchangeNotAvailable(`${this.id} ${code} ${reason}`);
+    }
+    return undefined;
+  }
+
+  /**
    * Find the market of an order. For a pair that is not in Kraken's list, ccxt gives a market
    * with the pair's name as the symbol and no currencies, so those are worked out here if the
    * name leaves no doubt (see `resolveUnlistedPair`).
@@ -175,10 +189,11 @@ export class KrakenExchange extends BaseExchange {
   /**
    * Throw the ccxt error that a Kraken response stands for, if it holds one.
    *
-   * Kraken answers HTTP 200 with `{"error": ["EGeneral:Permission denied"]}`. ccxt should
-   * throw on that, but 4.5.96 returns it as if the call had succeeded: its Kraken
-   * `handleErrors` looks for the opening brace with `safeString(body, 0)`, which is always
-   * undefined for a string. So ccxt's own table of errors is applied here.
+   * Kraken answers HTTP 200 with `{"error": ["EGeneral:Permission denied"]}`. ccxt 4.5.96
+   * returned that as if the call had succeeded (its check for the opening brace never
+   * matched); 4.5.98 throws, but with Kraken's whole answer in the message. `GuardedKraken`
+   * keeps ccxt out of it (see its `handleErrors`), and ccxt's own table of errors is applied
+   * here.
    *
    * Every answer of Kraken's API has a list of errors, empty on success. Without one, the
    * answer is not Kraken's (a proxy's, say) and says nothing about the key.
