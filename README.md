@@ -286,7 +286,9 @@ not wait for the orders, which are fetched and saved in the background:
 ```
 
 - **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, or none if it
-  fails. The one exception is a stop of the API just after the save (see its message below).
+  fails. There are two exceptions: a stop of the API just after the save (see its message below),
+  and a database error while the end of the job is saved. After such an error the orders are
+  stored but the job stays `RUNNING`; restart the API to free the key.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
 - **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
