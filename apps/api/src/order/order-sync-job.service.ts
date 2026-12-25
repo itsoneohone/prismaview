@@ -26,6 +26,8 @@ const MAX_CLAIMS = 3;
 // The largest value of the id column
 const MAX_ID = 2 ** 31 - 1;
 
+const INTERRUPTED_MESSAGE = 'The app stopped during this sync. Start it again.';
+
 /**
  * Runs an order sync in the background, inside this process, with a row in the database for its
  * state. The sync itself is `OrderService.syncOrders`.
@@ -121,6 +123,28 @@ export class OrderSyncJobService {
       notSaved: job.notSaved,
       message: job.message,
     };
+  }
+
+  /**
+   * End the jobs that a stop of the API left RUNNING, so that their keys can be synced again.
+   *
+   * It takes every RUNNING job for one of those, so it is only for the start of the HTTP API,
+   * before it takes requests. A failure is thrown: without this, such a key stays locked.
+   */
+  async failInterruptedJobs(): Promise<void> {
+    const { count } = await this.prisma.orderSyncJob.updateMany({
+      where: { state: OrderSyncJobStateEnum.RUNNING },
+      data: {
+        state: OrderSyncJobStateEnum.FAILED,
+        endedAt: new Date(),
+        message: INTERRUPTED_MESSAGE,
+      },
+    });
+    if (count > 0) {
+      this.logger.warn(
+        `Marked ${count} order sync job(s) as failed: the app stopped while they ran`,
+      );
+    }
   }
 
   /** Wait until every job that runs now has ended and its state is saved. Only the tests need it */

@@ -1,4 +1,4 @@
-import { Module, ModuleMetadata } from '@nestjs/common';
+import { Module, ModuleMetadata, OnApplicationBootstrap } from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
 import { AuthModule } from '@auth/auth.module';
 import { PrismaModule } from '@prismaModule/prisma.module';
@@ -9,6 +9,7 @@ import { SchedulerModule } from '@scheduler/scheduler.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from '@app//app.controller';
 import { OrderModule } from '@order/order.module';
+import { OrderSyncJobService } from '@order/order-sync-job.service';
 import { EventsModule } from '@events/events.module';
 import { JwtGuard } from '@auth/guards/jwt.guard';
 import { HttpModule } from '@nestjs/axios';
@@ -62,4 +63,14 @@ export const appMetadata: ModuleMetadata = {
 };
 
 @Module(appMetadata)
-export class AppModule {}
+export class AppModule implements OnApplicationBootstrap {
+  constructor(private orderSyncJobs: OrderSyncJobService) {}
+
+  /**
+   * Nest waits for this before the HTTP server listens. It is here and not in OrderModule, which
+   * the command line loads too: a command may run while the API runs a sync.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    await this.orderSyncJobs.failInterruptedJobs();
+  }
+}

@@ -591,4 +591,54 @@ describe('OrderSyncJobService', () => {
       });
     });
   });
+
+  describe('the jobs that a stop of the API left running', () => {
+    const interrupted = 'The app stopped during this sync. Start it again.';
+
+    it('should become FAILED, with an end time and a message, and leave their keys free', async () => {
+      await table.create({ data: { userId, accessKeyId: 7, pagesRead: 3 } });
+      await table.create({ data: { userId: userId + 1, accessKeyId: 8 } });
+
+      await service.failInterruptedJobs();
+
+      expect(running()).toEqual([]);
+      await expect(getJob(1)).resolves.toEqual({
+        jobId: 1,
+        state: 'FAILED',
+        startedAt: expect.any(Date),
+        endedAt: expect.any(Date),
+        pagesRead: 3,
+        savedCount: 0,
+        skippedCount: 0,
+        notSaved: [],
+        message: interrupted,
+      });
+      expect(table.rows[1]).toMatchObject({
+        state: 'FAILED',
+        endedAt: expect.any(Date),
+        message: interrupted,
+      });
+      await expect(start()).resolves.toEqual({ jobId: 3 });
+    });
+
+    it('should not touch a job that has ended', async () => {
+      await start();
+      orders.open();
+      await service.waitForJobs();
+      await table.create({ data: { userId, accessKeyId: 8 } });
+      Object.assign(table.rows[1], { state: 'FAILED', message: 'Stopped' });
+      const before = table.rows.map((row) => ({ ...row }));
+
+      await service.failInterruptedJobs();
+
+      expect(table.rows).toEqual(before);
+    });
+
+    it('should throw if they cannot be marked, so that the API does not start', async () => {
+      const databaseError = new Error('no connection');
+      table.updateMany.mockRejectedValueOnce(databaseError);
+
+      await expect(service.failInterruptedJobs()).rejects.toBe(databaseError);
+    });
+  });
 });

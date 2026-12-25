@@ -286,7 +286,7 @@ not wait for the orders, which are fetched and saved in the background:
 ```
 
 - **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, or none if it
-  fails.
+  fails. The one exception is a stop of the API just after the save (see its message below).
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
 - **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
@@ -314,6 +314,12 @@ If a sync fails after the 202, its job is `FAILED` with one of these messages:
   again.":** the exchange's rate limit was reached. While it reads your orders, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
+- **"The app stopped during this sync. Start it again.":** the API stopped or restarted before the
+  sync ended. The job is marked when the API starts again, and that is its `endedAt`; from then on
+  the key can be synced again. If the API stopped just after the orders were saved, they stay
+  stored, and the new sync counts them as skipped. Only the API marks these jobs, not the
+  command-line entry (`cli:start`). It takes every `RUNNING` job for one that was cut short, so
+  run one API process per database.
 - **"Internal server error":** something else went wrong, and the server's log says what failed.
 
 Every request the app may make to an exchange is on a list in

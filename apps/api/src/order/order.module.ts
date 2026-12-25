@@ -9,5 +9,6 @@ import { AccessKeyModule } from 'src/access-key/access-key.module';
   imports: [HttpModule, AccessKeyModule],
   controllers: [OrderController],
   providers: [OrderService, OrderSyncJobService],
+  exports: [OrderSyncJobService],
 })
 export class OrderModule {}
