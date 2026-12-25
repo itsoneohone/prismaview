@@ -366,6 +366,8 @@ describe('OrderSyncJobService', () => {
         savedTradeCount: 0,
         skippedTradeCount: 0,
         marginTradeCount: 0,
+        savedLedgerCount: 0,
+        skippedLedgerCount: 0,
         notSaved: [],
         message: null,
       });
@@ -390,6 +392,8 @@ describe('OrderSyncJobService', () => {
         savedTradeCount: 0,
         skippedTradeCount: 0,
         marginTradeCount: 0,
+        savedLedgerCount: 0,
+        skippedLedgerCount: 0,
         notSaved: [{ orderId: 'REJECTED', reason: expect.any(String) }],
         message: null,
       });
@@ -404,7 +408,7 @@ describe('OrderSyncJobService', () => {
 
       const { startedAt } = await getJob(jobId);
       expect(tables.progress).toEqual(
-        ['ORDERS', 'TRADES'].map((part) =>
+        ['ORDERS', 'TRADES', 'LEDGER'].map((part) =>
           expect.objectContaining({
             part,
             periodStart: new Date(0),
@@ -545,6 +549,8 @@ describe('OrderSyncJobService', () => {
           savedTradeCount: 0,
           skippedTradeCount: 0,
           marginTradeCount: 0,
+          savedLedgerCount: 0,
+          skippedLedgerCount: 0,
           notSaved: [],
           message: `The sync of the orders failed. ${message}`,
         });
@@ -599,7 +605,7 @@ describe('OrderSyncJobService', () => {
       await expect(getJob(jobId)).resolves.toMatchObject({
         state: 'FAILED',
         // The last part that it read
-        message: `The sync of the trades failed. ${internal}`,
+        message: `The sync of the ledger failed. ${internal}`,
         savedCount: 1,
       });
     });
@@ -609,9 +615,9 @@ describe('OrderSyncJobService', () => {
       orders.open();
       await service.waitForJobs();
 
-      // The part, twice, the start of the period, three pages and its end; for the trades the same
-      // without a page, and the search for the trades that the orders lack
-      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1);
+      // The part, twice, the start of the period, three pages and its end; for the trades and
+      // the ledger the same without a page, and the search for the trades that the orders lack
+      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1 + 4);
       for (const [, { timeout }] of tables.$transaction.mock.calls) {
         expect(timeout).toBeGreaterThan(5_000);
         expect(timeout).toBeLessThan(60_000);

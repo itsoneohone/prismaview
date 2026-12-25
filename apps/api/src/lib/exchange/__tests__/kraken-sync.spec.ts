@@ -18,6 +18,8 @@ import {
   FakeAnswer,
   fakeNetwork,
   jsonAnswer,
+  krakenLedgerAccount,
+  krakenLedgerRow,
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
@@ -358,21 +360,6 @@ describe('KrakenExchange.withSyncSession', () => {
       expect(error).toBeInstanceOf(ExchangeNotAvailable);
       expect(pages.map(ids)).toEqual([['O-3', 'O-4']]);
     });
-
-    it('should refuse a part that is not built, without a call for it', async () => {
-      const client = createClient();
-      const requests = fakeNetwork(client.exchange, krakenMarketAnswers);
-
-      await expect(
-        client.withSyncSession(async ({ readPages }) => {
-          const period = { start: start.getTime(), end: end.getTime() };
-          await readPages(SyncPartEnum.LEDGER, period)
-            [Symbol.asyncIterator]()
-            .next();
-        }),
-      ).rejects.toThrow('The sync of LEDGER is not built');
-      expect(requests).toHaveLength(2);
-    });
   });
 
   describe('trades', () => {
@@ -517,6 +504,123 @@ describe('KrakenExchange.withSyncSession', () => {
       fakeNetwork(client.exchange, krakenMarketAnswers);
       return client.withSyncSession(sync);
     };
+  });
+
+  describe('the ledger', () => {
+    const period = { start: start.getTime(), end: end.getTime() };
+    const readLedger = async (answers: FakeAnswer | FakeAnswer[]) => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        Ledgers: answers,
+      });
+      const pages: SyncRow<any>[][] = [];
+      let error: unknown;
+      await client
+        .withSyncSession(async ({ readPages }) => {
+          for await (const page of readPages(SyncPartEnum.LEDGER, period)) {
+            pages.push(page);
+          }
+        })
+        .catch((err: unknown) => (error = err));
+      return {
+        pages,
+        error,
+        calls: requests
+          .filter(({ method }) => method === 'POST')
+          .map(({ endpoint, params }) => [endpoint, params]),
+      };
+    };
+    const window = {
+      start: firstPageParams.start,
+      end: firstPageParams.end,
+      with_cursor: 'true',
+    };
+
+    it('should be read newest first by cursor, in the same window on every page', async () => {
+      const { pages, calls } = await readLedger(
+        krakenLedgerAccount(
+          {
+            'L-OLD': krakenLedgerRow(start.getTime() / 1000 - 0.5),
+            'L-1': krakenLedgerRow(1700000100.703),
+            'L-2': krakenLedgerRow(1700000200),
+            'L-3': krakenLedgerRow(1700000300),
+          },
+          2,
+        ),
+      );
+
+      expect(pages.map(ids)).toEqual([['L-3', 'L-2'], ['L-1']]);
+      expect(pages[1][0].time).toBe(1700000100703);
+      // In full: no offset, and no filter on the type
+      expect(calls).toEqual([
+        ['Ledgers', window],
+        ['Ledgers', { ...window, cursor: 'after-2' }],
+      ]);
+      expect(Logger.prototype.log).toHaveBeenCalledWith(
+        expect.stringMatching(/^Fetched page 1: 2 ledger rows, dated /),
+      );
+    });
+
+    it('should be paced, and asked for again after a refusal for the rate limit', async () => {
+      const { pages, calls, error } = await readLedger([
+        refuse('EAPI:Rate limit exceeded'),
+        krakenLedgerAccount({ 'L-1': krakenLedgerRow(1700000100) }),
+      ]);
+
+      expect(error).toBeUndefined();
+      expect(pages.map(ids)).toEqual([['L-1']]);
+      expect(calls).toHaveLength(2);
+      expect(sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep a row that has no date, as unreadable, at the end of the period', async () => {
+      const { pages } = await readLedger(
+        jsonAnswer({
+          error: [],
+          result: { ledger: { 'L-1': { type: 'trade' }, 'L-2': null } },
+        }),
+      );
+
+      expect(pages).toEqual([
+        [
+          {
+            id: 'L-1',
+            time: period.end,
+            value: { unreadable: 'it has no date' },
+          },
+          {
+            id: 'L-2',
+            time: period.end,
+            value: { unreadable: 'it is not a ledger row' },
+          },
+        ],
+      ]);
+    });
+
+    it('should be empty if Kraken says so', async () => {
+      const { pages, error } = await readLedger(krakenLedgerAccount({}));
+
+      expect(error).toBeUndefined();
+      expect(pages).toEqual([[]]);
+    });
+
+    it.each([
+      ['no ledger', { result: { count: 0 } }],
+      ['a null ledger', { result: { ledger: null } }],
+      ['no result', {}],
+      ['an unusable cursor', { result: { ledger: {}, cursor: { next: 5 } } }],
+    ])(
+      'should fail on an answer with %s, and give no page for it',
+      async (_name, answer) => {
+        const { pages, error } = await readLedger(
+          jsonAnswer({ error: [], ...answer }),
+        );
+
+        expect(error).toBeInstanceOf(ExchangeNotAvailable);
+        expect(pages).toEqual([]);
+      },
+    );
   });
 
   describe('the time of an order', () => {

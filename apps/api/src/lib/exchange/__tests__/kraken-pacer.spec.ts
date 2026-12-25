@@ -36,6 +36,7 @@ describe('KrakenPacer', () => {
   it.each([
     ['ClosedOrders', 2],
     ['TradesHistory', 2],
+    ['Ledgers', 2],
     ['QueryTrades', 1],
     ['GetApiKeyInfo', 1],
   ] as const)(

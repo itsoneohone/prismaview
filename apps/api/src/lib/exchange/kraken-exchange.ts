@@ -27,6 +27,7 @@ import {
   withExchangeAnswer,
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
+import { toLedgerValue } from 'src/lib/exchange/shared/kraken-ledger';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
 import {
   isMarginOrder,
@@ -44,9 +45,15 @@ const TRADES_PERMISSION = {
   words: 'Query closed orders & trades',
 } as const;
 
-/** These only read, so the key may have them. Any name but these and the one above refuses it */
+/** Without this one, a sync leaves the ledger out */
+const LEDGER_PERMISSION = {
+  name: 'query-ledger',
+  words: 'Query ledger entries',
+} as const;
+
+/** These only read, so the key may have them. Any name but these and the first one refuses it */
 const MAY_BE_ON: ReadonlySet<string> = new Set([
-  'query-ledger', // Query ledger entries
+  LEDGER_PERMISSION.name,
   'query-open-trades', // Query open orders & trades
   'export-data', // Export data
   'create-ws-token', // WebSocket interface
@@ -120,9 +127,12 @@ const judgePermissions = (permissions: ReadonlySet<string>): KeyCheckResult => {
   if (mustBeTurnedOff.length > 0) {
     return { status: 'tooBroad', permissions: mustBeTurnedOff };
   }
-  return canReadTrades
+  if (!canReadTrades) {
+    return { status: 'cannotReadTrades', permission: TRADES_PERMISSION.words };
+  }
+  return permissions.has(LEDGER_PERMISSION.name)
     ? { status: 'accepted' }
-    : { status: 'cannotReadTrades', permission: TRADES_PERMISSION.words };
+    : { status: 'accepted', missingLedgerPermission: LEDGER_PERMISSION.words };
 };
 
 /**
@@ -163,6 +173,13 @@ const TRADES_PER_CALL = 20;
 const toRowTime = (seconds: unknown): number | undefined => {
   const time = Math.floor(Math.round(Number(seconds) * 1e6) / 1000);
   return time > 0 ? time : undefined;
+};
+
+/** What the log calls the rows of a part */
+const ROW_NAMES: Record<SyncPartEnum, string> = {
+  ORDERS: 'orders',
+  TRADES: 'trades',
+  LEDGER: 'ledger rows',
 };
 
 /** The first and the last time of the rows of a page, for the log; nothing for an empty page */
@@ -213,6 +230,7 @@ export class KrakenExchange extends BaseExchange {
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
   public readonly tradesPermission = TRADES_PERMISSION.words;
+  public readonly ledgerPermission = LEDGER_PERMISSION.words;
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.KRAKEN;
@@ -517,6 +535,40 @@ export class KrakenExchange extends BaseExchange {
     };
   }
 
+  /**
+   * Read one page of the ledger, as `readClosedOrdersPage` does for orders. ccxt's `fetchLedger` sends
+   * no cursor. No type is asked for: Kraken's filters are loose, and every row is wanted.
+   */
+  private async readLedgerPage(
+    window: HistoryWindow,
+    period: Period,
+    cursor?: string,
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-ledgers
+    const result = this.resultOf(
+      await this.exchange.privatePostLedgers({
+        ...window,
+        with_cursor: true,
+        ...(cursor && { cursor }),
+      }),
+    );
+    if (!this.exchange.isDictionary(result.ledger)) {
+      // It has happened, and is no empty page: the ledger was there a moment later
+      throw new ExchangeNotAvailable('The answer holds no ledger');
+    }
+    return {
+      rows: Object.entries<any>(result.ledger).map(([id, row]) => {
+        const time = toRowTime(row?.time);
+        return {
+          id,
+          time: time ?? period.end,
+          value: toLedgerValue(this.exchange, row, time),
+        };
+      }),
+      nextCursor: this.nextCursorOf(result),
+    };
+  }
+
   /** See `SyncSession.readTradesById` */
   private async *readTradesById(
     ids: string[],
@@ -576,8 +628,8 @@ export class KrakenExchange extends BaseExchange {
         );
       case SyncPartEnum.TRADES:
         return pacer.call('TradesHistory', () => this.readTradesPage(...page));
-      default:
-        throw new Error(`The sync of ${part} is not built`);
+      case SyncPartEnum.LEDGER:
+        return pacer.call('Ledgers', () => this.readLedgerPage(...page));
     }
   }
 
@@ -609,7 +661,7 @@ export class KrakenExchange extends BaseExchange {
       );
       pages += 1;
       this.logger.log(
-        `Fetched page ${pages}: ${rows.length} ${part.toLowerCase()}${timesOf(rows)}`,
+        `Fetched page ${pages}: ${rows.length} ${ROW_NAMES[part]}${timesOf(rows)}`,
       );
       // Before the page is given, so that nothing of a broken answer is saved
       if (usedCursors.has(nextCursor)) {

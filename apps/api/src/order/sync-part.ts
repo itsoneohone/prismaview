@@ -21,9 +21,11 @@ const SAVE_TIMEOUT_MS = 30_000;
 /** The job of a sync has ended before the sync did, so the sync may save nothing more */
 export class SyncJobEndedError extends Error {}
 
-/** An order or a trade that a sync did not save, and why */
+/** An order, a trade or a ledger row that a sync did not save, and why */
 export type NotSavedRow =
-  { orderId: string; reason: string } | { tradeId: string; reason: string };
+  | { orderId: string; reason: string }
+  | { tradeId: string; reason: string }
+  | { ledgerId: string; reason: string };
 
 /** The columns of a job that count rows. Each saver adds to those of its own part */
 type CountColumn =
@@ -31,7 +33,9 @@ type CountColumn =
   | 'skippedCount'
   | 'savedTradeCount'
   | 'skippedTradeCount'
-  | 'marginTradeCount';
+  | 'marginTradeCount'
+  | 'savedLedgerCount'
+  | 'skippedLedgerCount';
 
 /** What a sync did with the rows of one page */
 export type PageResult = Partial<Record<CountColumn, number>> & {

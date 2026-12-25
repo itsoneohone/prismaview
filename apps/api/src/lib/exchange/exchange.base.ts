@@ -25,11 +25,11 @@ export interface Period {
   end: number;
 }
 
-/** One row of the user's history at the exchange: an order or a trade */
+/** One row of the user's history at the exchange: an order, a trade or a ledger row */
 export interface SyncRow<T = unknown> {
   id: string;
   // What the row is sorted into a period by, in whole milliseconds. For an order, when it closed;
-  // for a trade, when it was made
+  // for a trade, when it was made; for a ledger row, when the balance changed
   time: number;
   value: T;
 }
@@ -58,7 +58,7 @@ export interface SyncSession {
 }
 
 /**
- * An order or a trade that the exchange's class could not read. It is given among the others, so
+ * An order, a trade or a ledger row that the exchange's class could not read. It is given among the others, so
  * that the sync reports it as not saved, with the reason.
  */
 export interface UnreadableRow {
@@ -94,6 +94,24 @@ export interface ExchangeTrade {
 /** What the rows of the trades hold */
 export type TradeValue = ExchangeTrade | MarginTrade | UnreadableRow;
 
+/** One row of the exchange's ledger. It changes the balance of its coin by amount - fee */
+export interface ExchangeLedgerEntry {
+  refid: string | null;
+  datetime: Date;
+  type: string | null;
+  subtype: string | null;
+  // The app's own name for the coin, and the exchange's
+  currency: string;
+  exchangeCurrency: string;
+  amount: Prisma.Decimal;
+  fee: Prisma.Decimal | null;
+  // Must hold no wallet address
+  rawData: Prisma.InputJsonObject;
+}
+
+/** What the rows of the ledger hold */
+export type LedgerValue = ExchangeLedgerEntry | UnreadableRow;
+
 export class BaseExchange {
   protected logger = new Logger(BaseExchange.name);
   protected name: ExchangeNameEnum;
@@ -110,6 +128,8 @@ export class BaseExchange {
   // The exchange's name for the permission to read trades, where `withSyncSession` is built. The
   // message of a sync that is denied names it
   public readonly tradesPermission?: string;
+  // The same for the ledger
+  public readonly ledgerPermission?: string;
   protected readonly userId: number;
   protected readonly apiKey: string;
   protected readonly apiSecret: string;

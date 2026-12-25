@@ -46,6 +46,8 @@ export const KRAKEN_CALLS: readonly AllowedCall[] = [
   // The order sync: the trades of a period, and trades by id
   { method: 'POST', api: 'private', path: 'TradesHistory' },
   { method: 'POST', api: 'private', path: 'QueryTrades' },
+  // The order sync: the ledger of a period
+  { method: 'POST', api: 'private', path: 'Ledgers' },
   // The key check only: it lists the permissions of the key
   { method: 'POST', api: 'private', path: 'GetApiKeyInfo' },
 ];

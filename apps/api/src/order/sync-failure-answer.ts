@@ -3,6 +3,7 @@ import { assertKeyAccepted } from '@access-key/key-check-answer';
 import {
   cannotBeSent,
   classifyKeyCheckError,
+  KeyCheckResult,
 } from '@lib/exchange/shared/key-check';
 import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
 
@@ -13,11 +14,11 @@ import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
  * the exception's message with the state of the job (see `OrderSyncJobService`).
  *
  * @param error What the exchange class threw, such as an error of ccxt
- * @param tradesPermission The exchange's name for the permission to read trades, if known
+ * @param denied What it means if the exchange denied the permission for the call
  */
 export function throwSyncFailureAnswer(
   error: unknown,
-  tradesPermission?: string,
+  denied: KeyCheckResult,
 ): void {
   // First, as ccxt's rate-limit errors are NetworkErrors too
   if (isRateLimitError(error)) {
@@ -30,11 +31,7 @@ export function throwSyncFailureAnswer(
   }
   switch (classifyKeyCheckError(error)) {
     case 'denied':
-      return assertKeyAccepted(
-        tradesPermission
-          ? { status: 'cannotReadTrades', permission: tradesPermission }
-          : { status: 'wrongKey' },
-      );
+      return assertKeyAccepted(denied);
     case 'authentication':
       return assertKeyAccepted({ status: 'wrongKey' });
     case 'unreachable':

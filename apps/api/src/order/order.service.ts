@@ -20,16 +20,18 @@ import { PrismaService } from '@prismaModule/prisma.service';
 import { AccessKey, Order, SyncPartEnum } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import {
+  LedgerValue,
   SyncMode,
   SyncRow,
   TradeValue,
   UnreadableOrder,
 } from '@lib/exchange/exchange.base';
-import { describeError } from '@lib/exchange/shared/key-check';
+import { describeError, KeyCheckResult } from '@lib/exchange/shared/key-check';
 import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
+import { ledgerSaver } from '@order/sync-ledger';
 import {
   findUnreadPeriods,
   NotSavedRow,
@@ -290,22 +292,22 @@ export class OrderService {
    * code are logged: a ccxt error may carry what was sent or answered. This goes for the new error
    * too.
    */
-  private _throwFetchError(error: unknown, tradesPermission?: string): never {
+  private _throwFetchError(error: unknown, denied: KeyCheckResult): never {
     const message = `The order sync failed: ${describeError(error).description}`;
     this.logger.error(message);
-    throwSyncFailureAnswer(error, tradesPermission);
+    throwSyncFailureAnswer(error, denied);
     throw new OrderFetchError(message);
   }
 
   /** Pages of a session, with a failure to read one thrown by `_throwFetchError` */
   private async *_fromExchange<T>(
     pages: AsyncIterable<T>,
-    tradesPermission: string | undefined,
+    denied: KeyCheckResult,
   ) {
     try {
       yield* pages;
     } catch (error) {
-      this._throwFetchError(error, tradesPermission);
+      this._throwFetchError(error, denied);
     }
   }
 
@@ -321,7 +323,9 @@ export class OrderService {
    * gets the same 403 (or 502 if the exchange cannot be reached), and nothing is read.
    *
    * The returned function reads the orders, then the trades, then by id the trades that the orders of
-   * this sync still lack (see `syncMissingTrades`). It saves each page as it is read (see `syncPart`), so what was saved before a
+   * this sync still lack (see `syncMissingTrades`), then the ledger. A key that may not read the ledger
+   * still syncs: no call is made for it, nothing of it counts as read, and the function returns a
+   * sentence that says so. It saves each page as it is read (see `syncPart`), so what was saved before a
    * failure stays. A read that fails gets its message from `throwSyncFailureAnswer`; any other
    * failure is a plain Error; if the job has ended meanwhile, it is a `SyncJobEndedError`. An order
    * that cannot be stored is not a failure: it is left out, logged and listed in the job's
@@ -343,7 +347,7 @@ export class OrderService {
     startDate: Date | undefined,
     endDate: Date | undefined,
     claimJob: (startedAt: Date) => Promise<number>,
-  ): Promise<() => Promise<void>> {
+  ): Promise<() => Promise<string | undefined>> {
     const exchange = getCryptoExchange(
       accessKey,
       this._decryptAccessKeySecret(accessKey),
@@ -369,10 +373,21 @@ export class OrderService {
     // toward the key's rate limit too, but the sync does not allow for them: it waits only
     // after Kraken refuses a call (see `KrakenPacer`).
     this.logger.log('Checking the key...');
-    assertKeyAccepted(await exchange.validateCredentials());
+    const keyCheck = await exchange.validateCredentials();
+    assertKeyAccepted(keyCheck);
+    const missingLedgerPermission =
+      keyCheck.status === 'accepted'
+        ? keyCheck.missingLedgerPermission
+        : undefined;
     this.logger.log('Key accepted');
 
-    const { tradesPermission } = exchange;
+    const { tradesPermission, ledgerPermission } = exchange;
+    const tradesDenied: KeyCheckResult = tradesPermission
+      ? { status: 'cannotReadTrades', permission: tradesPermission }
+      : { status: 'wrongKey' };
+    const ledgerDenied: KeyCheckResult = ledgerPermission
+      ? { status: 'cannotReadLedger', permission: ledgerPermission }
+      : { status: 'wrongKey' };
     return async () => {
       let hasBegun = false;
       try {
@@ -407,7 +422,7 @@ export class OrderService {
                     session.readPages(part, period) as AsyncIterable<
                       SyncRow<T>[]
                     >,
-                    tradesPermission,
+                    part === SyncPartEnum.LEDGER ? ledgerDenied : tradesDenied,
                   ),
                 savePage,
               });
@@ -426,12 +441,15 @@ export class OrderService {
               orderPeriods,
               tradeIdsOf: session.tradeIdsOf,
               readTradesById: (ids) =>
-                this._fromExchange(
-                  session.readTradesById(ids),
-                  tradesPermission,
-                ),
+                this._fromExchange(session.readTradesById(ids), tradesDenied),
               savePage: saveTrades,
             });
+            if (!missingLedgerPermission) {
+              await readPart<LedgerValue>(
+                SyncPartEnum.LEDGER,
+                ledgerSaver(accessKey),
+              );
+            }
           })
           .catch((error: unknown) => {
             // Once it has begun, `_fromExchange` handles the failures of the exchange, and any other
@@ -439,7 +457,7 @@ export class OrderService {
             if (hasBegun) {
               throw error;
             }
-            return this._throwFetchError(error, tradesPermission);
+            return this._throwFetchError(error, tradesDenied);
           });
       } catch (error) {
         this._throwSyncError(error);
@@ -447,6 +465,13 @@ export class OrderService {
       this.logger.log(
         `[END] Sync user's "#${userId}" orders from "${accessKey.exchange}"`,
       );
+      if (!missingLedgerPermission) {
+        return undefined;
+      }
+      this.logger.log(
+        `The ledger was left out: "${missingLedgerPermission}" is off`,
+      );
+      return `The ledger was left out, because this access key does not have the permission "${missingLedgerPermission}". Turn it on, then sync with RECENT to read the ledger.`;
     };
   }
 

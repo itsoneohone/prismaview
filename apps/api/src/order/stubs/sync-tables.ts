@@ -19,6 +19,7 @@ export function syncTables() {
   const progress: Row[] = [];
   const orders: Row[] = [];
   const trades: Row[] = [];
+  const ledger: Row[] = [];
   let lastId = 0;
   let lastJobId = 0;
 
@@ -80,6 +81,8 @@ export function syncTables() {
         savedTradeCount: 0,
         skippedTradeCount: 0,
         marginTradeCount: 0,
+        savedLedgerCount: 0,
+        skippedLedgerCount: 0,
         notSaved: [],
         message: null,
         ...data,
@@ -172,6 +175,23 @@ export function syncTables() {
       return { count };
     }),
   };
+  const ledgerEntry = {
+    createMany: jest.fn(async ({ data, skipDuplicates }: Row) => {
+      let count = 0;
+      for (const row of data as Row[]) {
+        const { userId, exchange, ledgerId } = row;
+        if (ledger.some((o) => matches(o, { userId, exchange, ledgerId }))) {
+          if (!skipDuplicates) {
+            throw duplicateRow();
+          }
+          continue;
+        }
+        ledger.push({ id: nextId(), isBuilt: false, ...row });
+        count += 1;
+      }
+      return { count };
+    }),
+  };
   // The one statement written by hand, which appends to the job's list
   const $executeRaw = jest.fn(
     async (_sql: TemplateStringsArray, notSaved: string, jobId: number) => {
@@ -183,7 +203,7 @@ export function syncTables() {
   const $transaction = jest.fn(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async (work: (tx: object) => Promise<unknown>, _options?: Row) => {
-      const tables = [jobs, progress, orders, trades];
+      const tables = [jobs, progress, orders, trades, ledger];
       const before = tables.map((rows) => rows.map((row) => ({ ...row })));
       try {
         return await work({
@@ -191,6 +211,7 @@ export function syncTables() {
           syncProgress,
           order,
           trade,
+          ledgerEntry,
           $executeRaw,
         });
       } catch (error) {
@@ -205,12 +226,13 @@ export function syncTables() {
     progress,
     orders,
     trades,
+    ledger,
     orderSyncJob,
     syncProgress,
     order,
     trade,
     $transaction,
-    // The orders and trades are not here: a sync may use them only through a transaction
+    // The orders, trades and ledger rows are not here: a sync may use them only through a transaction
     prisma: {
       orderSyncJob,
       syncProgress,

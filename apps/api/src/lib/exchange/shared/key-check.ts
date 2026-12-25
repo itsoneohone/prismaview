@@ -22,10 +22,13 @@ import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
  * name of a permission. No text of a ccxt error is ever part of a result.
  */
 export type KeyCheckResult =
-  | { status: 'accepted' }
+  // `missingLedgerPermission` is given if the key cannot read the ledger, which a key does not have to
+  | { status: 'accepted'; missingLedgerPermission?: string }
   | { status: 'wrongKey' }
   // The key is real, but cannot read trades: `permission` has to be turned on
   | { status: 'cannotReadTrades'; permission: string }
+  // The same for the ledger. No key check gives this, only a sync that is denied the ledger
+  | { status: 'cannotReadLedger'; permission: string }
   // The key can do more than the app allows: `permissions` have to be off
   | { status: 'tooBroad'; permissions: string[] }
   // The exchange could not be reached, so nothing is known about the key

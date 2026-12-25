@@ -16,6 +16,8 @@ import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import {
   fakeNetwork,
   krakenAccount,
+  krakenLedgerAccount,
+  krakenLedgerRow,
   krakenMarketAnswers,
   krakenTrade,
   krakenTradesAccount,
@@ -516,6 +518,7 @@ describe('The recovery of an order sync', () => {
       fakeNetwork(client.exchange, {
         ...krakenMarketAnswers,
         ...account,
+        Ledgers: krakenLedgerAccount({}),
         QueryTrades: (params) => {
           askedById.push(params.txid);
           return account.QueryTrades(params);
@@ -580,6 +583,113 @@ describe('The recovery of an order sync', () => {
       { tradeId: 'T-LATE', exchange: 'KRAKEN', symbol: 'BTC/USD' },
     ]);
     expect(stored[1].amount.toFixed()).toBe(exact);
+  });
+
+  it('stores the ledger after a stop in its middle, each row once, also with a second key of the account', async () => {
+    exchangeSync.mockRestore();
+    const { syncJobs, prisma: appPrisma } = await startApp();
+    const at = (time: string) => new Date(time).getTime() / 1000;
+    const exact = '-123456789012345678.123456789012345678';
+    const account = krakenLedgerAccount(
+      {
+        'L-1': krakenLedgerRow(at('2024-01-01T00:00:00Z'), {
+          type: 'a type that nobody knows',
+          subtype: 'x'.repeat(1000),
+          asset: 'X'.repeat(100),
+          amount: exact,
+        }),
+        'L-2': krakenLedgerRow(at('2024-01-02T00:00:00Z')),
+        'L-3': krakenLedgerRow(at('2024-01-03T00:00:00Z')),
+        'L-ODD': krakenLedgerRow(at('2024-01-03T00:00:00Z'), { amount: 'x' }),
+      },
+      2,
+    );
+    const sync = async (
+      keyId: number,
+      syncMode: SyncMode,
+      pages = Infinity,
+    ) => {
+      let pagesLeft = pages;
+      const client = new KrakenExchange({
+        userId,
+        accessKeyId: keyId,
+        exchange: 'KRAKEN',
+        key: 'the-exchange-key',
+        secret: Buffer.from('the-exchange-secret').toString('base64'),
+      });
+      fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ...krakenTradesAccount({}),
+        ClosedOrders: krakenAccount({}),
+        Ledgers: (params) => {
+          pagesLeft -= 1;
+          return pagesLeft < 0
+            ? Promise.reject(new Error('stop'))
+            : account(params);
+        },
+      });
+      jest.spyOn(ExchangeFactory, 'create').mockReturnValue(client);
+      const { jobId } = await syncJobs.start(
+        userId,
+        await appPrisma.accessKey.findUniqueOrThrow({ where: { id: keyId } }),
+        syncMode,
+      );
+      await syncJobs.waitForJobs();
+      return storedJob(jobId);
+    };
+
+    expect(await sync(accessKeyId, SyncMode.ALL, 1)).toMatchObject({
+      state: 'FAILED',
+      part: 'LEDGER',
+      savedLedgerCount: 1,
+      notSaved: [{ ledgerId: 'L-ODD', reason: 'its amount cannot be read' }],
+    });
+    expect(await sync(accessKeyId, SyncMode.RECENT)).toMatchObject({
+      state: 'DONE',
+      savedLedgerCount: 2,
+      skippedLedgerCount: 1,
+    });
+
+    const { id: secondKeyId } = await prisma.accessKey.create({
+      data: {
+        ...AccessKeyStub(userId),
+        secret: new SecretCipherService(new ConfigService()).encrypt('s'),
+      },
+    });
+    for (const [keyId, syncMode] of [
+      [accessKeyId, SyncMode.ALL],
+      [secondKeyId, SyncMode.RECENT],
+    ] as const) {
+      expect(await sync(keyId, syncMode)).toMatchObject({
+        state: 'DONE',
+        savedLedgerCount: 0,
+        skippedLedgerCount: 3,
+      });
+    }
+
+    const stored = await prisma.ledgerEntry.findMany({
+      where: { userId },
+      orderBy: { datetime: 'asc' },
+    });
+    expect(stored.map(({ ledgerId }) => ledgerId)).toEqual([
+      'L-1',
+      'L-2',
+      'L-3',
+    ]);
+    for (const row of stored) {
+      expect(row).toMatchObject({
+        accessKeyId,
+        exchange: 'KRAKEN',
+        isBuilt: false,
+        builtTradeId: null,
+        builtTransferId: null,
+      });
+    }
+    expect(stored[0].amount.toFixed()).toBe(exact);
+    expect(stored[0].currency).toBe('X'.repeat(100));
+    expect(stored[1].rawData).toEqual(
+      krakenLedgerRow(at('2024-01-02T00:00:00Z')),
+    );
   });
 
   // Prisma does not know them, so a generated migration could drop them

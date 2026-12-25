@@ -2,12 +2,12 @@ import { kraken } from 'ccxt';
 import { OrderSideEnum, Prisma } from '@/generated/prisma/client';
 import { ExchangeTrade, TradeValue } from '@lib/exchange/exchange.base';
 import { toCoinName } from '@lib/exchange/shared/kraken-coin';
+import {
+  orUnreadable,
+  readAmount,
+  UnreadableRowError,
+} from '@lib/exchange/shared/kraken-row';
 
-/** A trade that cannot be read. The message is the reason, in our own words */
-class UnreadableTradeError extends Error {}
-
-// What the columns of the Trade model can hold: a Decimal(36, 18) has 18 digits before the point
-const AMOUNT_LIMIT = 1e18;
 const COIN_LENGTH = 32;
 
 const SIDES = new Map<unknown, OrderSideEnum>([
@@ -15,22 +15,10 @@ const SIDES = new Map<unknown, OrderSideEnum>([
   ['sell', OrderSideEnum.SELL],
 ]);
 
-/** Read an amount as it is, without going through a JavaScript number */
-const readAmount = (value: unknown, name: string): Prisma.Decimal => {
-  if (!/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(String(value))) {
-    throw new UnreadableTradeError(`its ${name} cannot be read`);
-  }
-  const amount = new Prisma.Decimal(String(value));
-  if (amount.abs().gte(AMOUNT_LIMIT)) {
-    throw new UnreadableTradeError(`its ${name} cannot be stored`);
-  }
-  return amount;
-};
-
 const readPositive = (value: unknown, name: string): Prisma.Decimal => {
   const amount = readAmount(value, name);
   if (amount.isNegative()) {
-    throw new UnreadableTradeError(`its ${name} is negative`);
+    throw new UnreadableRowError(`its ${name} is negative`);
   }
   return amount;
 };
@@ -66,15 +54,13 @@ const readPair = (exchange: kraken, pair: unknown) => {
       ? exchange.resolveMarketByAltnameOrId(pair)
       : undefined;
   if (!market?.base || !market.quote) {
-    throw new UnreadableTradeError(
-      'its pair is not a base and a quote currency',
-    );
+    throw new UnreadableRowError('its pair is not a base and a quote currency');
   }
   // Kraken's own names. For a listed pair, ccxt has only its own codes outside `info`
   const base = toCoinName(exchange, market.info?.base ?? market.baseId);
   const quote = toCoinName(exchange, market.info?.quote ?? market.quoteId);
   if (base.length > COIN_LENGTH || quote.length > COIN_LENGTH) {
-    throw new UnreadableTradeError('its symbol is too long');
+    throw new UnreadableRowError('its symbol is too long');
   }
   return { symbol: `${base}/${quote}`, base, quote };
 };
@@ -86,10 +72,10 @@ const readTrade = (
 ): ExchangeTrade => {
   const side = SIDES.get(trade.type);
   if (!side) {
-    throw new UnreadableTradeError('its side is not buy or sell');
+    throw new UnreadableRowError('its side is not buy or sell');
   }
   if (time === undefined) {
-    throw new UnreadableTradeError('it has no date');
+    throw new UnreadableRowError('it has no date');
   }
   const coins = readPair(exchange, trade.pair);
   const hasFee = trade.fee !== undefined && trade.fee !== null;
@@ -130,15 +116,9 @@ export function toTradeValue(
     return { unreadable: 'it is not a trade' };
   }
   const fields = trade as Record<string, unknown>;
-  try {
-    return isMarginTrade(fields)
+  return orUnreadable(() =>
+    isMarginTrade(fields)
       ? { isMargin: true }
-      : readTrade(exchange, fields, time);
-  } catch (error) {
-    // Any other error is a fault of ours, and fails the sync
-    if (!(error instanceof UnreadableTradeError)) {
-      throw error;
-    }
-    return { unreadable: error.message };
-  }
+      : readTrade(exchange, fields, time),
+  );
 }

@@ -2,6 +2,7 @@ import { Exchange } from 'ccxt';
 import { SyncPartEnum } from '@/generated/prisma/client';
 import {
   BaseExchange,
+  LedgerValue,
   Period,
   SyncRow,
   SyncSession,
@@ -276,6 +277,42 @@ export const krakenTradesAccount = (
     })(),
 });
 
+/** A row of the ledger as Kraken's API gives it: a deposit, unless `changes` say otherwise */
+export const krakenLedgerRow = (time: number, changes: object = {}) => ({
+  refid: 'RAAAAA-BBBBB-CCCCCC',
+  time,
+  type: 'deposit',
+  subtype: '',
+  aclass: 'currency',
+  asset: 'ZUSD',
+  amount: '100.0000',
+  fee: '0.5000',
+  balance: '99.5000',
+  ...changes,
+});
+
+/** Kraken's `Ledgers` for an account with these rows, which it gives as `krakenAccount` does orders */
+export const krakenLedgerAccount =
+  (
+    ledger: Record<string, ReturnType<typeof krakenLedgerRow>>,
+    pageSize = 50,
+  ): FakeAnswer =>
+  async ({ start, end, cursor }) => {
+    const found = Object.entries(ledger)
+      .filter(([, { time }]) => Number(start) < time && time <= Number(end))
+      .sort(([, a], [, b]) => b.time - a.time);
+    const first = Number(cursor?.replace('after-', '') ?? 0);
+    const next = first + pageSize;
+    return jsonAnswer({
+      error: [],
+      result: {
+        ledger: Object.fromEntries(found.slice(first, next)),
+        count: found.length,
+        ...(next < found.length && { cursor: { next: `after-${next}` } }),
+      },
+    })();
+  };
+
 /** Orders of ccxt as rows of a sync, each at the time it was opened */
 export const orderRows = (
   orders: { id: string; timestamp?: number }[],
@@ -290,25 +327,35 @@ export const orderRows = (
  * What `withSyncSession` of an exchange's class can be replaced by. It has nothing to set up, and
  * reads the pages of the orders with this function.
  *
- * @param trades What the account has of trades; without it, none
+ * @param others What the account has of trades and of the ledger; without it, none
  */
 export const syncSession =
   (
     readOrderPages: SyncSession['readPages'],
     {
       readTradePages = async function* () {},
+      readLedgerPages = async function* () {},
       tradeIdsOf = () => [],
       readTradesById = async function* () {},
     }: {
       readTradePages?: (period: Period) => AsyncIterable<SyncRow<TradeValue>[]>;
+      readLedgerPages?: (
+        period: Period,
+      ) => AsyncIterable<SyncRow<LedgerValue>[]>;
     } & Partial<Omit<SyncSession, 'readPages'>> = {},
   ) =>
   (sync: (session: SyncSession) => Promise<void>) =>
     sync({
-      readPages: (part, period) =>
-        part === SyncPartEnum.ORDERS
-          ? readOrderPages(part, period)
-          : readTradePages(period),
+      readPages: (part, period) => {
+        switch (part) {
+          case SyncPartEnum.ORDERS:
+            return readOrderPages(part, period);
+          case SyncPartEnum.TRADES:
+            return readTradePages(period);
+          case SyncPartEnum.LEDGER:
+            return readLedgerPages(period);
+        }
+      },
       tradeIdsOf,
       readTradesById,
     });

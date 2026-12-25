@@ -16,7 +16,12 @@ import {
 } from '@lib/exchange/shared/key-check';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { KRAKEN_CALL_COSTS } from '@lib/exchange/shared/kraken-pacer';
-import { krakenKeyInfo, krakenTrade, readOrders } from '@lib/exchange/stubs';
+import {
+  krakenKeyInfo,
+  krakenLedgerRow,
+  krakenTrade,
+  readOrders,
+} from '@lib/exchange/stubs';
 import { PriceService } from '@price/price.service';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
@@ -95,7 +100,14 @@ const answers: Record<string, unknown> = {
     error: [],
     result: { 'TAAAAA-BBBBB-CCCCCC': krakenTrade('O-1', minute) },
   },
-  'POST api.kraken.com/0/private/GetApiKeyInfo': krakenKeyInfo(),
+  'POST api.kraken.com/0/private/Ledgers': {
+    error: [],
+    result: { ledger: { 'LAAAAA-BBBBB-CCCCCC': krakenLedgerRow(minute) } },
+  },
+  'POST api.kraken.com/0/private/GetApiKeyInfo': krakenKeyInfo([
+    'query-closed-trades',
+    'query-ledger',
+  ]),
 
   'GET api.binance.com/api/v3/exchangeInfo': {
     symbols: [
@@ -307,6 +319,7 @@ describe('Allowed calls', () => {
         { method: 'POST', api: 'private', path: 'ClosedOrders' },
         { method: 'POST', api: 'private', path: 'TradesHistory' },
         { method: 'POST', api: 'private', path: 'QueryTrades' },
+        { method: 'POST', api: 'private', path: 'Ledgers' },
         { method: 'POST', api: 'private', path: 'GetApiKeyInfo' },
       ]);
     });
@@ -427,13 +440,14 @@ describe('Allowed calls', () => {
       });
     });
 
-    const readTrades = async (client: KrakenExchange) => {
+    const readTradesAndLedger = async (client: KrakenExchange) => {
       const read: string[][] = [];
       await client.withSyncSession(async (session) => {
         const period = { start: 0, end: Date.now() };
         for (const pages of [
           session.readPages(SyncPartEnum.TRADES, period),
           session.readTradesById(['TAAAAA-BBBBB-CCCCCC']),
+          session.readPages(SyncPartEnum.LEDGER, period),
         ]) {
           for await (const rows of pages) {
             read.push(rows.map(({ id }) => id));
@@ -443,15 +457,20 @@ describe('Allowed calls', () => {
       return read;
     };
 
-    it('should fetch the trades of Kraken, of a period and by id', async () => {
+    it('should fetch the trades of Kraken, of a period and by id, and the ledger', async () => {
       await expect(
-        readTrades(createClient(KRAKEN) as KrakenExchange),
-      ).resolves.toEqual([['TAAAAA-BBBBB-CCCCCC'], ['TAAAAA-BBBBB-CCCCCC']]);
+        readTradesAndLedger(createClient(KRAKEN) as KrakenExchange),
+      ).resolves.toEqual([
+        ['TAAAAA-BBBBB-CCCCCC'],
+        ['TAAAAA-BBBBB-CCCCCC'],
+        ['LAAAAA-BBBBB-CCCCCC'],
+      ]);
       expect(sent).toEqual([
         'GET api.kraken.com/0/public/Assets',
         'GET api.kraken.com/0/public/AssetPairs',
         'POST api.kraken.com/0/private/TradesHistory',
         'POST api.kraken.com/0/private/QueryTrades',
+        'POST api.kraken.com/0/private/Ledgers',
       ]);
     });
 
@@ -489,7 +508,7 @@ describe('Allowed calls', () => {
         }
         await createClient(name).validateCredentials();
         if (name === KRAKEN) {
-          await readTrades(createClient(name) as KrakenExchange);
+          await readTradesAndLedger(createClient(name) as KrakenExchange);
         }
 
         expect([...new Set(sent)].sort()).toEqual(requestsTo(host).sort());

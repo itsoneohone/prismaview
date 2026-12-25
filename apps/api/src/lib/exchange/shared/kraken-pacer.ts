@@ -23,6 +23,7 @@ export const KRAKEN_CALL_COSTS = {
   // history of an account do. This assumes the worse
   ClosedOrders: 2,
   TradesHistory: 2,
+  Ledgers: 2,
   QueryTrades: 1,
   // Kraken's docs do not state the cost of this call. This assumes 1, as most calls count
   GetApiKeyInfo: 1,

@@ -1092,7 +1092,7 @@ describe('App e2e', () => {
           .mockImplementation(async (...args) => {
             const claimJob = args[5];
             await claimJob(new Date());
-            return async () => {};
+            return async () => undefined;
           });
       });
       afterEach(async () => {
@@ -1455,6 +1455,8 @@ describe('App e2e', () => {
             savedTradeCount: 0,
             skippedTradeCount: 0,
             marginTradeCount: 0,
+            savedLedgerCount: 0,
+            skippedLedgerCount: 0,
             notSaved: [],
             message: null,
           });
@@ -1865,7 +1867,7 @@ describe('App e2e', () => {
         });
       });
 
-      it('keeps orders, trades and transfers when the row of their key is deleted, and deletes them with the user', async () => {
+      it('keeps orders, trades, transfers and ledger rows when the row of their key is deleted, without its jobs, and deletes all with the user', async () => {
         const userId = await signUpAndIn(
           { email: 'delete-key-row@mailinator.com', password: 'qwerty1!' },
           'deleteKeyRow',
@@ -1890,7 +1892,7 @@ describe('App e2e', () => {
         const amount = new Prisma.Decimal(
           '123456789012345678.123456789012345678',
         );
-        await prisma.trade.create({
+        const trade = await prisma.trade.create({
           data: {
             ...owner,
             tradeId: 'trade-1',
@@ -1904,7 +1906,7 @@ describe('App e2e', () => {
             source: 'TRADES',
           },
         });
-        await prisma.transfer.create({
+        const transfer = await prisma.transfer.create({
           data: {
             ...owner,
             transferId: 'transfer-1',
@@ -1914,6 +1916,53 @@ describe('App e2e', () => {
             amount: amount.negated(),
           },
         });
+        await prisma.ledgerEntry.create({
+          data: {
+            ...owner,
+            ledgerId: 'ledger-1',
+            currency: coin,
+            exchangeCurrency: coin,
+            amount,
+            rawData: {},
+            isBuilt: true,
+            builtTradeId: trade.id,
+            builtTransferId: transfer.id,
+          },
+        });
+        // A second key, whose job and progress must stay
+        const otherKey = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const [job, otherJob] = await Promise.all(
+          [key, otherKey].map(({ id }) =>
+            prisma.orderSyncJob.create({
+              data: {
+                userId,
+                accessKeyId: id,
+                progress: {
+                  create: {
+                    part: 'LEDGER',
+                    periodStart: new Date(0),
+                    periodEnd: new Date(),
+                  },
+                },
+              },
+            }),
+          ),
+        );
+        const jobIds = [job.id, otherJob.id];
+        const syncs = async () => [
+          (
+            await prisma.orderSyncJob.findMany({
+              where: { id: { in: jobIds } },
+            })
+          ).map(({ id }) => id),
+          (
+            await prisma.syncProgress.findMany({
+              where: { jobId: { in: jobIds } },
+            })
+          ).map(({ jobId }) => jobId),
+        ];
         const rows = async () => {
           const args = {
             where: { userId },
@@ -1923,18 +1972,43 @@ describe('App e2e', () => {
             await prisma.order.findMany(args),
             await prisma.trade.findMany(args),
             await prisma.transfer.findMany(args),
+            await prisma.ledgerEntry.findMany(args),
           ];
         };
         const { exchange } = key;
 
         await prisma.accessKey.delete({ where: { id: key.id } });
         const kept = [{ accessKeyId: null, exchange }];
-        expect(await rows()).toEqual([kept, kept, kept]);
-        const trade = await prisma.trade.findFirst({ where: { userId } });
-        expect(trade.amount.equals(amount)).toBe(true);
+        expect(await rows()).toEqual([kept, kept, kept, kept]);
+        expect(await syncs()).toEqual([[otherJob.id], [otherJob.id]]);
+        const storedTrade = await prisma.trade.findFirst({ where: { userId } });
+        expect(storedTrade.amount.equals(amount)).toBe(true);
+
+        // The mark stays when what the row was built into goes: the links do not say it
+        const ledgerRow = () =>
+          prisma.ledgerEntry.findFirst({ where: { userId } });
+        expect(await ledgerRow()).toMatchObject({
+          builtTradeId: trade.id,
+          builtTransferId: transfer.id,
+        });
+        await prisma.trade.delete({ where: { id: trade.id } });
+        await prisma.transfer.delete({ where: { id: transfer.id } });
+        expect(await ledgerRow()).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId: null,
+        });
+        // Back again, so that something is there to be deleted with the user
+        await prisma.trade.create({
+          data: { ...storedTrade, rawData: undefined },
+        });
+        await prisma.transfer.create({
+          data: { ...transfer, accessKeyId: null, rawData: undefined },
+        });
 
         await prisma.user.delete({ where: { id: userId } });
-        expect(await rows()).toEqual([[], [], []]);
+        expect(await rows()).toEqual([[], [], [], []]);
+        expect(await syncs()).toEqual([[], []]);
       });
     });
   });

@@ -72,7 +72,7 @@ export class OrderSyncJobService {
     endDate?: Date,
   ): Promise<{ jobId: number }> {
     let jobId: number | undefined;
-    let sync: () => Promise<void>;
+    let sync: Awaited<ReturnType<OrderService['syncOrders']>>;
 
     try {
       sync = await this.orderService.syncOrders(
@@ -130,6 +130,8 @@ export class OrderSyncJobService {
       savedTradeCount: job.savedTradeCount,
       skippedTradeCount: job.skippedTradeCount,
       marginTradeCount: job.marginTradeCount,
+      savedLedgerCount: job.savedLedgerCount,
+      skippedLedgerCount: job.skippedLedgerCount,
       notSaved: job.notSaved,
       message: job.message,
     };
@@ -231,12 +233,16 @@ export class OrderSyncJobService {
    * Run the sync to its end, and save the end of the job. Never rejects, as nobody waits for it but
    * `waitForJobs`.
    */
-  private async run(jobId: number, sync: () => Promise<void>): Promise<void> {
+  private async run(
+    jobId: number,
+    sync: Awaited<ReturnType<OrderService['syncOrders']>>,
+  ): Promise<void> {
     try {
-      await sync();
+      const leftOut = await sync();
       const isRunning = await updateRunningJob(this.prisma, jobId, {
         state: OrderSyncJobStateEnum.DONE,
         part: null,
+        message: leftOut ?? null,
         endedAt: new Date(),
       });
       if (!isRunning) {

@@ -46,6 +46,7 @@ import {
   jsonAnswer,
   krakenAccount,
   krakenKeyInfo,
+  krakenLedgerAccount,
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
@@ -501,6 +502,7 @@ describe('OrderService', () => {
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
           ...krakenTradesAccount({}),
+          Ledgers: krakenLedgerAccount({}),
           GetApiKeyInfo: jsonAnswer(krakenKeyInfo(permissions)),
           ClosedOrders: (params) => {
             pagesAnswered += 1;
@@ -1000,6 +1002,7 @@ describe('OrderService', () => {
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
           ...krakenTradesAccount({}),
+          Ledgers: krakenLedgerAccount({}),
           GetApiKeyInfo: jsonAnswer(krakenKeyInfo()),
           // The first one is for the key check
           ClosedOrders: [jsonAnswer(krakenOrdersPage({})), ...pages],
@@ -1455,6 +1458,7 @@ describe('OrderService', () => {
         fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
           ...krakenTradesAccount({}),
+          Ledgers: krakenLedgerAccount({}),
           ClosedOrders: jsonAnswer({ error: [], result: { closed } }),
         });
         createSpy.mockReturnValue(client);
