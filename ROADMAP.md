@@ -819,6 +819,67 @@ second to merge is brought up to date with the first and its tests are run again
         before. This file's "Ideas" and "Exchange keys" are brought in line.
 
       Now the check reads that list after the closed orders, and refuses any name not allowed.
+- [ ] **Kraken trades and ledger sync (schema).** Fills `Trade` and `Transfer`, which profit and loss is
+      worked out from. The ledger has what trades alone lack: deposits, withdrawals, rewards, "Buy
+      Crypto" purchases, and the coin a fee was really paid in.
+
+      Decided 2026-12-26: rows are saved page by page. An account with 100,000 trades has about
+      4,000 ledger pages, over 6 hours at Kraken's slowest pace, so a failure must not lose what was
+      read. Kraken sends the newest rows first, so "the newest stored row" does not say what is
+      missing; the progress rows do. Not chosen: saving each kind of data whole, in one transaction.
+
+      One rule for every sync: it reads orders, trades and the ledger, all in the same way. The mode
+      only decides the period:
+
+      | Mode | Reads |
+      | --- | --- |
+      | `ALL` | everything, from the start until now |
+      | `RECENT` | everything, from the start until now, that no sync has read yet |
+      | `RANGE` | the period given |
+
+      How the tables relate:
+
+      | Table | Holds | Related to |
+      | --- | --- | --- |
+      | `OrderSyncJob` | one run of a sync | the access key |
+      | `SyncProgress` | how far one run has got with one period of one part (`ORDERS`, `TRADES` or `LEDGER`) | `OrderSyncJob`: a run has one row or more for each part |
+      | `LedgerEntry` | Kraken's ledger rows, as received | the `Trade` or `Transfer` built from it, by foreign key; the rows of one event share a `refid` |
+      | `Trade` | one execution | `Order`, by user, exchange and the exchange's order id: an order has none, one or several trades |
+      | `Transfer` | one movement of a coin that is not a trade | the ledger row that it was built from |
+      | `Order` | one order, for display | `Trade`, as above |
+
+      Every table has an id of its own. An exchange's id is only unique together with the exchange, so
+      every key and every search that uses one includes the exchange and the user. A trade finds its
+      order that way and not by foreign key, as it can be stored before its order, or without one.
+
+      Done when:
+      - `POST /order/sync` reads three parts one after another in one job: orders, trades, ledger. One
+        end time, fixed at the start, is used for all three. A part that fails ends the job as
+        `FAILED` with a message that names the part, and what was saved before it stays;
+      - **`SyncProgress`** holds the part, the start and end of the period, and how far back the reading has
+        got. What lies between that time and the end is stored. Each page is saved in one
+        transaction with its progress and the job's `updatedAt`, and only while the job is `RUNNING`.
+        Orders are saved this way too, in place of all at once;
+      - `RECENT` reads the periods that the progress rows of the key do not cover, part by part. So it goes on
+        where a failed sync of any mode stopped, and fills what lies before a `RANGE`;
+      - an order that a sync stores has all its trades after it, also those made before the period.
+        Kraken gives each order the ids of its trades, and the ones not stored are asked for by id
+        (`QueryTrades`, up to 20 in a call);
+      - **`LedgerEntry`** is unique per user, exchange and Kraken's id. Trades and transfers are built from
+        it in batches after the ledger of a sync is read. A row that is not built yet can be told apart, so
+        a build that stops goes on at the next sync, and building twice changes nothing;
+      - a trade in both `TradesHistory` and the ledger is stored once, and the ledger sets its fee and
+        fee coin;
+      - a key without "Query ledger entries" syncs orders and trades. The job is `DONE` and says that
+        the ledger was left out;
+      - `GET /order/sync/:jobId` gives the part being read and how many trades and ledger rows were
+        saved. Margin trades are left out and counted;
+      - no more than one page, or one batch, is held in memory;
+      - tests cover each mode for each part, each ledger rule, rows of one event on two pages, a stop in the middle of a
+        period and of a build with the sync after it, a job marked as failed that goes on (it saves
+        nothing more), and a sync that reads the same rows twice;
+      - `README.md` describes the sync, and `.claude/docs/architecture.md` the tables and how they
+        relate, with a diagram.
 
 ### Other exchanges and the interface
 
