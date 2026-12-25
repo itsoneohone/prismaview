@@ -160,6 +160,8 @@ model OrderSyncJob {
   id           Int                   @id @default(autoincrement())
   state        OrderSyncJobStateEnum @default(RUNNING)
   startedAt    DateTime              @default(now()) @db.Timestamptz()
+  // Moves with each page read. A RUNNING job whose value is too old is dead
+  updatedAt    DateTime              @updatedAt @db.Timestamptz()
   // null while the job runs
   endedAt      DateTime?             @db.Timestamptz()
   pagesRead    Int                   @default(0)

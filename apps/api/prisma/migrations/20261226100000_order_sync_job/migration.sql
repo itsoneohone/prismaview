@@ -13,6 +13,7 @@ CREATE TABLE "order_sync_job" (
     "id" SERIAL NOT NULL,
     "state" "OrderSyncJobStateEnum" NOT NULL DEFAULT 'RUNNING',
     "startedAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ NOT NULL,
     "endedAt" TIMESTAMPTZ,
     "pagesRead" INTEGER NOT NULL DEFAULT 0,
     "savedCount" INTEGER NOT NULL DEFAULT 0,

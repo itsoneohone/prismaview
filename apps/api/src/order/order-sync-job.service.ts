@@ -6,6 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { lastValueFrom } from 'rxjs';
 import {
@@ -15,7 +16,15 @@ import {
 } from '@/generated/prisma/client';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { describeError } from '@lib/exchange/shared/key-check';
-import { OrderService } from '@order/order.service';
+import {
+  OrderService,
+  SyncJobEndedError,
+  SyncResult,
+} from '@order/order.service';
+import {
+  ORDER_SYNC_TIMEOUT_SETTING,
+  parseOrderSyncTimeout,
+} from '@order/order-sync-timeout';
 import { PrismaService } from '@prismaModule/prisma.service';
 
 type OrderSync = Awaited<ReturnType<OrderService['syncOrders']>>;
@@ -26,22 +35,38 @@ const MAX_CLAIMS = 3;
 // The largest value of the id column
 const MAX_ID = 2 ** 31 - 1;
 
-const INTERRUPTED_MESSAGE = 'The app stopped during this sync. Start it again.';
+// The time limit of the transaction that saves the orders and the end of a job. Prisma's default
+// of 5 seconds can be too short for a first sync of thousands of orders
+const SAVE_TIMEOUT_MS = 30_000;
+
+// It must fit every cause: a stop of the API, a sync that hangs, a database error
+const DEAD_JOB_MESSAGE =
+  'This sync did not finish, and saved no orders. Start it again.';
 
 /**
  * Runs an order sync in the background, inside this process, with a row in the database for its
  * state. The sync itself is `OrderService.syncOrders`.
+ *
+ * A job can be left RUNNING with no sync behind it, which blocks its key. `failDeadJobs` ends such
+ * a job when the key is synced again, when the job is asked for, and once after the HTTP API
+ * starts (see `AppModule`).
  */
 @Injectable()
 export class OrderSyncJobService {
   private readonly logger = new Logger(OrderSyncJobService.name);
   // The jobs that run now. None of these promises rejects (see `run`)
   private readonly running = new Set<Promise<void>>();
+  /** A RUNNING job that has read no page for longer than this is dead */
+  readonly timeoutMs: number;
 
   constructor(
     private prisma: PrismaService,
     private orderService: OrderService,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.timeoutMs =
+      parseOrderSyncTimeout(config.get(ORDER_SYNC_TIMEOUT_SETTING)) * 1000;
+  }
 
   /**
    * Start a sync, and return when its checks have passed, before any order is fetched. A failure
@@ -78,6 +103,11 @@ export class OrderSyncJobService {
             const pages = pagesRead;
             pagesSaved = pagesSaved.then(() => this.savePages(jobId, pages));
           },
+          save: async (insert) => {
+            // Not inside the transaction, whose lock on the row a late write would wait for
+            await pagesSaved;
+            return this.saveOrdersAndEnd(jobId, pagesRead, insert);
+          },
         },
       );
     } catch (error) {
@@ -103,11 +133,14 @@ export class OrderSyncJobService {
    */
   async getJob(userId: number, jobId: string) {
     const id = /^\d+$/.test(jobId) ? Number(jobId) : 0;
-    const job =
-      id > 0 && id <= MAX_ID
-        ? await this.prisma.orderSyncJob.findFirst({ where: { userId, id } })
-        : null;
+    if (id < 1 || id > MAX_ID) {
+      throw new NotFoundException('Resource does not exist');
+    }
 
+    await this.failDeadJobs({ userId, id });
+    const job = await this.prisma.orderSyncJob.findFirst({
+      where: { userId, id },
+    });
     if (!job) {
       throw new NotFoundException('Resource does not exist');
     }
@@ -126,23 +159,32 @@ export class OrderSyncJobService {
   }
 
   /**
-   * End the jobs that a stop of the API left RUNNING, so that their keys can be synced again.
+   * End the jobs that are RUNNING but have read no page for longer than the limit, so that their
+   * keys can be synced again. If the sync of such a job goes on after all, it saves nothing (see
+   * `saveOrdersAndEnd`).
    *
-   * It takes every RUNNING job for one of those, so it is only for the start of the HTTP API,
-   * before it takes requests. A failure is thrown: without this, such a key stays locked.
+   * @param only Narrows it to the jobs of a key, or to one job. Without it, every job is checked
    */
-  async failInterruptedJobs(): Promise<void> {
+  async failDeadJobs(
+    only: { userId?: number; accessKeyId?: number; id?: number } = {},
+  ): Promise<void> {
+    // `updatedAt` is written by Prisma from the clock of this process too, not the database's
+    const now = new Date();
     const { count } = await this.prisma.orderSyncJob.updateMany({
-      where: { state: OrderSyncJobStateEnum.RUNNING },
+      where: {
+        ...only,
+        state: OrderSyncJobStateEnum.RUNNING,
+        updatedAt: { lt: new Date(now.getTime() - this.timeoutMs) },
+      },
       data: {
         state: OrderSyncJobStateEnum.FAILED,
-        endedAt: new Date(),
-        message: INTERRUPTED_MESSAGE,
+        endedAt: now,
+        message: DEAD_JOB_MESSAGE,
       },
     });
     if (count > 0) {
       this.logger.warn(
-        `Marked ${count} order sync job(s) as failed: the app stopped while they ran`,
+        `Marked ${count} order sync job(s) as failed: no page read for more than ${this.timeoutMs / 1000} seconds`,
       );
     }
   }
@@ -158,6 +200,8 @@ export class OrderSyncJobService {
    * requests at the same moment both pass.
    */
   private async claim(userId: number, accessKeyId: number): Promise<number> {
+    await this.failDeadJobs({ userId, accessKeyId });
+
     for (let claims = 0; claims < MAX_CLAIMS; claims += 1) {
       try {
         const { id } = await this.prisma.orderSyncJob.create({
@@ -190,7 +234,10 @@ export class OrderSyncJobService {
     throw new Error('Could not start an order sync job');
   }
 
-  /** Remove a job whose sync did not start. Never throws: the caller answers its own error */
+  /**
+   * Remove a job whose sync did not start. Never throws, as the caller answers its own error: a
+   * job that cannot be removed stays RUNNING until `failDeadJobs` ends it.
+   */
   private async remove(jobId: number): Promise<void> {
     try {
       await this.prisma.orderSyncJob.deleteMany({ where: { id: jobId } });
@@ -200,8 +247,9 @@ export class OrderSyncJobService {
   }
 
   /**
-   * Run the sync to its end and save the result. Never rejects, as nobody waits for it but
-   * `waitForJobs`.
+   * Run the sync to its end. It saves its orders and the end of the job itself (see
+   * `saveOrdersAndEnd`), so only a failure is saved here. Never rejects, as nobody waits for it
+   * but `waitForJobs`.
    *
    * @param getPagesRead Gives the pages read, after the last write of them
    */
@@ -210,46 +258,94 @@ export class OrderSyncJobService {
     sync: OrderSync,
     getPagesRead: () => Promise<number>,
   ): Promise<void> {
-    let end: Prisma.OrderSyncJobUpdateManyMutationInput;
     try {
-      const { saved, skipped, notSaved } = await lastValueFrom(sync);
-      end = {
-        state: OrderSyncJobStateEnum.DONE,
-        savedCount: saved.count,
-        skippedCount: skipped.count,
-        notSaved: notSaved.orders.map((order) => ({ ...order })),
-      };
+      await lastValueFrom(sync);
     } catch (error) {
-      // `syncOrders` has logged the error, and made an HTTP exception of one that the user can
-      // act on. The text of any other is not for the user
-      end = {
+      if (error instanceof SyncJobEndedError) {
+        this.logger.warn(
+          `Order sync job "#${jobId}" ended before its sync did, so the sync saved nothing`,
+        );
+        return;
+      }
+      this.logger.error(
+        `Order sync job "#${jobId}" failed: ${describeError(error).description}`,
+      );
+      await this.saveFailure(jobId, error, await getPagesRead());
+    }
+  }
+
+  /**
+   * Save the orders of a sync and the DONE of its job, both or neither. If the job is no longer
+   * RUNNING, nothing is saved.
+   *
+   * The first statement is a write, not a read: it locks the row until the end, so that
+   * `failDeadJobs` cannot mark the job in between. Every query in here must go through `tx`.
+   */
+  private saveOrdersAndEnd(
+    jobId: number,
+    pagesRead: number,
+    insert: (db: Prisma.TransactionClient) => Promise<SyncResult>,
+  ): Promise<SyncResult> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const isRunning = await this.updateRunning(
+          jobId,
+          { state: OrderSyncJobStateEnum.DONE, pagesRead },
+          tx,
+        );
+        if (!isRunning) {
+          throw new SyncJobEndedError();
+        }
+
+        const result = await insert(tx);
+        await tx.orderSyncJob.updateMany({
+          where: { id: jobId },
+          data: {
+            endedAt: new Date(),
+            savedCount: result.saved.count,
+            skippedCount: result.skipped.count,
+            notSaved: result.notSaved.orders.map((order) => ({ ...order })),
+          },
+        });
+        return result;
+      },
+      { timeout: SAVE_TIMEOUT_MS },
+    );
+  }
+
+  /**
+   * End a job as FAILED. Never throws: if this cannot be saved, the job stays RUNNING until
+   * `failDeadJobs` ends it.
+   */
+  private async saveFailure(
+    jobId: number,
+    error: unknown,
+    pagesRead: number,
+  ): Promise<void> {
+    try {
+      await this.updateRunning(jobId, {
         state: OrderSyncJobStateEnum.FAILED,
+        // `syncOrders` has logged the error, and made an HTTP exception of one that the user can
+        // act on. The text of any other is not for the user
         message:
           error instanceof HttpException
             ? error.message
             : 'Internal server error',
-      };
-      this.logger.error(
-        `Order sync job "#${jobId}" failed: ${describeError(error).description}`,
-      );
-    }
-
-    const pagesRead = await getPagesRead();
-    try {
-      await this.updateRunning(jobId, {
-        ...end,
         pagesRead,
         endedAt: new Date(),
       });
-    } catch (error) {
+    } catch (writeError) {
       this.logFailedWrite(
         `Could not save the end of order sync job "#${jobId}"`,
-        error,
+        writeError,
       );
     }
   }
 
-  /** Save the pages read so far. Never throws: the sync does not need them */
+  /**
+   * Save the pages read so far, which also moves the job's `updatedAt`. Never throws: the sync
+   * can go on without it
+   */
   private async savePages(jobId: number, pagesRead: number): Promise<void> {
     try {
       await this.updateRunning(jobId, { pagesRead });
@@ -261,15 +357,21 @@ export class OrderSyncJobService {
     }
   }
 
-  /** Update a job only while it is RUNNING: one that has been marked as failed stays so */
+  /**
+   * Update a job only while it is RUNNING: one that has been marked as failed stays so
+   *
+   * @returns whether it was RUNNING
+   */
   private async updateRunning(
     jobId: number,
     data: Prisma.OrderSyncJobUpdateManyMutationInput,
-  ): Promise<void> {
-    await this.prisma.orderSyncJob.updateMany({
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<boolean> {
+    const { count } = await db.orderSyncJob.updateMany({
       where: { id: jobId, state: OrderSyncJobStateEnum.RUNNING },
       data,
     });
+    return count > 0;
   }
 
   /** Only the class and code: a database error may quote the values that it was to write */

@@ -1,4 +1,10 @@
-import { Module, ModuleMetadata, OnApplicationBootstrap } from '@nestjs/common';
+import {
+  Logger,
+  Module,
+  ModuleMetadata,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
 import { AuthModule } from '@auth/auth.module';
 import { PrismaModule } from '@prismaModule/prisma.module';
@@ -19,6 +25,7 @@ import { createKeyv } from '@keyv/redis';
 import { Keyv } from 'keyv';
 import { CacheableMemory } from 'cacheable';
 import { parsePVCacheTtl } from '@/shared/cache';
+import { describeError } from '@lib/exchange/shared/key-check';
 
 export const appMetadata: ModuleMetadata = {
   imports: [
@@ -63,14 +70,33 @@ export const appMetadata: ModuleMetadata = {
 };
 
 @Module(appMetadata)
-export class AppModule implements OnApplicationBootstrap {
+export class AppModule implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(AppModule.name);
+  private deadJobsTimer?: NodeJS.Timeout;
+
   constructor(private orderSyncJobs: OrderSyncJobService) {}
 
   /**
-   * Nest waits for this before the HTTP server listens. It is here and not in OrderModule, which
-   * the command line loads too: a command may run while the API runs a sync.
+   * Check once for the order sync jobs that a stop of the API left running. Not at the start
+   * itself: a job that died just before a quick restart is not old enough yet, and another copy
+   * of the API may be running one.
+   *
+   * It is here and not in OrderModule, which the command line loads too.
    */
-  async onApplicationBootstrap(): Promise<void> {
-    await this.orderSyncJobs.failInterruptedJobs();
+  onApplicationBootstrap(): void {
+    this.deadJobsTimer = setTimeout(() => {
+      this.orderSyncJobs.failDeadJobs().catch((error: unknown) => {
+        // Only the class and code: a database error may quote the values of the query
+        this.logger.error(
+          `Could not check for dead order sync jobs: ${describeError(error).description}`,
+        );
+      });
+    }, this.orderSyncJobs.timeoutMs);
+    // It must not keep a process alive that has nothing else to do
+    this.deadJobsTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    clearTimeout(this.deadJobsTimer);
   }
 }

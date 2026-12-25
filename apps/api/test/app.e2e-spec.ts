@@ -1078,8 +1078,10 @@ describe('App e2e', () => {
         syncOrdersSpy = jest
           .spyOn(OrderService.prototype, 'syncOrders')
           .mockImplementation(async (...args) => {
-            await args[5].claim();
-            return of(syncResponse);
+            const hooks = args[5];
+            await hooks.claim();
+            // As the real one does, so that the job ends
+            return defer(() => hooks.save(async () => syncResponse));
           });
       });
       afterEach(async () => {

@@ -8,7 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { BaseError } from 'ccxt';
-import { catchError, from, map, mergeMap, of, tap, zip } from 'rxjs';
+import { catchError, from, mergeMap, of, tap, zip } from 'rxjs';
 import {
   CreateOrderDbDto,
   CreateOrderDto,
@@ -19,7 +19,7 @@ import {
 import { toOrderType } from '@order/common/utils';
 import { PaginateDto, PaginateResultDto } from '@shared/dto';
 import { PrismaService } from '@prismaModule/prisma.service';
-import { AccessKey, Order } from '@/generated/prisma/client';
+import { AccessKey, Order, Prisma } from '@/generated/prisma/client';
 import { SEARCH_LIMIT, preparePaginateResultDto } from '@shared/utils/search';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { describeError } from '@lib/exchange/shared/key-check';
@@ -31,10 +31,21 @@ import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
 /** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
 
+/** The job of a sync has ended before the sync did, so nothing of the sync may be saved */
+export class SyncJobEndedError extends Error {}
+
 /** An order of the exchange that a sync did not save, and why */
 export interface NotSavedOrder {
   orderId: string;
   reason: string;
+}
+
+/** What a sync did with the orders of the exchange */
+export interface SyncResult {
+  saved: { orders: string[]; count: number };
+  skipped: { orders: string[]; count: number };
+  // To look into: each is a kind of order that the app does not handle yet
+  notSaved: { orders: NotSavedOrder[]; count: number };
 }
 
 /** What the job of a sync adds to it (see `OrderSyncJobService`) */
@@ -43,6 +54,14 @@ export interface SyncHooks {
   claim?: () => Promise<void>;
   /** Called for each page of orders read */
   onPage?: () => void;
+  /**
+   * Called once, for the last step. It calls `insert` with the client of a transaction, to save
+   * the end of the job together with the orders. It throws a `SyncJobEndedError` if the job has
+   * ended already
+   */
+  save?: (
+    insert: (db: Prisma.TransactionClient) => Promise<SyncResult>,
+  ) => Promise<SyncResult>;
 }
 
 @Injectable()
@@ -457,45 +476,35 @@ export class OrderService {
             Object.values(allOrdersDict),
           );
 
-          return zip(
-            of({ skippedOrders, notSaved }),
-            from(
-              // Insert the orders and get back the ones really inserted: an
-              // order stored since the check above (by a sync running at the
-              // same time) is skipped as a duplicate, not saved
-              this.prisma.order.createManyAndReturn({
-                data: dtos,
-                skipDuplicates: true,
-                select: { orderId: true },
-              }),
-            ),
-            of(dtos.map((dto) => dto.orderId)),
-          );
-        }),
-        map(([{ skippedOrders, notSaved }, createdOrders, triedOrderIds]) => {
-          // The saved list and count describe the same orders: those inserted
-          const savedOrders = createdOrders.map((o) => o.orderId);
-          const saved = new Set(savedOrders);
-          // The orders tried but not inserted were already stored: skipped
-          triedOrderIds
-            .filter((orderId) => !saved.has(orderId))
-            .forEach((orderId) => skippedOrders.push(orderId));
+          const insert = async (
+            db: Prisma.TransactionClient,
+          ): Promise<SyncResult> => {
+            // Insert the orders and get back the ones really inserted: an
+            // order stored since the check above (by a sync running at the
+            // same time) is skipped as a duplicate, not saved
+            const createdOrders = await db.order.createManyAndReturn({
+              data: dtos,
+              skipDuplicates: true,
+              select: { orderId: true },
+            });
+            // The saved list and count describe the same orders: those inserted
+            const savedOrders = createdOrders.map((o) => o.orderId);
+            const saved = new Set(savedOrders);
+            // The orders tried but not inserted were already stored: skipped
+            const skipped = [
+              ...skippedOrders,
+              ...dtos
+                .map((dto) => dto.orderId)
+                .filter((orderId) => !saved.has(orderId)),
+            ];
 
-          return {
-            saved: {
-              orders: savedOrders,
-              count: savedOrders.length,
-            },
-            skipped: {
-              orders: skippedOrders,
-              count: skippedOrders.length,
-            },
-            // To look into: each is a kind of order that the app does not handle yet
-            notSaved: {
-              orders: notSaved,
-              count: notSaved.length,
-            },
+            return {
+              saved: { orders: savedOrders, count: savedOrders.length },
+              skipped: { orders: skipped, count: skipped.length },
+              notSaved: { orders: notSaved, count: notSaved.length },
+            };
           };
+          return hooks.save ? hooks.save(insert) : insert(this.prisma);
         }),
         tap(() =>
           this.logger.log(
@@ -507,7 +516,8 @@ export class OrderService {
         catchError((error: unknown) => {
           if (
             error instanceof HttpException ||
-            error instanceof OrderFetchError
+            error instanceof OrderFetchError ||
+            error instanceof SyncJobEndedError
           ) {
             throw error;
           }

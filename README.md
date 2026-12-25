@@ -118,6 +118,10 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without reading a new page of orders before
+the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
+With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
+
 `ACCESS_KEY_ENCRYPTION_KEY` encrypts the exchange secrets users store with their access keys
 (AES-256-GCM): the database holds only the encrypted form, and no response returns the secret.
 It must be the base64 of 32 random bytes. Make one with:
@@ -285,10 +289,8 @@ not wait for the orders, which are fetched and saved in the background:
 }
 ```
 
-- **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, or none if it
-  fails. There are two exceptions: a stop of the API just after the save (see its message below),
-  and a database error while the end of the job is saved. After such an error the orders are
-  stored but the job stays `RUNNING`; restart the API to free the key.
+- **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, together
+  with `DONE`, or none if it fails.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
 - **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
@@ -316,12 +318,12 @@ If a sync fails after the 202, its job is `FAILED` with one of these messages:
   again.":** the exchange's rate limit was reached. While it reads your orders, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
-- **"The app stopped during this sync. Start it again.":** the API stopped or restarted before the
-  sync ended. The job is marked when the API starts again, and that is its `endedAt`; from then on
-  the key can be synced again. If the API stopped just after the orders were saved, they stay
-  stored, and the new sync counts them as skipped. Only the API marks these jobs, not the
-  command-line entry (`cli:start`). It takes every `RUNNING` job for one that was cut short, so
-  run one API process per database.
+- **"This sync did not finish, and saved no orders. Start it again.":** the job was `RUNNING`, but
+  had read no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped during the sync, the
+  sync hung, or the database failed. The app looks for such a job when you sync its key again, so
+  the new sync starts at once, and when you ask for its state. It also looks for all of them once,
+  `ORDER_SYNC_TIMEOUT` after the API starts. `endedAt` is the time it was found. If the sync goes
+  on after all, it saves nothing. The command-line entry (`cli:start`) does not look for them.
 - **"Internal server error":** something else went wrong, and the server's log says what failed.
 
 Every request the app may make to an exchange is on a list in

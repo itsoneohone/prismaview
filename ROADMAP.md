@@ -652,7 +652,7 @@ These items come first; the next ones are added here when these are done. The tw
 "schema" both change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`, so the
 second to merge is brought up to date with the first and its tests are run again.
 
-- [ ] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
+- [x] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
       A long sync can outlast the timeout of a client or a proxy, and the user then sees a
       failure and no result although the sync goes on. Two syncs of one key at the same time
       also share the exchange's rate limit, so each can push the other over it.
@@ -703,6 +703,8 @@ second to merge is brought up to date with the first and its tests are run again
       - unit tests cover each point above, an end-to-end test covers a sync from 202 to `DONE`
         with the exchange stubbed, and `README.md` and `.claude/docs/architecture.md` describe
         the new flow and answers.
+
+      Now `OrderSyncJobService` runs the sync, and its `failDeadJobs` ends a job that is dead.
 - [x] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
       seconds between pages, because it assumes the slowest tier (Starter) and that a page
       costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
