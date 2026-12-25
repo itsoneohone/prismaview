@@ -1271,6 +1271,57 @@ describe('Exchanges', () => {
       ]);
     });
 
+    it('should log every permission it reads, in order, for an accepted key', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(json(binanceReadOnlyKey));
+
+      expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
+        'Check 1 of 10: "Enable Reading (enableReading)" must be on: Binance says true, passed',
+        'Check 2 of 10: "Enable Withdrawals (enableWithdrawals)" must be off: Binance says false, passed',
+        'Check 3 of 10: "Enable Internal Transfer (enableInternalTransfer)" must be off: Binance says false, passed',
+        'Check 4 of 10: "Permits Universal Transfer (permitsUniversalTransfer)" must be off: Binance says false, passed',
+        'Check 5 of 10: "Enable Spot & Margin Trading (enableSpotAndMarginTrading)" must be off: Binance says false, passed',
+        'Check 6 of 10: "Enable Margin Loan, Repay & Transfer (enableMargin)" must be off: Binance says false, passed',
+        'Check 7 of 10: "Enable Futures (enableFutures)" must be off: Binance says false, passed',
+        'Check 8 of 10: "Enable European Options (enableVanillaOptions)" must be off: Binance says false, passed',
+        'Check 9 of 10: "Enable Portfolio Margin Trading (enablePortfolioMarginTrading)" must be off: Binance says false, passed',
+        'Check 10 of 10: "Enable FIX API Trading (enableFixApiTrade)" must be off: Binance says false, passed',
+      ]);
+    });
+
+    it('should log why each refused permission failed, and never an odd value itself', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(
+        json({
+          ...without('enableFutures'),
+          enableSpotAndMarginTrading: true,
+          enableWithdrawals: 'secret text',
+        }),
+      );
+
+      const logged = logSpy.mock.calls.map(([line]) => line);
+      expect(logged).toContain(
+        'Check 2 of 10: "Enable Withdrawals (enableWithdrawals)" must be off: Binance gives neither true nor false, failed',
+      );
+      expect(logged).toContain(
+        'Check 5 of 10: "Enable Spot & Margin Trading (enableSpotAndMarginTrading)" must be off: Binance says true, failed',
+      );
+      expect(logged).toContain(
+        'Check 7 of 10: "Enable Futures (enableFutures)" must be off: Binance does not give it, failed',
+      );
+      expect(logged.join('\n')).not.toContain('secret text');
+    });
+
+    it('should log no permission when the call fails', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(json({ code: -2015, msg: 'Invalid API-key' }, 401));
+
+      expect(logSpy).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['enableFixReadOnly on', { enableFixReadOnly: true }],
       ['enableFixReadOnly off', { enableFixReadOnly: false }],

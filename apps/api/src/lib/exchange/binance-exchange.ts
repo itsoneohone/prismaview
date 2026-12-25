@@ -5,7 +5,11 @@ import { BINANCE_CALLS } from '@lib/exchange/allowed-calls';
 import { GetExchangeDto } from '@lib/exchange/dto';
 import { BaseExchange } from '@lib/exchange/exchange.base';
 import { guardClient } from '@lib/exchange/shared/guarded-client';
-import { KeyCheckResult, tryCall } from '@lib/exchange/shared/key-check';
+import {
+  KeyCheckResult,
+  logKeyCheckLine,
+  tryCall,
+} from '@lib/exchange/shared/key-check';
 import { FetchDirection } from '@shared/constants/price';
 
 /**
@@ -25,6 +29,36 @@ const MUST_BE_OFF = {
   enableVanillaOptions: 'Enable European Options',
   enablePortfolioMarginTrading: 'Enable Portfolio Margin Trading',
   enableFixApiTrade: 'Enable FIX API Trading',
+};
+
+/**
+ * Log each permission that the key check reads, with what Binance says of it, so that the log
+ * explains a refused key as it does for the exchanges checked with trial calls. Only true or
+ * false is shown, never another value.
+ */
+const logPermissions = (restrictions: Record<string, unknown>) => {
+  const checks: [field: string, name: string, mustBeOn: boolean][] = [
+    ['enableReading', 'Enable Reading', true],
+    ...Object.entries(MUST_BE_OFF).map(
+      ([field, name]): [string, string, boolean] => [field, name, false],
+    ),
+  ];
+  checks.forEach(([field, name, mustBeOn], index) => {
+    const value = restrictions[field];
+    let answer: string;
+    if (typeof value === 'boolean') {
+      answer = `Binance says ${value}`;
+    } else if (field in restrictions) {
+      answer = 'Binance gives neither true nor false';
+    } else {
+      answer = 'Binance does not give it';
+    }
+    logKeyCheckLine(
+      `Check ${index + 1} of ${checks.length}: "${name} (${field})" must be ${mustBeOn ? 'on' : 'off'}`,
+      answer,
+      value === mustBeOn,
+    );
+  });
 };
 
 const GuardedBinance = guardClient(binance, BINANCE_CALLS);
@@ -85,6 +119,7 @@ export class BinanceExchange extends BaseExchange {
     if (outcome !== 'success') {
       return { status: 'wrongKey' };
     }
+    logPermissions(restrictions);
 
     const permissions = Object.entries(MUST_BE_OFF)
       .filter(([field]) => restrictions[field] !== false)

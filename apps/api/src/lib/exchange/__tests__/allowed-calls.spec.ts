@@ -16,6 +16,7 @@ import {
   withStrictAnswers,
 } from '@lib/exchange/shared/key-check';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
+import { KRAKEN_CALL_COSTS } from '@lib/exchange/shared/kraken-pacer';
 import { PriceService } from '@price/price.service';
 import { GlobalExceptionFilter } from '@shared/filters/global-exception.filter';
 
@@ -871,5 +872,17 @@ describe('Allowed calls', () => {
         'GET api.kraken.com/0/public/AssetPairs',
       ]);
     });
+  });
+});
+
+describe('Kraken call costs', () => {
+  it('should give a cost for every private Kraken call that the app may make, and no other', () => {
+    const privateCalls = KRAKEN_CALLS.filter(
+      ({ api }) => api === 'private',
+    ).map(({ path }) => path);
+
+    expect(Object.keys(KRAKEN_CALL_COSTS).sort()).toEqual(
+      [...new Set(privateCalls)].sort(),
+    );
   });
 });

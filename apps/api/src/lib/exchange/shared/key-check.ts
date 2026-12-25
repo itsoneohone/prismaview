@@ -237,15 +237,20 @@ const OUTCOME_WORDS: Record<'success' | KeyCheckErrorKind, string> = {
 /**
  * Log one check of a key and how it ended, so that the log lists every check that was made.
  * Why a call failed is logged by `tryCall`, as a warning or an error.
+ *
+ * @param answer What the exchange answered, in words
  */
+export function logKeyCheckLine(rule: string, answer: string, passed: boolean) {
+  logger.log(`${rule}: ${answer}, ${passed ? 'passed' : 'failed'}`);
+}
+
+/** Log one call of a trial-call key check (see `logKeyCheckLine`) */
 function logCheck(
   rule: string,
   outcome: 'success' | KeyCheckErrorKind,
   passed: boolean,
 ) {
-  logger.log(
-    `${rule}: ${OUTCOME_WORDS[outcome]}, ${passed ? 'passed' : 'failed'}`,
-  );
+  logKeyCheckLine(rule, OUTCOME_WORDS[outcome], passed);
 }
 
 /**

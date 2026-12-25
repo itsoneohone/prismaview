@@ -516,6 +516,17 @@ its docs give it (see Check); none of this was run against Kraken.
       was refused naming all thirteen; "withdrawal-requests" went through and the BTC
       withdrawal of 0 got "amount: Ensure this value is greater than or equal to 1E-7.", so
       Bitstamp let it past the permission. The BTC call stands for every coin.
+- [x] **Try the Binance key check with two real keys** (by hand, not in CI). One with only
+      "Enable Reading", which must be accepted; one with more permissions on, which must be
+      refused, naming them. The check reads the fields of Binance's `apiRestrictions` answer,
+      taken from Binance's docs and never seen in a real answer, and refuses a key if one is
+      missing or is not true or false. So a wrong field name would refuse every key.
+
+      Done 2026-12-25. The read-only key was accepted, so the real answer holds all nine
+      fields that must be off, each `false`, and `enableReading` `true`. A key with "Enable
+      Spot & Margin Trading" and "Enable Withdrawals" on was refused, naming exactly those two.
+      Nothing was logged for it, as the check makes one call and it went through; the log now
+      names each permission it reads, with what Binance said.
 
 - [x] **A check that starts the app.** Lint, types and unit tests pass without the app ever
       starting. Add a check that boots it against the local database and Redis and calls one
@@ -554,9 +565,14 @@ its docs give it (see Check); none of this was run against Kraken.
 
       So a short page is not how the docs mark the end. What to change is under Fix,
       "Kraken order sync".
-- [ ] **Try cursor paging by hand** (not in CI), once, with a real key that has more than 50
+- [x] **Try cursor paging by hand** (not in CI), once, with a real key that has more than 50
       closed orders: every order comes back once, and the last answer has no next cursor.
       Does Kraken accept 0 as `start`, which an ALL sync sends? Record the outcome here.
+
+      Done 2026-12-25. An ALL sync (start 0) of a real key read 13 pages by cursor and saved
+      616 orders. A RANGE
+      sync of November 2026 worked too. Each page after the first ones took about 6 seconds,
+      the pace set for a Starter key (see "Kraken's real rate-limit numbers" under Ideas).
 - [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
       `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
       ClosedOrders (`descr.price`, `descr.price2`, `limitprice`, `price`)? Does it ever leave
@@ -694,3 +710,14 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
   timeout, and the user then sees a failure and no result although the sync may go on.
 - **Two syncs of one key at the same time share Kraken's rate-limit counter,** so each can
   push the other over the limit.
+- **Kraken's real rate-limit numbers.** The sync waits about 6 seconds between pages, as it
+  assumes the slowest tier (Starter) and that a page costs 2 points; Kraken's guide does not
+  give the cost of `ClosedOrders`. The costs are in `KRAKEN_CALL_COSTS` (`kraken-pacer.ts`).
+  - Measure the cost once by hand: it is the same for every key. If it is 1, every sync
+    pages twice as fast.
+  - Let the sync find its own pace: start at the Starter pace, go faster while Kraken
+    accepts the calls, slow down after a refusal (the retry is already there). A key of a
+    higher tier then syncs faster, and nothing has to be stored. Considered and not chosen:
+    measuring each key's tier when it is added. It means going over the limit on purpose,
+    makes adding a key slower, leaves the counter full for the first sync, and the stored
+    tier goes stale when the account's tier changes.
