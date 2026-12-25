@@ -226,8 +226,10 @@ In all these cases a new key is not saved, and a sync fetches and saves no order
 Each mode goes by the time an order was closed, and skips the orders that are already stored:
 
 - **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
-  sync, and to repair gaps. It takes long on a large account: about 6 seconds for every 50 orders
-  after the first pages, and the request stays open until it ends.
+  sync, and to repair gaps. The app asks for the orders 50 at a time, with no wait in between. If
+  Kraken refuses a request because too many were made, the app waits about 9 seconds, tries again,
+  and goes on at about 6 seconds for every 50 orders until the sync ends. So a large account can
+  still take long, and the request stays open until the sync ends.
 - **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
   now. If there is none, it fetches everything. It does not fill older gaps, which you can have
   after a `RANGE` sync over a later period, from syncs made with an older version of the app, or

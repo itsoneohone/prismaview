@@ -216,7 +216,7 @@ export class OrderService {
       // The whole history, from the Unix epoch to now, on every run. The orders already stored
       // are skipped later, so this repairs any gap. A sync saves everything or nothing, so
       // there is never a half-done one to resume.
-      // Limits: it brings back synced orders that the user has deleted, and it takes long on a
+      // Limits: it brings back synced orders that the user has deleted, and it can take long on a
       // large account, inside the HTTP request (see `syncOrders` of the exchange's class).
       startDateObj = new Date(0);
       endDateObj = new Date();
@@ -379,8 +379,9 @@ export class OrderService {
     );
 
     // Outside the pipe below, which handles only the failures of the sync itself. The same
-    // client checks and fetches, so its nonces cover both. The sync's own pacing counts
-    // the calls of this check (see `KrakenPacer`).
+    // client checks and fetches, so its nonces cover both. This check's calls count
+    // toward the key's rate limit too, but the sync does not allow for them: it waits only
+    // after Kraken refuses a call (see `KrakenPacer`).
     this.logger.log('Checking the key, one call per check...');
     assertKeyAccepted(await exchange.validateCredentials());
     this.logger.log('Key accepted');

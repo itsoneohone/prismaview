@@ -352,7 +352,7 @@ export class KrakenExchange extends BaseExchange {
     let pages = 0;
 
     do {
-      const page = await pacer.call(() =>
+      const page = await pacer.call('ClosedOrders', () =>
         this.readClosedOrdersPage(window, cursor),
       );
       pages += 1;
@@ -372,7 +372,7 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Run a sync without ccxt's own throttle, which would add its wait to that of `KrakenPacer`.
+   * Run a sync without ccxt's own throttle, which waits between calls: `KrakenPacer` paces them.
    * It is put back as it was at the end, for the key check and the price calls.
    */
   private async withoutThrottle<T>(sync: () => Promise<T>): Promise<T> {
@@ -391,8 +391,8 @@ export class KrakenExchange extends BaseExchange {
    * all of them or none: a failure of a request fails the sync, with ccxt's own error. An order
    * that ccxt cannot parse is given as an `UnreadableOrder` (see `parsePage`). Only a
    * page that Kraken refuses for its rate limit is asked for again, a limited number of times
-   * (see `KrakenPacer`). The pacing makes a long window slow: about 6 seconds per page of 50
-   * orders after the first pages.
+   * (see `KrakenPacer`). The pages are read with no wait between them until then; after such a
+   * refusal, the rest of the sync takes about 6 seconds per page of 50 orders.
    *
    * The requests are made when the Observable is subscribed to. The markets and every page are
    * read with the strict handling of the key check (see `withStrictAnswers`).

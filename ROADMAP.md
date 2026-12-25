@@ -681,7 +681,7 @@ second to merge is brought up to date with the first and its tests are run again
       - unit tests cover each point above, an end-to-end test covers a sync from 202 to `DONE`
         with the exchange stubbed, and `README.md` and `.claude/docs/architecture.md` describe
         the new flow and answers.
-- [ ] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
+- [x] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
       seconds between pages, because it assumes the slowest tier (Starter) and that a page
       costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
       (measured 2026-12-25), more than the published limits allow. The trades and the ledger,
@@ -698,6 +698,8 @@ second to merge is brought up to date with the first and its tests are run again
         makes: the tests use calls already there, such as `Ledgers`;
       - unit tests cover a sync with no refusal and no wait, one that slows down after a refusal,
         and retries that run out; `README.md` gives the new speed.
+
+      Now `KrakenPacer` waits only after a refusal, and takes the name of the call to pace.
 - [ ] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
       and loss: an order can be filled by several trades, and deposits, withdrawals and rewards
       are not orders. This item makes the tables; nothing fills them yet.
