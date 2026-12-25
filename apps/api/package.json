@@ -13,6 +13,7 @@
     "cli:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register src/cli.ts",
     "cli:start": "pnpm exec ts-node -r tsconfig-paths/register src/cli.ts",
     "kraken:rate-limit": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-rate-limit.ts",
+    "kraken:ledger-sample": "dotenv -e .env -- ts-node -r tsconfig-paths/register scripts/kraken-ledger-sample.ts",
     "db:dev:migrate": "dotenv -e .env -- prisma migrate dev && prisma generate",
     "db:dev:rm": "docker-compose rm dev-db -s -f -v",
     "db:dev:up": "docker-compose up dev-db -d",

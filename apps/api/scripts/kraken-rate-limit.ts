@@ -18,15 +18,9 @@
  * Every call only reads; at most two are refused. Nothing is written anywhere. The key and the
  * secret are never printed.
  */
-import { PrismaPg } from '@prisma/adapter-pg';
 import { kraken } from 'ccxt';
-import { PrismaClient } from '@/generated/prisma/client';
-import {
-  ACCESS_KEY_ENCRYPTION_KEY,
-  decryptSecret,
-  parseEncryptionKey,
-} from '@/access-key/secret-cipher';
 import { isRateLimitError } from '@lib/exchange/shared/kraken-pacer';
+import { krakenClientFor } from './shared/kraken-client';
 
 const MAX_CALLS = 80;
 
@@ -76,10 +70,6 @@ async function burst(exchange: kraken, call: CallName) {
 }
 
 async function main() {
-  const accessKeyId = Number(process.argv[2]);
-  if (!Number.isInteger(accessKeyId)) {
-    throw new Error('Give the id of a stored Kraken access key');
-  }
   const call = process.argv[3] ?? 'ClosedOrders';
   if (!isCallName(call)) {
     throw new Error(
@@ -87,27 +77,7 @@ async function main() {
     );
   }
 
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
-  const stored = await prisma.accessKey.findUnique({
-    where: { id: accessKeyId },
-  });
-  await prisma.$disconnect();
-  if (!stored || stored.exchange !== 'KRAKEN' || stored.isDeleted) {
-    throw new Error(`Access key ${accessKeyId} is not a stored Kraken key`);
-  }
-  const secret = decryptSecret(
-    stored.secret,
-    parseEncryptionKey(process.env[ACCESS_KEY_ENCRYPTION_KEY]),
-  );
-
-  // ccxt's own pacing off: the point is to reach the limit
-  const exchange = new kraken({
-    apiKey: stored.key,
-    secret,
-    enableRateLimit: false,
-  });
+  const exchange = await krakenClientFor(Number(process.argv[2]));
 
   console.log(`Measuring ${call}. Waiting 60 s for the counter to empty...`);
   await sleep(60_000);
