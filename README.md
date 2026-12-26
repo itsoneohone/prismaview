@@ -19,7 +19,7 @@ talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 How the code is put together, and the rules a change must respect, are in
 `.claude/docs/architecture.md` and `.claude/docs/conventions.md`. Open work is in
-[`ROADMAP.md`](ROADMAP.md).
+[`ROADMAP.md`](ROADMAP.md), with the longer designs in [`docs/roadmap/`](docs/roadmap).
 
 ## Tools
 
@@ -29,7 +29,7 @@ The project pins its Node and pnpm versions in `mise.toml`. Install [mise](https
 $ mise install
 ```
 
-The Node version is named in two places, `mise.toml` and `.github/workflows/ci.yml` (`node-version` in both jobs); change both together.
+The Node version is named in two places, `mise.toml` and `.github/workflows/ci.yml` (`node-version` in both jobs); change both together. `engines` in `package.json` and the major version of `@types/node` follow it.
 
 The pnpm version is named in two places too, `mise.toml` and `packageManager` in the root `package.json`; change both together.
 
@@ -529,12 +529,12 @@ The names in plain words are ours, and Binance's page may use others. The name i
 the field in Binance's API.
 
 The check is one request, which asks Binance what the key may do. It tries no order, withdrawal
-or transfer. A permission that is missing from Binance's answer counts as on. `enableFixReadOnly`
+or transfer. A permission that is missing from Binance's answer refuses the key. `enableFixReadOnly`
 only reads, so it may be on or off.
 
 ### Bitstamp
 
-Turn on only **User transactions**. Leave everything else off. Bitstamp sends an email to
+Turn on only **User transactions** ("View your transactions" on Bitstamp's page). Leave everything else off. Bitstamp sends an email to
 activate each new key: until you do, the check answers that the exchange did not accept the key.
 The check tests that these are off:
 
@@ -547,7 +547,7 @@ The check tests that these are off:
 - Create crypto withdrawals
 - Transfer to main account, Transfer from main account
 
-We have not checked these names against Bitstamp's own page, so its labels may differ.
+We have not checked the names in this list against Bitstamp's own page, so its labels may differ.
 
 Bitstamp has no request that lists what a key may do. So the check reads one of your
 transactions, which must work, and then tries what the key must not be able to do. Bitstamp must
@@ -559,15 +559,9 @@ answer each of these with "No permission found":
   above, on BTC/USD), one BTC withdrawal, and one BTC transfer to and one from the main account.
   The amount is always 0, so nothing is bought, sold or moved, even if the key has the permission.
 
-Two things are **not yet confirmed**. Both wait for a test by hand with real keys (see
-[`ROADMAP.md`](ROADMAP.md)):
-
-- **That Bitstamp checks the permission before the request itself.** If it does not, it answers
-  with another error, and the app refuses the key even though it is correct. So if your key has
-  only User transactions on and is still refused, the key may not be at fault.
-- **That one withdrawal permission covers all coins.** Only a BTC withdrawal is tried. If
-  Bitstamp has a permission per coin, the check does not see the others, so make sure yourself
-  that all withdrawals are off.
+Only a BTC withdrawal is tried, as one switch on Bitstamp's page covers the withdrawals of all coins.
+This was confirmed with real keys in December 2026: a key with only the permission to read
+transactions was accepted, and one with the others on was refused, with each of them named.
 
 ## Fetching prices
 
@@ -628,7 +622,7 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`).
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`). RabbitMQ is not needed.
 
 ### Test database user and password
 

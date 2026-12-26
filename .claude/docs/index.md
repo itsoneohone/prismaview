@@ -13,4 +13,5 @@ timestamp: 2026-12-12
 - [conventions](conventions.md): tools and versions, style, the rules a change must respect,
   tests, commits, errors and file layout.
 
-Setup and running the app are in the repository's `README.md`; open work is in `ROADMAP.md`.
+Setup and running the app are in the repository's `README.md`; open work is in `ROADMAP.md`,
+and the design of a longer item in its own file in `docs/roadmap/`.

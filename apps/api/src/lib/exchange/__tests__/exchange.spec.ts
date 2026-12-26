@@ -496,7 +496,7 @@ describe('Exchanges', () => {
   // the HTTP answer that the user gets
   describe('KrakenExchange key check on the list of permissions', () => {
     const TRADES = 'query-closed-trades';
-    // Kraken's name => its words. Written out, as in the table of the roadmap
+    // Kraken's name => its words. Written out; the words are those of the table in the README
     const refused: [string, string][] = [
       ['query-funds', 'Query Funds'],
       ['add-funds', 'Deposit'],

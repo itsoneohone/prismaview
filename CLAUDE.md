@@ -47,7 +47,8 @@ Reference files for on-demand context (load with `@`):
 - `.claude/docs/architecture.md` — the two entry points (HTTP server, command line), modules, how orders and prices reach the database, data model, CI
 - `.claude/docs/conventions.md` — tools and versions, style, the rules a change must respect, tests, commits
 
-Setup, running the app and the tests are in `README.md`; open work is in `ROADMAP.md`.
+Setup, running the app and the tests are in `README.md`; open work is in `ROADMAP.md`,
+and the design of a longer item in its own file in `docs/roadmap/` (read only the one you need).
 
 ## Skills
 
@@ -68,6 +69,7 @@ Before closing a change, check whether it touches anything in the left column be
 | Code style, naming patterns, error-handling conventions | `.claude/docs/conventions.md` |
 | External dependencies, env vars, setup steps | `README.md`, `.claude/docs/architecture.md` |
 | Domain rules, version floors, constants the business cares about | `.claude/memory/project-context.md` |
+| A finished item of the roadmap | remove it from `ROADMAP.md` and delete its file in `docs/roadmap/`; what stays true goes into the docs above |
 | Non-obvious decision or gotcha worth remembering | `.claude/memory/MEMORY.md` (not the docs above) |
 
 `MEMORY.md` is not a substitute for these docs — it captures non-derivable context (decisions, gotchas, past incidents). If you find yourself wanting to write a how-it-works note in memory, write it in the docs instead.

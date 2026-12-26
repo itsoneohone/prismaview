@@ -66,6 +66,9 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
 - **Schema changes go through a migration** (`db:dev:migrate`, which runs `prisma migrate dev`);
   never edit `src/generated`. A new migration must not drop the unique index
   `order_userId_orderId_no_exchange_key`: it is written by hand in SQL, and Prisma does not know it.
+  To check that the migrations give the schema, run `prisma migrate deploy` on an empty database, then
+  `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`. It must
+  find no difference; it does not look at that index.
 - **Never store a wallet address**: take every address out of an exchange's answer before it goes
   into `LedgerEntry.rawData` or `Transfer.rawData`. For a ledger row, only the fields known to hold
   none are stored.
