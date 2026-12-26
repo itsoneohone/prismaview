@@ -1,7 +1,11 @@
 import { Logger } from '@nestjs/common';
-import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { ExchangeNameEnum, Prisma } from '@/generated/prisma/client';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import { toLedgerValue } from '@lib/exchange/shared/kraken-ledger';
+import {
+  readAmount,
+  UnreadableRowError,
+} from '@lib/exchange/shared/kraken-row';
 import {
   fakeNetwork,
   krakenLedgerRow,
@@ -80,6 +84,11 @@ describe('Kraken ledger rows', () => {
       { type: null, subtype: null, refid: null },
     ],
     ['no fee', { fee: undefined }, { fee: null }],
+    [
+      'amounts written with an exponent',
+      { amount: '-1.5e17', fee: '0E-10' },
+      { amount: new Prisma.Decimal('-1.5e17'), fee: new Prisma.Decimal(0) },
+    ],
   ])('should be read with %s', (_name, changes, expected) => {
     expect(read(changes)).toMatchObject(expected);
   });
@@ -96,6 +105,21 @@ describe('Kraken ledger rows', () => {
     ['an odd fee', { fee: '#5.0' }, 'its fee cannot be read'],
     ['too large an amount', { amount: '-1e18' }, 'its amount cannot be stored'],
     [
+      'too large an exponent',
+      { amount: '1e37' },
+      'its amount cannot be stored',
+    ],
+    [
+      'too small an exponent',
+      { amount: '1e-37' },
+      'its amount cannot be stored',
+    ],
+    [
+      'an absurd exponent',
+      { amount: '1e-999999999999' },
+      'its amount cannot be stored',
+    ],
+    [
       'too long a reference id',
       { refid: 'R'.repeat(257) },
       'its reference id is too long',
@@ -103,6 +127,23 @@ describe('Kraken ledger rows', () => {
   ])('should be unreadable with %s', (_name, changes, unreadable) => {
     expect(read(changes)).toEqual({ unreadable });
   });
+
+  it.each([
+    ['small', '1e-999999999999'],
+    ['large', '1e999999999999'],
+    ['long', `1e${'9'.repeat(1000)}`],
+  ])(
+    'should refuse an amount with a very %s exponent before it makes a number of it',
+    (_name, amount) => {
+      const makeDecimal = jest.spyOn(Prisma, 'Decimal');
+
+      expect(() => readAmount(amount, 'amount')).toThrow(
+        new UnreadableRowError('its amount cannot be stored'),
+      );
+      expect(makeDecimal).not.toHaveBeenCalled();
+      makeDecimal.mockRestore();
+    },
+  );
 
   it('should be unreadable without a date, or if it is no row', () => {
     expect(toLedgerValue(exchange, krakenLedgerRow(0), undefined)).toEqual({

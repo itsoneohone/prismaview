@@ -27,6 +27,19 @@ export type NotSavedRow =
   | { tradeId: string; reason: string }
   | { ledgerId: string; reason: string };
 
+// Kraken's ids have 19 characters
+const SHOWN_ID_LENGTH = 64;
+
+/**
+ * Give an id of the exchange as the log and `notSaved` show it: cut if it is very long, as a row can
+ * be left out for that very reason.
+ */
+export const shownId = (id: string): string =>
+  id.length > SHOWN_ID_LENGTH
+    ? // Without half a character at the end, which PostgreSQL refuses in the list
+      `${id.slice(0, SHOWN_ID_LENGTH).replace(/[\uD800-\uDBFF]$/, '')}...`
+    : id;
+
 /** The columns of a job that count rows. Each saver adds to those of its own part */
 type CountColumn =
   | 'savedCount'

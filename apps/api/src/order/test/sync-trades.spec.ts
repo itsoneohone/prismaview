@@ -384,6 +384,33 @@ describe('The trades of a sync', () => {
     );
   });
 
+  it('should leave out only the one whose id does not fit, and list it by a part of the id', async () => {
+    const { job } = await sync(SyncMode.ALL, {
+      account: [
+        orders,
+        {
+          'T-1': ['INSIDE', '2024-01-16T00:00:00Z'],
+          ['X'.repeat(257)]: ['INSIDE', '2024-01-16T00:00:00Z'],
+          'T-2': ['Y'.repeat(257), '2024-01-16T00:00:00Z'],
+        },
+      ],
+    });
+
+    expect(job).toMatchObject({
+      state: 'DONE',
+      savedTradeCount: 1,
+      skippedTradeCount: 0,
+      notSaved: [
+        { tradeId: `${'X'.repeat(64)}...`, reason: 'its id is too long' },
+        { tradeId: 'T-2', reason: 'its order id is too long' },
+      ],
+    });
+    expect(stored()).toEqual(['T-1']);
+    expect(Logger.prototype.warn).toHaveBeenCalledWith(
+      `Trade "${'X'.repeat(64)}..." is not saved: its id is too long`,
+    );
+  });
+
   it('should be stored once if two keys of one account read them', async () => {
     await sync(SyncMode.ALL);
 

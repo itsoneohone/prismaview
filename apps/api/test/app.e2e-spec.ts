@@ -1059,6 +1059,64 @@ describe('App e2e', () => {
         .expectBodyContains('$S{orderId1}')
         .expectBodyContains('$S{orderId2}');
     });
+    it('lists the orders by their own time, the newest first, and pages through those of one time', async () => {
+      const dto = {
+        email: 'order-list@mailinator.com',
+        password: 'qwerty1!',
+      };
+      await pactum
+        .spec()
+        .post('/auth/signup')
+        .withBody(dto)
+        .expectStatus(HttpStatus.CREATED);
+      await pactum
+        .spec()
+        .post('/auth/signin')
+        .withBody(dto)
+        .expectStatus(HttpStatus.OK)
+        .stores('orderListToken', 'access_token');
+      const { id: userId } = await prisma.user.findUniqueOrThrow({
+        where: { email: dto.email },
+      });
+      // Not in the order of their times
+      for (const [orderId, time] of [
+        ['SAME-1', '2024-01-02T00:00:00Z'],
+        ['NEWEST', '2024-01-03T00:00:00Z'],
+        ['OLDEST', '2024-01-01T00:00:00Z'],
+        ['SAME-2', '2024-01-02T00:00:00Z'],
+        ['SAME-3', '2024-01-02T00:00:00Z'],
+      ]) {
+        const datetime = new Date(time);
+        await prisma.order.create({
+          data: OrderDtoMappers.toCreateOrderDbDto(userId, {
+            ...CreateOrderDtoStub(),
+            orderId,
+            datetime,
+            timestamp: datetime.getTime(),
+          }),
+        });
+      }
+
+      const listed: string[] = [];
+      for (const offset of [0, 1, 2, 3, 4]) {
+        const { data } = await pactum
+          .spec()
+          .get('/order')
+          .withQueryParams({ limit: 1, offset })
+          .withBearerToken('$S{orderListToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('res.body');
+        listed.push(...data.map((o: { orderId: string }) => o.orderId));
+      }
+
+      expect(listed).toEqual([
+        'NEWEST',
+        'SAME-3',
+        'SAME-2',
+        'SAME-1',
+        'OLDEST',
+      ]);
+    });
     it('delete order by Id', async () => {
       await pactum
         .spec()

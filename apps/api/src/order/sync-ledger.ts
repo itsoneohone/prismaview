@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { AccessKey, Prisma } from '@/generated/prisma/client';
 import { LedgerValue } from '@lib/exchange/exchange.base';
-import { NotSavedRow, PageSaver } from '@order/sync-part';
+import { NotSavedRow, PageSaver, shownId } from '@order/sync-part';
 
 /**
  * Make the function that saves one page of the ledger of a key. Each row is stored as it is, whatever
@@ -19,13 +19,14 @@ export function ledgerSaver({
     const notSaved: NotSavedRow[] = [];
     const data: Prisma.LedgerEntryCreateManyInput[] = [];
 
-    for (const { id: ledgerId, value } of rows) {
+    for (const { id, value } of rows) {
       if ('unreadable' in value) {
+        const ledgerId = shownId(id);
         const reason = value.unreadable;
         logger.warn(`Ledger row "${ledgerId}" is not saved: ${reason}`);
         notSaved.push({ ledgerId, reason });
       } else {
-        data.push({ ...value, ledgerId, userId, exchange, accessKeyId });
+        data.push({ ...value, ledgerId: id, userId, exchange, accessKeyId });
       }
     }
 

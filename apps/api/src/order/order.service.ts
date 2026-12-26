@@ -37,6 +37,7 @@ import {
   findUnreadPeriods,
   NotSavedRow,
   PageSaver,
+  shownId,
   SyncJobEndedError,
   syncPart,
   whileRunning,
@@ -169,7 +170,7 @@ export class OrderService {
   }
 
   /**
-   * Get the orders of a user.
+   * Get the orders of a user, the newest first by their own time, whenever they were stored.
    *
    * Returns paginated results.
    *
@@ -193,9 +194,8 @@ export class OrderService {
         where: {
           userId,
         },
-        orderBy: {
-          createdAt: 'desc',
-        },
+        // By id too: several orders can have the same time, and paging needs one fixed order
+        orderBy: [{ datetime: 'desc' }, { id: 'desc' }],
         take: paginate.limit,
         skip: paginate.offset,
       }),
@@ -229,7 +229,8 @@ export class OrderService {
     ccxtOrders: any[],
   ): { dtos: CreateOrderDbDto[]; notSaved: NotSavedRow[] } {
     const notSaved: NotSavedRow[] = [];
-    const leaveOut = (orderId: string, reason: string) => {
+    const leaveOut = (id: string, reason: string) => {
+      const orderId = shownId(id);
       this.logger.warn(`Order "${orderId}" is not saved: ${reason}`);
       notSaved.push({ orderId, reason });
       return [];

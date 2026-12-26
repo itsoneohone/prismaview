@@ -3,6 +3,7 @@ import { OrderSideEnum, Prisma } from '@/generated/prisma/client';
 import { ExchangeTrade, TradeValue } from '@lib/exchange/exchange.base';
 import { toCoinName } from '@lib/exchange/shared/kraken-coin';
 import {
+  checkIdLength,
   orUnreadable,
   readAmount,
   UnreadableRowError,
@@ -91,13 +92,15 @@ const readTrade = (
   if (time === undefined) {
     throw new UnreadableRowError('it has no date');
   }
+  const orderId =
+    typeof trade.ordertxid === 'string' && trade.ordertxid
+      ? trade.ordertxid
+      : null;
+  checkIdLength(orderId, 'order id');
   const coins = readPair(exchange, trade.pair);
   return {
     ...coins,
-    orderId:
-      typeof trade.ordertxid === 'string' && trade.ordertxid
-        ? trade.ordertxid
-        : null,
+    orderId,
     datetime: new Date(time),
     side,
     price: readPositive(trade.price, 'price'),

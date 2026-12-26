@@ -38,7 +38,7 @@ const EXCHANGE_TEXT = 'text-of-the-exchange';
 const SECRET = 'the-exchange-secret';
 const LIMIT_SECONDS = 90;
 const DEAD_JOB_MESSAGE =
-  'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.';
+  'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was to bring back orders you deleted, run it again in the same mode instead.';
 
 const cipher = new SecretCipherService({
   get: (name: string) =>

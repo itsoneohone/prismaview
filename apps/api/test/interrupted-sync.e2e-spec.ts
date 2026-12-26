@@ -51,7 +51,7 @@ describe('The recovery of an order sync', () => {
     state: 'FAILED',
     endedAt: expect.any(Date),
     message:
-      'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.',
+      'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was to bring back orders you deleted, run it again in the same mode instead.',
   };
   const limitMs =
     parseOrderSyncTimeout(process.env[ORDER_SYNC_TIMEOUT_SETTING]) * 1000;
@@ -466,12 +466,10 @@ describe('The recovery of an order sync', () => {
       exchangeOrders(50, i * 50),
     );
 
-    // The id of the very last one is too long for its column, so its whole page is not saved
+    // PostgreSQL refuses a character in the list of orders not saved, so the whole last page is not saved
+    const bad = { id: 'BAD', unreadable: 'refused: \u0000' };
     exchangeSync.mockImplementation(
-      syncSessionOf(...pages.slice(0, -1), [
-        ...pages.at(-1).slice(0, -1),
-        { ...pages.at(-1).at(-1), id: 'X'.repeat(300) },
-      ]),
+      syncSessionOf(...pages.slice(0, -1), [...pages.at(-1).slice(0, -1), bad]),
     );
     const failedJobId = await startSync(token);
     await syncJobs.waitForJobs();
@@ -584,6 +582,66 @@ describe('The recovery of an order sync', () => {
       { tradeId: 'T-LATE', exchange: 'KRAKEN', symbol: 'BTC/USD' },
     ]);
     expect(stored[1].amount.toFixed()).toBe(exact);
+  });
+
+  it('leaves out only the rows with an id or a number that no column holds, and saves the rest of their pages', async () => {
+    exchangeSync.mockRestore();
+    const { syncJobs, prisma: appPrisma } = await startApp();
+    const time = new Date('2024-01-01T00:00:00Z').getTime() / 1000;
+    const tooLong = 'X'.repeat(300);
+    const client = new KrakenExchange({
+      userId,
+      accessKeyId,
+      exchange: 'KRAKEN',
+      key: 'the-exchange-key',
+      secret: Buffer.from('the-exchange-secret').toString('base64'),
+    });
+    const order = { opentm: time, closetm: time };
+    fakeNetwork(client.exchange, {
+      ...krakenMarketAnswers,
+      ClosedOrders: krakenAccount({ 'O-1': order, [tooLong]: order }),
+      ...krakenTradesAccount({
+        'T-1': krakenTrade('O-1', time),
+        'T-ORDER': krakenTrade(tooLong, time),
+        'T-SMALL': krakenTrade('O-1', time, { cost: '1e-999999999' }),
+        [tooLong]: krakenTrade('O-1', time),
+      }),
+      Ledgers: krakenLedgerAccount({
+        'L-1': krakenLedgerRow(time),
+        'L-REFID': krakenLedgerRow(time, { refid: tooLong }),
+        [tooLong]: krakenLedgerRow(time),
+      }),
+    });
+    jest.spyOn(ExchangeFactory, 'create').mockReturnValue(client);
+
+    const { jobId } = await syncJobs.start(
+      userId,
+      await appPrisma.accessKey.findUniqueOrThrow({
+        where: { id: accessKeyId },
+      }),
+      SyncMode.ALL,
+    );
+    await syncJobs.waitForJobs();
+
+    const id = `${'X'.repeat(64)}...`;
+    const job = await storedJob(jobId);
+    expect(job).toMatchObject({
+      state: 'DONE',
+      savedCount: 1,
+      savedTradeCount: 1,
+      savedLedgerCount: 1,
+    });
+    expect(job.notSaved).toHaveLength(6);
+    expect(job.notSaved).toEqual(
+      expect.arrayContaining([
+        { orderId: id, reason: 'its id is too long' },
+        { tradeId: id, reason: 'its id is too long' },
+        { tradeId: 'T-ORDER', reason: 'its order id is too long' },
+        { tradeId: 'T-SMALL', reason: 'its cost cannot be stored' },
+        { ledgerId: id, reason: 'its id is too long' },
+        { ledgerId: 'L-REFID', reason: 'its reference id is too long' },
+      ]),
+    );
   });
 
   it('stores the ledger after a stop in its middle, each row once, also with a second key of the account', async () => {

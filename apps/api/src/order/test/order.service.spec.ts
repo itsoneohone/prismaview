@@ -216,9 +216,8 @@ describe('OrderService', () => {
         where: {
           userId: userId,
         },
-        orderBy: {
-          createdAt: 'desc',
-        },
+        // By id too, as several orders can have the same time
+        orderBy: [{ datetime: 'desc' }, { id: 'desc' }],
         take: SEARCH_LIMIT,
         skip: 0,
       });
@@ -1563,6 +1562,22 @@ describe('OrderService', () => {
           expect(notSaved).toEqual([{ orderId: 'MIDDLE', reason }]);
         },
       );
+
+      it('should leave out an order whose id does not fit, list it by a part of the id, and save the others', async () => {
+        const { stored, warnings, notSaved } = await sync({
+          FIRST: rawOrder(),
+          ['X'.repeat(257)]: rawOrder(),
+          LAST: rawOrder(),
+        });
+
+        const orderId = `${'X'.repeat(64)}...`;
+        const reason = 'its id is too long';
+        expect(stored.map((o) => o.orderId)).toEqual(['FIRST', 'LAST']);
+        expect(notSaved).toEqual([{ orderId, reason }]);
+        expect(warnings).toEqual([
+          `Order "${orderId}" is not saved: ${reason}`,
+        ]);
+      });
 
       it('should store a filled order of a pair that Kraken no longer lists', async () => {
         const { stored, warnings } = await sync({

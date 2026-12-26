@@ -29,9 +29,10 @@ const MAX_CLAIMS = 3;
 // The largest value of the id column
 const MAX_ID = 2 ** 31 - 1;
 
-// It must fit every cause: a stop of the API, a sync that hangs, a database error
+// It must fit every cause: a stop of the API, a sync that hangs, a database error. RECENT does not
+// bring back a deleted order once its time is covered, so it cannot finish a sync meant for that
 const DEAD_JOB_MESSAGE =
-  'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.';
+  'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was to bring back orders you deleted, run it again in the same mode instead.';
 
 /**
  * Runs an order sync in the background, inside this process, with a row in the database for its

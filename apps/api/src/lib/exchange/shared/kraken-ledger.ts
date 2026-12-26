@@ -3,6 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { ExchangeLedgerEntry, LedgerValue } from '@lib/exchange/exchange.base';
 import { toCoinName } from '@lib/exchange/shared/kraken-coin';
 import {
+  checkIdLength,
   orUnreadable,
   readAmount,
   UnreadableRowError,
@@ -24,9 +25,6 @@ const FIELDS = [
   'balance',
 ];
 
-// What the column can hold
-const REFID_LENGTH = 256;
-
 /** Give a text of Kraken's, or null if there is none */
 const readText = (value: unknown): string | null =>
   typeof value === 'string' && value ? value : null;
@@ -44,9 +42,7 @@ const readEntry = (
     throw new UnreadableRowError('it has no coin');
   }
   const refid = readText(row.refid);
-  if (refid?.length > REFID_LENGTH) {
-    throw new UnreadableRowError('its reference id is too long');
-  }
+  checkIdLength(refid, 'reference id');
   const hasFee = row.fee !== undefined && row.fee !== null;
   return {
     refid,

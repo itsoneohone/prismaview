@@ -156,6 +156,12 @@ describe('Kraken trades', () => {
     ['no amount', { vol: undefined }, 'its amount cannot be read'],
     ['a negative cost', { cost: '-1' }, 'its cost is negative'],
     ['too large a price', { price: '1e18' }, 'its price cannot be stored'],
+    ['an absurd exponent', { cost: '1e-99999' }, 'its cost cannot be stored'],
+    [
+      'too long an order id',
+      { ordertxid: 'O'.repeat(257) },
+      'its order id is too long',
+    ],
     ['an odd side', { type: 'x' }, 'its side is not buy or sell'],
     [
       'a pair in doubt',

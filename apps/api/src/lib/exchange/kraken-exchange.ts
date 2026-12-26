@@ -30,6 +30,10 @@ import {
 import { toLedgerValue } from 'src/lib/exchange/shared/kraken-ledger';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
 import {
+  checkIdLength,
+  orUnreadable,
+} from 'src/lib/exchange/shared/kraken-row';
+import {
   isMarginOrder,
   toTradeValue,
 } from 'src/lib/exchange/shared/kraken-trade';
@@ -503,7 +507,10 @@ export class KrakenExchange extends BaseExchange {
     return {
       id,
       time: time ?? timeIfNone,
-      value: toTradeValue(this.exchange, trade, time),
+      value: orUnreadable(() => {
+        checkIdLength(id, 'id');
+        return toTradeValue(this.exchange, trade, time);
+      }),
     };
   }
 
@@ -562,7 +569,10 @@ export class KrakenExchange extends BaseExchange {
         return {
           id,
           time: time ?? period.end,
-          value: toLedgerValue(this.exchange, row, time),
+          value: orUnreadable(() => {
+            checkIdLength(id, 'id');
+            return toLedgerValue(this.exchange, row, time);
+          }),
         };
       }),
       nextCursor: this.nextCursorOf(result),

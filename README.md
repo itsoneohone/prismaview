@@ -255,7 +255,9 @@ seconds, tries again, and goes on at about 6 seconds a page until the sync ends.
 can still take long.
 
 **Each page is saved as soon as it is read**, together with how far back the sync has got. A sync
-that fails or is stopped keeps what it saved, and the next `RECENT` reads only the rest. The
+that fails or is stopped keeps what it saved, and the next `RECENT` reads only the rest. If the sync
+was to bring back orders that you deleted, run it again in the same mode instead (for a `RANGE`, with
+the same dates), as `RECENT` does not bring them back once their time is covered. The
 progress belongs to the access key: a key that you delete and add again starts from nothing.
 
 `RECENT` fills gaps in what was read. It does not bring back a synced order that you have deleted, with
@@ -297,10 +299,11 @@ An order can be filled by several trades. About the trades:
 
 - **A trade names its order by the exchange's order id.** If the order closes after the period of the
   sync, the trade is stored without its order, which a later sync brings.
-- **The orders of a `RANGE` have all their trades.** If an order was opened before the period, the
+- **The orders of a `RANGE` have all their trades that can be stored, except an order opened before the
+  period that was stored with another key or entered by hand:** it can lack the trades made before the
+  period, which a `RECENT` reads. For any other order opened before the period, the
   app asks Kraken by id, at most 20 in one request, for its trades that are not stored yet. They do
-  not count as read for that time, so a `RECENT` still reads it. The app does not look at orders that
-  were stored with another key: a `RECENT` reads their trades. The other modes do not need any of
+  not count as read for that time, so a `RECENT` still reads it. The other modes do not need any of
   this: `ALL` reads the trades from the start, and after a `RECENT` the earlier ones have been read
   already.
 - **Trades on margin in Kraken's list are left out,** and only counted. Their orders are stored, and what
@@ -358,8 +361,10 @@ also those of an earlier sync or of another key. The rows of one event share Kra
   sync, the app takes back the transfers and the trade that it had made of the event, and looks at all its
   rows together, as if they had come at once. So transfers can become one trade, and a trade can become
   transfers, as in a delisting of which only some rows were there. If a side is missing now, all the rows
-  wait. A trade from Kraken's list stays, and only its fee can change. If you deleted a transfer of the
-  event, the other rows become transfers, and no trade is made.
+  wait. A trade from Kraken's list stays, and only its fee can change. If a transfer of the event was
+  deleted, which no endpoint does today, the ledger does not bring it back and makes no trade of the rest
+  of the event: the other rows normally become transfers, and in rare cases nothing. A sync can still
+  bring the trade from Kraken's list of trades, and then the rows of the event belong to that trade.
 - **Rows of the type `trade` always follow the rule for a trade,** also those of a trade on margin.
 - **Rows that do not make one trade,** such as those with three coins, with two forms of one coin, or with
   the amount 0 on one side, become a transfer each. If Kraken lists the trade, they give it its fee
@@ -367,8 +372,8 @@ also those of an earlier sync or of another key. The rows of one event share Kra
 - **A row whose coin has a name of more than 32 characters** stays in the ledger only. The server's log
   gives its number in the database.
 - **A row is in one trade or one transfer, never in both.** A trade or transfer that was deleted
-  does not come back from the ledger. If a sync brings a deleted trade back from Kraken's list of trades,
-  it gets the fee of the ledger again.
+  after its ledger rows were linked to it does not come back from the ledger. If a sync brings a deleted
+  trade back from Kraken's list of trades, it gets the fee of the ledger again.
 
 **A Kraken key with a query start date gives only part of your history:** Kraken returns nothing
 older, and the app does not notice that something is missing. Make the key without such a date.
@@ -420,7 +425,8 @@ not wait for the orders, trades and ledger rows, which are fetched and saved in 
 - **`savedLedgerCount`, `skippedLedgerCount`:** how many ledger rows were saved, and how many were
   skipped because they were already stored.
 - **`notSaved`:** the orders (`orderId`), trades (`tradeId`) and ledger rows (`ledgerId`) that could not
-  be stored, each with the reason. This list and the counts grow with each page.
+  be stored, each with the reason. An id of more than 64 characters is cut there. This list and
+  the counts grow with each page.
 - **`message`:** why the sync failed, or, if it is `DONE`, that the ledger was left out. Else `null`.
 
 A job of another user, or one that does not exist, answers 404.
@@ -439,7 +445,8 @@ If a sync cannot start, `POST /order/sync` answers one of these, and makes no jo
 If a sync fails after the 202, its job is `FAILED` with one of these messages. All but the one of a
 sync that did not finish begin with the part that failed, such as "The sync of the trades failed.",
 unless the sync failed before the first part, while it loaded the exchange's list of markets. A
-`RECENT` sync reads what is left:
+`RECENT` sync reads what is left. A sync that was to bring back orders you deleted must be run again in
+the same mode instead, as `RECENT` does not bring them back once their time is covered:
 
 - **A message of the 403 or 502 above:** the exchange refused the key during the sync, or could not
   be reached.
@@ -447,7 +454,8 @@ unless the sync failed before the first part, while it loaded the exchange's lis
   again.":** the exchange's rate limit was reached. While it reads your history, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
-- **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.":** the
+- **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was
+  to bring back orders you deleted, run it again in the same mode instead.":** the
   job was `RUNNING`, but for longer than `ORDER_SYNC_TIMEOUT` had saved neither a page nor a batch
   of what it makes of the ledger, nor looked up a batch of missing trades. The API stopped during the
   sync, the sync hung, or the database failed. `part` says what it was reading. The app looks for such a job when you sync its key again, so the new sync starts at once, and when you ask

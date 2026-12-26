@@ -12,6 +12,7 @@ import {
   NotSavedRow,
   PageSaver,
   saveRows,
+  shownId,
   whileRunning,
 } from '@order/sync-part';
 import { PrismaService } from '@prismaModule/prisma.service';
@@ -82,8 +83,9 @@ export function tradeSaver(accessKey: SyncKey): PageSaver<TradeValue> {
       }
       if ('unreadable' in value) {
         const reason = value.unreadable;
-        logger.warn(`Trade "${tradeId}" is not saved: ${reason}`);
-        notSaved.push({ tradeId, reason });
+        const shown = shownId(tradeId);
+        logger.warn(`Trade "${shown}" is not saved: ${reason}`);
+        notSaved.push({ tradeId: shown, reason });
       } else {
         const values = {
           ...value,

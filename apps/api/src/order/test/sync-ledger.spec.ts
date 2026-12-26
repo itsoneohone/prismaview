@@ -329,6 +329,35 @@ describe('The ledger of a sync', () => {
     expect(job).toMatchObject({ savedLedgerCount: 5, skippedLedgerCount: 0 });
   });
 
+  it('should leave out only the row whose id does not fit, and list it by a part of the id', async () => {
+    const time = '2024-01-16T00:00:00Z';
+    const { job } = await sync(SyncMode.ALL, {
+      account: {
+        ['X'.repeat(256)]: [time],
+        ['Y'.repeat(257)]: [time],
+        // Cut in the middle of a character, the list could not be stored
+        [`${'Z'.repeat(63)}${'\u{1F600}'.repeat(100)}`]: [time],
+        'L-1': [time],
+      },
+      pageSize: 4,
+    });
+
+    const reason = 'its id is too long';
+    expect(job).toMatchObject({
+      state: 'DONE',
+      savedLedgerCount: 2,
+      skippedLedgerCount: 0,
+      notSaved: [
+        { ledgerId: `${'Y'.repeat(64)}...`, reason },
+        { ledgerId: `${'Z'.repeat(63)}...`, reason },
+      ],
+    });
+    expect(stored()).toEqual(['L-1', 'X'.repeat(256)]);
+    expect(Logger.prototype.warn).toHaveBeenCalledWith(
+      `Ledger row "${'Y'.repeat(64)}..." is not saved: ${reason}`,
+    );
+  });
+
   it('should be stored whatever the type and the coin, and list a row that cannot be read', async () => {
     const { job } = await sync(SyncMode.ALL, {
       account: {
