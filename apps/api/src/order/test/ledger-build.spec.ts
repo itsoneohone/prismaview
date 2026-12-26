@@ -726,6 +726,46 @@ describe('The trades and transfers built from the ledger', () => {
       expect(unbuilt()).toEqual([]);
     });
 
+    it.each(['margin', 'rollover', 'settled'])(
+      'should keep the transfer of a "%s" row with the refid of a trade whose other rows are moved',
+      async (type) => {
+        const ledger = {
+          ...event(
+            'T-1',
+            'trade',
+            ['XXBT', '0.5'],
+            ['XETH', '0.1'],
+            ['ZUSD', '-50', '0.07'],
+          ),
+          'T-1-OWN': krakenLedgerRow(inRange, {
+            refid: 'T-1',
+            type,
+            amount: '0',
+            fee: '0.02',
+          }),
+        };
+        await sync(ledger);
+        expect(tables.transfers).toHaveLength(4);
+        const { builtTransferId } = row('T-1-OWN');
+
+        await sync(ledger, { trades: listed });
+
+        // The fee of the row is no part of that of the trade
+        expect(trades()).toEqual([built]);
+        expect(transfers()).toEqual({
+          'T-1-OWN': ['OTHER', 'USD', '0', '0.02'],
+        });
+        // The same transfer, not a new one
+        expect(tables.transfers[0].id).toBe(builtTransferId);
+        expect(row('T-1-OWN')).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId,
+        });
+        expect(unbuilt()).toEqual([]);
+      },
+    );
+
     it('should leave a trade of the ledger alone if the listed one cannot be read', async () => {
       await sync(halves);
 

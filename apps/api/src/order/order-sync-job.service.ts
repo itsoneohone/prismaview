@@ -46,7 +46,7 @@ export class OrderSyncJobService {
   private readonly logger = new Logger(OrderSyncJobService.name);
   // The jobs that run now. None of these promises rejects (see `run`)
   private readonly running = new Set<Promise<void>>();
-  /** A RUNNING job that has saved no page for longer than this is dead */
+  /** A RUNNING job whose `updatedAt` is older than this is dead. Each step that it records moves it */
   readonly timeoutMs: number;
 
   constructor(
@@ -138,9 +138,9 @@ export class OrderSyncJobService {
   }
 
   /**
-   * End the jobs that are RUNNING but have saved no page for longer than the limit, so that their
-   * keys can be synced again. If the sync of such a job goes on after all, it saves nothing more
-   * (see `syncPart`).
+   * End the RUNNING jobs whose `updatedAt` is older than the limit, so that their keys can be
+   * synced again. Each step that a job records moves it. If the sync of such a job goes on after
+   * all, it saves nothing more (see `syncPart`).
    *
    * @param only Narrows it to the jobs of a key, or to one job. Without it, every job is checked
    */

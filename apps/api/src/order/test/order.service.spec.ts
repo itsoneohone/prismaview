@@ -11,6 +11,7 @@ import {
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { BadSymbol } from 'ccxt';
 import { PaginateDto } from '@shared/dto';
 import { SEARCH_LIMIT } from '@shared/utils/search';
@@ -25,7 +26,7 @@ import {
   updateOrderStubStatic,
   userId,
 } from '@order/stubs';
-import { duplicateRow, syncTables } from '@order/stubs/sync-tables';
+import { syncTables } from '@order/stubs/sync-tables';
 import { SYNC_OVERLAP_MS } from '@order/sync-periods';
 import { PrismaService } from '@prismaModule/prisma.service';
 import { PrismaClient } from '@/generated/prisma/client';
@@ -1310,25 +1311,33 @@ describe('OrderService', () => {
       });
 
       describe('after the fetch', () => {
+        // A database error can quote what it was to write, on several lines, also like a stack
+        const text = 'cannot write\n    at price 1234.5678\nprivate-text';
         // Named, so that the stack in the log can be told from any other
         const databaseError = function failingQuery() {
-          return new Error('the column is missing');
+          return new Error(text);
+        };
+        const knownError = function failingQuery() {
+          return new PrismaClientKnownRequestError(text, {
+            code: 'P2002',
+            clientVersion: '0',
+          });
         };
         it.each<[string, () => void, string]>([
           [
             'the search for stored orders',
             () => tables.order.findMany.mockRejectedValue(databaseError()),
-            'Error: the column is missing',
+            'Error',
           ],
           [
             'the insert',
             () => tables.order.createMany.mockRejectedValue(databaseError()),
-            'Error: the column is missing',
+            'Error',
           ],
           [
             'the insert, with an error that the filter would answer with a 400',
-            () => tables.order.createMany.mockRejectedValue(duplicateRow()),
-            'PrismaClientKnownRequestError: a duplicate row',
+            () => tables.order.createMany.mockRejectedValue(knownError()),
+            'PrismaClientKnownRequestError P2002',
           ],
           [
             'the mapper',
@@ -1338,23 +1347,24 @@ describe('OrderService', () => {
                 .mockImplementation(() => {
                   throw databaseError();
                 }),
-            'Error: the column is missing',
+            'Error',
           ],
         ])(
-          'should log the message and stack of a failure in %s, and answer the generic 500',
-          async (_name, fail, text) => {
+          'should log the class, code and stack of a failure in %s, without its text, and answer the generic 500',
+          async (_name, fail, kind) => {
             fail();
 
             const { answer, log } = await sync([page()]);
 
             expect(answer).toEqual(generic);
-            expect(log).toContain(`The order sync failed: ${text}`);
             // The stack of the error itself, not of the one that replaces it
             expect(log).toMatch(
-              text.startsWith('Prisma')
-                ? /a duplicate row\n +at duplicateRow /
-                : /the column is missing\n +at failingQuery /,
+              new RegExp(
+                `^The order sync failed: ${kind}\\n +at failingQuery `,
+                'm',
+              ),
             );
+            expect(log).not.toMatch(/cannot write|1234|private-text/);
           },
         );
 

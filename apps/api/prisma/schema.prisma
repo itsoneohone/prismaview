@@ -77,6 +77,8 @@ enum ExchangeNameEnum {
   KRAKEN
 }
 
+// One order, for display: profit and loss is to be worked out from the trades and transfers. Its trades,
+// none, one or several, are those of the same user and exchange with its `orderId` (see Trade)
 model Order {
   id        Int                @id @default(autoincrement())
   orderId   String?            @db.VarChar(256)
@@ -142,8 +144,9 @@ model Trade {
   price       Decimal         @db.Decimal(36, 18)
   amount      Decimal         @db.Decimal(36, 18)
   cost        Decimal         @db.Decimal(36, 18)
-  // The real one, from the ledger, once its rows are there. Null when no fee is reported, or when only
-  // the ledger has the trade and its rows have fees in several coins. It is not taken off the amounts
+  // The real one, from the ledger, once its rows are there. If they have fees in several coins, or before
+  // they are there, that of the exchange's list, or null if only the ledger has the trade. Null also when
+  // no fee is reported. It is not taken off the amounts
   fee         Decimal?        @db.Decimal(36, 18)
   // Null also when the ledger says that there was no fee
   feeCurrency String?         @db.VarChar(32)
@@ -165,7 +168,7 @@ model Trade {
   duplicateOf   Trade?  @relation("TradeDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
   duplicates    Trade[] @relation("TradeDuplicate")
 
-  // The ledger rows that this trade was built from
+  // The ledger rows of this trade: it was built from them, or got its fee from them
   ledgerEntries LedgerEntry[]
 
   // Two null exchanges count as different here, so for trades entered by hand it is the id the app
@@ -257,8 +260,8 @@ model LedgerEntry {
   // Only when the exchange's list of trades gives the trade of rows without one do they become unbuilt
   isBuilt Boolean @default(false)
 
-  // The trade, or the transfer, that this row was built into: our own ids, not the exchange's. A row has
-  // one of them at most. A transfer is built from one row, a trade from several, such as its two sides
+  // The trade, or the transfer, that this row belongs to: our own ids, not the exchange's. A row has one
+  // of them at most. A transfer is built from one row. A trade has several, such as its two sides
   builtTradeId    Int?
   builtTrade      Trade?    @relation(fields: [builtTradeId], references: [id], onDelete: SetNull)
   builtTransferId Int?
@@ -364,7 +367,8 @@ model OrderSyncJob {
   state              OrderSyncJobStateEnum @default(RUNNING)
   // Also the end of what the sync reads, for every part: nothing later than this is read
   startedAt          DateTime              @default(now()) @db.Timestamptz()
-  // Moves with each page saved. A RUNNING job whose value is too old is dead
+  // Each step that the job records moves it. A RUNNING job whose value is older than the limit of
+  // ORDER_SYNC_TIMEOUT is dead
   updatedAt          DateTime              @updatedAt @db.Timestamptz()
   // null while the job runs
   endedAt            DateTime?             @db.Timestamptz()
@@ -393,6 +397,7 @@ model OrderSyncJob {
   userId Int
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // The key that this run reads with. A key has many runs, which are deleted with its row
   accessKeyId Int
   accessKey   AccessKey @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
 
@@ -420,6 +425,7 @@ model SyncProgress {
   createdAt     DateTime     @default(now()) @db.Timestamptz()
   updatedAt     DateTime     @updatedAt @db.Timestamptz()
 
+  // The run. It has one row for each period of each part that it began to read
   jobId Int
   job   OrderSyncJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 

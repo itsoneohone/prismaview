@@ -75,8 +75,10 @@ Found by reading the code, not by running it. Most important first.
       An order with no fee is now saved with a `null` fee; an order whose status has no match
       is left out of the sync and logged.
 - [x] **The sync response's `saved.orders` and `saved.count` can disagree.** The list is what
-      was tried; the count is what `createMany` inserted. Both now describe the orders really
-      inserted (`createManyAndReturn`); an order skipped as a duplicate is reported as skipped.
+      was tried; the count is what `createMany` inserted. Both were then made to describe the orders
+      really inserted. Since the sync runs in the background there is no such list: the job's
+      `savedCount` is what `createMany` inserted, and an order skipped as a duplicate counts as
+      skipped.
 - [x] **`syncMode`, `startDate` and `endDate` skip DTO validation.** They are read one by one
       with `@Body('field')`; give `POST /order/sync` a DTO. Now `SyncOrdersDto`.
 - [x] **Playground bugs:** `exchangeSupports` treats every exchange but Kraken as Bitstamp;
@@ -304,7 +306,8 @@ its docs give it (see Check); none of this was run against Kraken.
         as those are public requests, which do not count against the key;
       - unit tests cover a retry that succeeds and retries that run out.
 
-      Now `KrakenPacer` spaces the calls for a Starter key and retries 2 times a page, 4 a sync.
+      Now `KrakenPacer` retries 2 times a page, 4 a sync, and since 2026-12-25 spaces the calls for a
+      Starter key only after a refusal.
 - [x] **The RECENT sync can miss orders.** It starts at the open time of the newest stored
       order, and Kraken's default `closetime` (`both`) asks for orders opened after `start`
       and closed by `end`. An order opened before that start and closed since is never
@@ -322,7 +325,8 @@ its docs give it (see Check); none of this was run against Kraken.
         (pages come most recent first);
       - unit tests cover an order opened before the newest stored one and closed after it.
 
-      Now all modes go by close time, and ALL runs to now; a failed sync saves nothing.
+      Now all modes go by close time, and ALL runs to now. Since 2026-12-26 a failed sync keeps the
+      pages it saved, and RECENT reads what is left.
 - [x] **Every sync error is a generic 500.** Both `syncOrders` methods rethrow a plain
       `Error`, so the user cannot tell a refused key from an outage or a rate limit.
 
@@ -333,7 +337,8 @@ its docs give it (see Check); none of this was run against Kraken.
       - no response carries ccxt's text, and unit tests cover each case.
 
       Now `throwSyncFailureAnswer` answers a failed fetch with 403, 502 or 503, and it is a
-      500 only if the error is of none of these kinds.
+      500 only if the error is of none of these kinds. Since the sync runs in the background, the
+      job gets the message of that answer, and no status code.
 - [x] **The sync also waits after the last page.** The delay follows every page.
 
       Done when:
@@ -428,7 +433,8 @@ its docs give it (see Check); none of this was run against Kraken.
         and stack, to find the fault;
       - a unit test covers it.
 
-      Now a failed fetch logs only classes and codes; a mapper or database error, its text too.
+      Now a failed fetch logs only classes and codes. Since 2026-12-26 a mapper or database error does
+      too, with its stack, as its text can quote amounts.
 - [x] **A trailing order's offset is stored as its price.** Kraken describes the price of a
       `trailing-stop` or `trailing-stop-limit` order as an offset from the market, such as
       `+50.0` or `+5.0000%`. ccxt makes the plain number 50 of the first and gives it as the
@@ -655,9 +661,8 @@ it). `jest` 30.5.2, the version installed, is the latest published, so none exis
 
 The goal: show each user the profit or loss on what they sold, on what they still hold, and the
 income from rewards. That needs every trade, deposit, withdrawal and reward, not only orders.
-These items come first; the next ones are added here when these are done. The two marked
-"schema" both change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`, so the
-second to merge is brought up to date with the first and its tests are run again.
+These items come first; the next ones are added here when these are done. Those marked "schema" all
+change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`.
 
 - [x] **The order sync runs in the background (schema).** Today it runs inside the HTTP request.
       A long sync can outlast the timeout of a client or a proxy, and the user then sees a
@@ -666,12 +671,13 @@ second to merge is brought up to date with the first and its tests are run again
 
       It runs inside the API's own process, with a row in the database for its state: no queue,
       no way to cancel it, no list of past syncs. A sync that a restart cuts short is started
-      again by the user; nothing is half-saved, as a sync saves everything or nothing.
+      again by the user. As first built, nothing was half-saved, as a sync saved everything or
+      nothing (see the end of this item).
 
       How it recovers (decided 2026-12-25, after a first version that failed every running sync at
-      each start of the API): a sync is dead when it has read no new page for longer than a limit.
-      The row's `updatedAt` tells, so one check serves every case, and a live sync is never taken
-      for a dead one because another copy of the API starts. Not chosen: a separate "alive" signal,
+      each start of the API): a sync is dead when the `updatedAt` of its job's row is older than a
+      limit. Each step that the job records moves it, so one check serves every case, and a live sync
+      is never taken for a dead one because another copy of the API starts. Not chosen: a separate "alive" signal,
       which a sync that hangs would still send; and a check every minute, which adds a background
       task for rows that block nothing.
 
@@ -711,7 +717,8 @@ second to merge is brought up to date with the first and its tests are run again
         with the exchange stubbed, and `README.md` and `.claude/docs/architecture.md` describe
         the new flow and answers.
 
-      Now `OrderSyncJobService` runs the sync, and its `failDeadJobs` ends a job that is dead.
+      Now `OrderSyncJobService` runs the sync, and its `failDeadJobs` ends a job that is dead. Since
+      2026-12-26 a sync saves page by page, so what it saved before a failure stays.
 - [x] **Kraken history calls go at full speed until Kraken refuses one.** The sync waits about 6
       seconds between pages, because it assumes the slowest tier (Starter) and that a page
       costs 2 points. A real key took 80 `ClosedOrders` calls in 13.5 seconds with no refusal
@@ -733,7 +740,7 @@ second to merge is brought up to date with the first and its tests are run again
       Now `KrakenPacer` waits only after a refusal, and takes the name of the call to pace.
 - [x] **Tables for trades, transfers and exchange rates (schema).** Orders alone cannot give profit
       and loss: an order can be filled by several trades, and deposits, withdrawals and rewards
-      are not orders. This item makes the tables; nothing fills them yet.
+      are not orders. This item makes the tables; it fills none of them.
 
       Done when:
       - **`Trade`** holds the user, the access key and the exchange (both empty for a trade entered
@@ -771,7 +778,8 @@ second to merge is brought up to date with the first and its tests are run again
         finds no difference;
       - the data model in `.claude/docs/architecture.md` is updated.
 
-      Done 2026-12-25: tried on a database with 29 orders and 24 prices, all kept unchanged.
+      Done 2026-12-25: tried on a database with 29 orders and 24 prices, all kept unchanged. Since
+      2026-12-26 the order sync fills `Trade` and `Transfer`; nothing fills `FxRate` yet.
 - [x] **Kraken key check from the key's own list of permissions.** Profit and loss needs the ledger
       (deposits, withdrawals and rewards), but today's check refuses a key with "Query ledger
       entries". It also tests only some permissions, by making calls that Kraken must deny. Kraken's
@@ -819,7 +827,7 @@ second to merge is brought up to date with the first and its tests are run again
         before. This file's "Ideas" and "Exchange keys" are brought in line.
 
       Now the check reads that list after the closed orders, and refuses any name not allowed.
-- [ ] **Kraken trades and ledger sync (schema).** Fills `Trade` and `Transfer`, which profit and loss is
+- [x] **Kraken trades and ledger sync (schema).** Fills `Trade` and `Transfer`, which profit and loss is
       worked out from. The ledger has what trades alone lack: deposits, withdrawals, rewards, "Buy
       Crypto" purchases, and the coin a fee was really paid in.
 
@@ -842,8 +850,8 @@ second to merge is brought up to date with the first and its tests are run again
       | Table | Holds | Related to |
       | --- | --- | --- |
       | `OrderSyncJob` | one run of a sync | the access key |
-      | `SyncProgress` | how far one run has got with one period of one part (`ORDERS`, `TRADES` or `LEDGER`) | `OrderSyncJob`: a run has one row or more for each part |
-      | `LedgerEntry` | Kraken's ledger rows, as received | the `Trade` or `Transfer` built from it, by foreign key; the rows of one event share a `refid` |
+      | `SyncProgress` | how far one run has got with one period of one part (`ORDERS`, `TRADES` or `LEDGER`) | `OrderSyncJob`: a run has one row for each period of each part that it began to read |
+      | `LedgerEntry` | Kraken's ledger rows, as received | its `Trade` or `Transfer`, by foreign key; the rows of one event share a `refid` |
       | `Trade` | one execution | `Order`, by user, exchange and the exchange's order id: an order has none, one or several trades |
       | `Transfer` | one movement of a coin that is not a trade | the ledger row that it was built from |
       | `Order` | one order, for display | `Trade`, as above |
@@ -873,7 +881,9 @@ second to merge is brought up to date with the first and its tests are run again
       - a key without "Query ledger entries" syncs orders and trades. The job is `DONE` and says that
         the ledger was left out;
       - `GET /order/sync/:jobId` gives the part being read and how many trades and ledger rows were
-        saved. Margin trades are left out and counted;
+        saved. Margin trades in `TradesHistory` are left out and counted. In the ledger, each `margin`,
+        `rollover` or `settled` row becomes a transfer of the kind OTHER, linked to its row, by its type
+        alone, and a group of `trade` rows always follows the rule for a trade;
       - no more than one page, or one batch, is held in memory;
       - tests cover each mode for each part, each ledger rule, rows of one event on two pages, a stop in the middle of a
         period and of a build with the sync after it, a job marked as failed that goes on (it saves
@@ -881,9 +891,12 @@ second to merge is brought up to date with the first and its tests are run again
       - `README.md` describes the sync, and `.claude/docs/architecture.md` the tables and how they
         relate, with a diagram.
 
+      Now `syncPart` reads every part and mode in one way, page by page, and `buildFromLedger` makes the
+      trades and transfers. Left for later: sharing a dust sweep between its coins by market value.
+
 ### Other exchanges and the interface
 
-- [ ] **Binance order sync.** `BinanceExchange.syncOrders` throws "Implementation missing".
+- [ ] **Binance order sync.** `BinanceExchange.withSyncSession` throws "Implementation missing".
       Open question first: Binance's `allOrders` and `myTrades` need a symbol on every call,
       so a sync must know which markets the user traded. Decide how (every market with the
       user's assets, a list the user gives, or another source) before building.
@@ -893,7 +906,7 @@ second to merge is brought up to date with the first and its tests are run again
         duplicate handling, fee and status mapping as Kraken;
       - it stays within Binance's request-weight limits;
       - unit tests with ccxt mocked cover paging and a market with no orders.
-- [ ] **Bitstamp order sync.** `BitstampExchange` has no `syncOrders`. ccxt has no order
+- [ ] **Bitstamp order sync.** `BitstampExchange` has no `withSyncSession` of its own. ccxt has no order
       history for Bitstamp (`fetchOrders` and `fetchClosedOrders` are undefined); it has the
       user's trades (`fetchMyTrades`, through `user_transactions`). Decided: the trades are
       stored as trades (see "Profit and loss") and the orders are rebuilt from them.
@@ -917,9 +930,9 @@ second to merge is brought up to date with the first and its tests are run again
         that the check is running, say it can take up to half a minute, and stop a second
         click.
       - **A sync is slower still.** The same key check runs before every sync, inside the
-        request. The orders are then fetched in the background (see "Profit and loss"): at
-        Kraken's slowest pace that is about 40 seconds for 500 orders and about 5 minutes for
-        2,500. The screen shows the state of the job.
+        request. The orders, trades and ledger are then fetched in the background (see "Profit and
+        loss"): at Kraken's slowest pace the orders alone take about 40 seconds for 500 and about 5
+        minutes for 2,500, and a large ledger takes hours. The screen shows the state of the job.
       - **Timeouts.** The API sets none, so the limit is whatever sits in front of it. A proxy
         or load balancer often stops a request after 60 seconds, and the interface's own HTTP
         client has a timeout too. Either set both to at least 3 minutes, or run the key check

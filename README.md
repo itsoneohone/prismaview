@@ -119,9 +119,9 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
-`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a new page before
-the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
-With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a page or a batch of what
+it makes of the ledger, or looking up a batch of missing trades, before the app takes it for dead,
+in whole seconds from 60 to 2147483. If it is not set, the app uses 120. With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
 
 `ACCESS_KEY_ENCRYPTION_KEY` encrypts the exchange secrets users store with their access keys
 (AES-256-GCM): the database holds only the encrypted form, and no response returns the secret.
@@ -258,10 +258,12 @@ can still take long.
 that fails or is stopped keeps what it saved, and the next `RECENT` reads only the rest. The
 progress belongs to the access key: a key that you delete and add again starts from nothing.
 
-`RECENT` does not bring back a synced order that you have deleted, with these exceptions:
+`RECENT` fills gaps in what was read. It does not bring back a synced order that you have deleted, with
+these exceptions:
 
 - **The order closed in the 5 minutes before a sync started.** An order can show up at Kraken
   shortly after it closed, so the next `RECENT` reads those minutes again.
+- **You sync with another key of the same account.** Its first `RECENT` reads everything.
 - **The order closed at the very time that a stopped sync had got back to.** `RECENT` goes on from
   that time, itself included.
 - **A sync stopped while Kraken's pages did not come newest first.** The app then cannot tell how
@@ -299,9 +301,10 @@ An order can be filled by several trades. About the trades:
   app asks Kraken by id, at most 20 in one request, for its trades that are not stored yet. They do
   not count as read for that time, so a `RECENT` still reads it. The app does not look at orders that
   were stored with another key: a `RECENT` reads their trades. The other modes do not need any of
-  this, as they read the trades from the start.
-- **Trades on margin are left out,** and only counted. Their orders are stored, and what they cost is
-  stored from the ledger (see below).
+  this: `ALL` reads the trades from the start, and after a `RECENT` the earlier ones have been read
+  already.
+- **Trades on margin in Kraken's list are left out,** and only counted. Their orders are stored, and what
+  they cost is stored from the ledger (see below).
 - **The coins have the app's own names:** `BTC` for Kraken's `XBT` and `XXBT`, `EUR` for `ZEUR`, `ETH`
   for `ETH2`. A coin in another wallet of Kraken, such as `ETH.F` or `MATIC04.S`, has the name of the
   coin. A name that the app does not know is stored as Kraken gives it.
@@ -338,8 +341,8 @@ also those of an earlier sync or of another key. The rows of one event share Kra
 | `staking`, `reward`, `dividend`, `credit`, and any airdrop | a transfer `REWARD` |
 | `transfer` to or from staking, an automatic allocation, a migration | a transfer `INTERNAL` |
 | `transfer` for the delisting of a coin | transfers `INTERNAL` if you got as much of the new coin as you had of the old, else one trade |
-| `margin`, `rollover`, `settled` | a transfer `OTHER` for each row, and no trade |
-| the conversion of small balances ("dust sweeping") | a transfer `OTHER` for each row, as the app has no prices to share the received amount between the coins |
+| `margin`, `rollover`, `settled` | a transfer `OTHER` for each row, also if it shares its reference id with a trade |
+| the conversion of small balances ("dust sweeping") | a transfer `OTHER` for each row. To share the received amount between the coins by their market value is not built yet |
 | any other | a transfer `OTHER` |
 
 - **A trade that is in both the trades and the ledger is stored once,** whichever comes first. The ledger
@@ -348,7 +351,9 @@ also those of an earlier sync or of another key. The rows of one event share Kra
 - **A trade that only the ledger has,** such as an instant buy, is stored as a purchase of the coin that you
   got, paid with the coin that you gave. Its price is worked out from the two amounts, before the fee. If
   it has fees in more than one coin, it is stored without a fee.
-- **A trade with one side missing waits** until a later sync brings the other. This is no error.
+- **A trade with one side missing waits** until a later sync brings the other. This is no error. If the
+  other side never comes, its rows stay in the ledger only.
+- **Rows of the type `trade` always follow the rule for a trade,** also those of a trade on margin.
 - **Rows that do not make one trade,** such as those with three coins, or with two forms of one coin, become
   a transfer each.
 - **A row whose coin has a name of more than 32 characters** stays in the ledger only. The server's log
@@ -434,9 +439,9 @@ unless the sync failed before the first part, while it loaded the exchange's lis
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
 - **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest.":** the
-  job was `RUNNING`, but had saved no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped
-  during the sync, the sync hung, or the database failed. `part` says what it was reading. The app
-  looks for such a job when you sync its key again, so the new sync starts at once, and when you ask
+  job was `RUNNING`, but for longer than `ORDER_SYNC_TIMEOUT` had saved neither a page nor a batch
+  of what it makes of the ledger, nor looked up a batch of missing trades. The API stopped during the
+  sync, the sync hung, or the database failed. `part` says what it was reading. The app looks for such a job when you sync its key again, so the new sync starts at once, and when you ask
   for its state. It also looks for all of them once, `ORDER_SYNC_TIMEOUT` after the API starts.
   `endedAt` is the time it was found. If the sync goes on after all, it saves nothing more. The
   command-line entry (`cli:start`) does not look for them.
@@ -585,7 +590,7 @@ $ pnpm --filter api run test:e2e:run
 
 The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
-**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer and sync job with its progress. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer, ledger row and sync job with its progress. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
 Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 

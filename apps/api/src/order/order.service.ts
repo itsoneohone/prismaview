@@ -47,6 +47,18 @@ import { syncMissingTrades, tradeSaver } from '@order/sync-trades';
 /** A failed fetch that is logged already, and that the user gets only a generic message for */
 class OrderFetchError extends Error {}
 
+/** The stack of an error without its text, which can quote the values that a query was to write */
+function stackWithoutText({ message, stack = '' }: Error): string {
+  const start = stack.indexOf(message);
+  return start < 0
+    ? ''
+    : stack
+        .slice(start + message.length)
+        .split('\n')
+        .filter((line) => /^\s+at /.test(line))
+        .join('\n');
+}
+
 @Injectable()
 export class OrderService {
   private logger = new Logger(OrderService.name);
@@ -491,15 +503,12 @@ export class OrderService {
     }
     const message = `The order sync failed: ${describeError(error).description}`;
     if (error instanceof Error && !(error instanceof BaseError)) {
-      // A mapper or database error: its text and stack are needed to find the fault
-      this.logger.error(
-        `The order sync failed: ${error.name}: ${error.message}`,
-        error.stack,
-      );
+      // A mapper or database error: where it arose is needed to find the fault
+      this.logger.error(message, stackWithoutText(error));
     } else {
       this.logger.error(message);
     }
-    // A new error, so that the text of this one goes no further than the log
+    // A new error, so that the text of this one goes nowhere
     throw new Error(message);
   }
 }
