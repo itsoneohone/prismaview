@@ -19,7 +19,7 @@ talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 How the code is put together, and the rules a change must respect, are in
 `.claude/docs/architecture.md` and `.claude/docs/conventions.md`. Open work is in
-[`ROADMAP.md`](ROADMAP.md).
+[`ROADMAP.md`](ROADMAP.md), with the longer designs in [`docs/roadmap/`](docs/roadmap).
 
 ## Tools
 
@@ -559,15 +559,9 @@ answer each of these with "No permission found":
   above, on BTC/USD), one BTC withdrawal, and one BTC transfer to and one from the main account.
   The amount is always 0, so nothing is bought, sold or moved, even if the key has the permission.
 
-Two things are **not yet confirmed**. Both wait for a test by hand with real keys (see
-[`ROADMAP.md`](ROADMAP.md)):
-
-- **That Bitstamp checks the permission before the request itself.** If it does not, it answers
-  with another error, and the app refuses the key even though it is correct. So if your key has
-  only User transactions on and is still refused, the key may not be at fault.
-- **That one withdrawal permission covers all coins.** Only a BTC withdrawal is tried. If
-  Bitstamp has a permission per coin, the check does not see the others, so make sure yourself
-  that all withdrawals are off.
+Only a BTC withdrawal is tried, as one switch on Bitstamp's page covers the withdrawals of all coins.
+This was confirmed with real keys in December 2026: a key with only the permission to read
+transactions was accepted, and one with the others on was refused, with each of them named.
 
 ## Fetching prices
 

@@ -73,9 +73,8 @@ export class BitstampExchange extends BaseExchange {
    * which needs no id, must never be used.
    *
    * Only the BTC withdrawal is tried, though ccxt lists 101 withdrawal calls, one per coin.
-   * This assumes that one permission ("Create crypto withdrawals" in guides by others) covers
-   * all coins. That is still to be confirmed by hand, with real keys (see ROADMAP.md). So is
-   * that Bitstamp looks at the permission before the request: if not, every key is refused.
+   * One switch in Bitstamp's form covers all coins, and Bitstamp looks at the permission before
+   * the request. Both were confirmed by hand with real keys, on 2026-12-24.
    */
   protected async checkKey(): Promise<KeyCheckResult> {
     const mustFail: KeyCheck['mustFail'] = [
