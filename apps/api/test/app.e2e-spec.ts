@@ -14,6 +14,7 @@ import { CreateOrderDtoStub, OrderStub, ccxtOrderStatic } from '@order/stubs';
 import { OrderDtoMappers } from '@order/dto';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
+import { krakenKeyInfo } from '@lib/exchange/stubs';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
@@ -278,10 +279,7 @@ describe('App e2e', () => {
     const denied = json({ error: ['EGeneral:Permission denied'] });
     const readOnlyKey: Record<string, Answer> = {
       ClosedOrders: json({ error: [], result: { closed: {}, count: 0 } }),
-      Balance: denied,
-      CancelOrder: denied,
-      Ledgers: denied,
-      WithdrawStatus: denied,
+      GetApiKeyInfo: json(krakenKeyInfo()),
     };
     const bitstampDenied = json(
       { status: 'error', reason: 'No permission found', code: 'API0003' },
@@ -419,7 +417,7 @@ describe('App e2e', () => {
       return { status: res.statusCode, body: res.body };
     };
 
-    describe.each(['ClosedOrders', 'CancelOrder'])('in %s', (endpoint) => {
+    describe.each(['ClosedOrders', 'GetApiKeyInfo'])('in %s', (endpoint) => {
       it.each(outages)('should answer 502 on %s', async (_name, answer) => {
         await expect(
           addKey(ExchangeNameEnum.KRAKEN, {
@@ -461,13 +459,31 @@ describe('App e2e', () => {
         'The provided API key cannot read your trades. Turn on this permission: "Query closed orders & trades". See "Exchange key permissions" in the README.',
       ],
       [
-        'an unexpected error of a must-fail call',
+        'an unexpected error instead of the list of permissions',
         ExchangeNameEnum.KRAKEN,
         {
           ...readOnlyKey,
-          Balance: json({ error: ['EGeneral:Something new'], text: ccxtText }),
+          GetApiKeyInfo: json({
+            error: ['EGeneral:Something new'],
+            text: ccxtText,
+          }),
         },
-        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds". See "Exchange key permissions" in the README.',
+        'The exchange did not accept the provided API key and secret. See "Exchange key permissions" in the README.',
+      ],
+      [
+        'a Kraken key with a refused and an odd permission',
+        ExchangeNameEnum.KRAKEN,
+        {
+          ...readOnlyKey,
+          GetApiKeyInfo: json(
+            krakenKeyInfo([
+              'query-closed-trades',
+              'query-funds',
+              `Odd ${ccxtText}`,
+            ]),
+          ),
+        },
+        'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Query Funds", "permissions that this app does not know". See "Exchange key permissions" in the README.',
       ],
       [
         'an unexpected error of Bitstamp',
@@ -507,13 +523,7 @@ describe('App e2e', () => {
     );
 
     describe('before a sync', () => {
-      const checkCalls = [
-        'ClosedOrders',
-        'Balance',
-        'CancelOrder',
-        'Ledgers',
-        'WithdrawStatus',
-      ];
+      const checkCalls = ['ClosedOrders', 'GetApiKeyInfo'];
       const order = { ...ccxtOrderStatic, id: `E2E-KEY-CHECK-${Date.now()}` };
       let userId: number;
       let accessKeyId: number;
@@ -585,8 +595,14 @@ describe('App e2e', () => {
         [
           'a key that was widened',
           {
-            Balance: json({ error: [], result: {} }),
-            CancelOrder: json({ error: ['EOrder:Unknown order'] }),
+            GetApiKeyInfo: json(
+              krakenKeyInfo([
+                'query-closed-trades',
+                'close-trades',
+                'modify-trades',
+                'query-funds',
+              ]),
+            ),
           },
           HttpStatus.FORBIDDEN,
           'turned off: "Query Funds", "Create & modify orders", "Cancel & close orders".',

@@ -14,17 +14,19 @@ import { CallNotAllowedError } from '@lib/exchange/shared/guarded-client';
 
 /**
  * What an exchange says about an API key. The app promises to use a key only to read the
- * user's trades, so only a key that can do that, and nothing else, is accepted.
+ * user's history (trades, deposits, withdrawals and rewards), and to refuse a key that can
+ * trade, withdraw or move funds. The class of each exchange says which permissions a key may have.
  *
  * The permission names are fixed texts from the exchange classes, in the exchange's own
- * words. No text of a ccxt error is ever part of a result.
+ * words. One exception: a name in Kraken's list that the app does not know, if it looks like the
+ * name of a permission. No text of a ccxt error is ever part of a result.
  */
 export type KeyCheckResult =
   | { status: 'accepted' }
   | { status: 'wrongKey' }
   // The key is real, but cannot read trades: `permission` has to be turned on
   | { status: 'cannotReadTrades'; permission: string }
-  // The key can do more than read trades: `permissions` have to be off
+  // The key can do more than the app allows: `permissions` have to be off
   | { status: 'tooBroad'; permissions: string[] }
   // The exchange could not be reached, so nothing is known about the key
   | { status: 'unreachable' }
@@ -166,6 +168,37 @@ export interface KeyCheck {
 const logger = new Logger('KeyCheck');
 
 /**
+ * Make the first call of a key check, which reads trades, and log it as check 1 of `total`.
+ *
+ * @returns The result of the whole key check if the call failed, or nothing if it went through
+ */
+export async function checkLiveness(
+  { call, permission }: KeyCheck['liveness'],
+  total: number,
+): Promise<KeyCheckResult | undefined> {
+  const outcome = await tryCall(call);
+  logCheck(
+    `Check 1 of ${total}: "${permission}" must be on`,
+    outcome,
+    outcome === 'success',
+  );
+  switch (outcome) {
+    case 'success':
+      return undefined;
+    case 'denied':
+      return { status: 'cannotReadTrades', permission };
+    case 'unreachable':
+      return { status: 'unreachable' };
+    case 'badRequest':
+      return { status: 'appError' };
+    // 'other' too: a wrong secret is not always an AuthenticationError. ccxt has no mapping
+    // for Kraken's "EAPI:Invalid signature", and throws a plain Error if it cannot decode it
+    default:
+      return { status: 'wrongKey' };
+  }
+}
+
+/**
  * Check a key with trial calls, for an exchange that cannot list what a key may do.
  *
  * The calls run one after another, never in parallel: exchanges want each request of a key
@@ -177,25 +210,9 @@ export async function runKeyCheck({
 }: KeyCheck): Promise<KeyCheckResult> {
   const total = 1 + mustFail.length;
   // If this one fails, the others prove nothing: a wrong key is refused everywhere
-  const livenessOutcome = await tryCall(liveness.call);
-  logCheck(
-    `Check 1 of ${total}: "${liveness.permission}" must be on`,
-    livenessOutcome,
-    livenessOutcome === 'success',
-  );
-  switch (livenessOutcome) {
-    case 'success':
-      break;
-    case 'denied':
-      return { status: 'cannotReadTrades', permission: liveness.permission };
-    case 'unreachable':
-      return { status: 'unreachable' };
-    case 'badRequest':
-      return { status: 'appError' };
-    // 'other' too: a wrong secret is not always an AuthenticationError. ccxt has no mapping
-    // for Kraken's "EAPI:Invalid signature", and throws a plain Error if it cannot decode it
-    default:
-      return { status: 'wrongKey' };
+  const failure = await checkLiveness(liveness, total);
+  if (failure) {
+    return failure;
   }
 
   // Every call is made, so that the user learns of all the permissions at once
@@ -244,8 +261,8 @@ export function logKeyCheckLine(rule: string, answer: string, passed: boolean) {
   logger.log(`${rule}: ${answer}, ${passed ? 'passed' : 'failed'}`);
 }
 
-/** Log one call of a trial-call key check (see `logKeyCheckLine`) */
-function logCheck(
+/** Log one call of a key check and how it ended (see `logKeyCheckLine`) */
+export function logCheck(
   rule: string,
   outcome: 'success' | KeyCheckErrorKind,
   passed: boolean,

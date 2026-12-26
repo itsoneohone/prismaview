@@ -415,7 +415,7 @@ export class OrderService {
     // client checks and fetches, so its nonces cover both. This check's calls count
     // toward the key's rate limit too, but the sync does not allow for them: it waits only
     // after Kraken refuses a call (see `KrakenPacer`).
-    this.logger.log('Checking the key, one call per check...');
+    this.logger.log('Checking the key...');
     assertKeyAccepted(await exchange.validateCredentials());
     this.logger.log('Key accepted');
 

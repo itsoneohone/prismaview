@@ -475,7 +475,7 @@ describe('KrakenExchange.syncOrders', () => {
     const MAXIMUM = 15;
     const DECAY = 0.33;
     const CALL = 2;
-    const KEY_CHECK = 7;
+    const KEY_CHECK = 3;
 
     // Pages of one order each, all but the last with a cursor
     const manyPages = (count: number) =>

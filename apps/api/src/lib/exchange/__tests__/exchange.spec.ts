@@ -7,7 +7,6 @@ import {
   AuthenticationError,
   Dictionary,
   ExchangeError,
-  InvalidOrder,
   MarketInterface,
   PermissionDenied,
   RequestTimeout,
@@ -17,6 +16,14 @@ import { BitstampExchange } from 'src/lib/exchange/bitstamp-exchange';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { ExchangeFactory } from 'src/lib/exchange/exchange.factory';
 import { KrakenExchange } from 'src/lib/exchange/kraken-exchange';
+import {
+  FakeAnswer,
+  fakeNetwork,
+  jsonAnswer,
+  krakenKeyInfo,
+  krakenKeyPrivateFields,
+  krakenOrdersPage,
+} from 'src/lib/exchange/stubs';
 
 // What Binance answers for a key that can only read. The fields are those of its docs:
 // developers.binance.com/docs/wallet/account/api-key-permission (read 2026-12-23)
@@ -150,22 +157,8 @@ describe('Exchanges', () => {
     let networkSpy: jest.SpyInstance;
     let spies: Record<CheckCall, jest.SpyInstance>;
 
-    type CheckCall =
-      | 'privatePostClosedOrders'
-      | 'privatePostBalance'
-      | 'privatePostCancelOrder'
-      | 'privatePostLedgers'
-      | 'privatePostWithdrawStatus';
+    type CheckCall = 'privatePostClosedOrders' | 'privatePostGetApiKeyInfo';
 
-    const mustFail: [CheckCall, string[]][] = [
-      ['privatePostBalance', ['Query Funds']],
-      [
-        'privatePostCancelOrder',
-        ['Create & modify orders', 'Cancel & close orders'],
-      ],
-      ['privatePostLedgers', ['Query ledger entries']],
-      ['privatePostWithdrawStatus', ['Withdraw']],
-    ];
     const denied = () =>
       new PermissionDenied('kraken {"error":["EGeneral:Permission denied"]}');
 
@@ -191,16 +184,9 @@ describe('Exchanges', () => {
         privatePostClosedOrders: stub(
           'privatePostClosedOrders',
         ).mockResolvedValue({ error: [], result: { closed: {}, count: 0 } }),
-        privatePostBalance:
-          stub('privatePostBalance').mockRejectedValue(denied()),
-        privatePostCancelOrder: stub(
-          'privatePostCancelOrder',
-        ).mockRejectedValue(denied()),
-        privatePostLedgers:
-          stub('privatePostLedgers').mockRejectedValue(denied()),
-        privatePostWithdrawStatus: stub(
-          'privatePostWithdrawStatus',
-        ).mockRejectedValue(denied()),
+        privatePostGetApiKeyInfo: stub(
+          'privatePostGetApiKeyInfo',
+        ).mockResolvedValue(krakenKeyInfo()),
       };
     });
 
@@ -213,9 +199,7 @@ describe('Exchanges', () => {
 
     const expectOnlyLiveness = () => {
       expect(spies.privatePostClosedOrders).toHaveBeenCalledTimes(1);
-      for (const [call] of mustFail) {
-        expect(spies[call]).not.toHaveBeenCalled();
-      }
+      expect(spies.privatePostGetApiKeyInfo).not.toHaveBeenCalled();
     };
 
     it('should refuse the key if the credentials are invalid', async () => {
@@ -280,71 +264,25 @@ describe('Exchanges', () => {
       expect(spies.privatePostClosedOrders.mock.calls).toEqual([[]]);
     });
 
-    it('should try to cancel only an id that cannot be an order or a user reference', async () => {
-      await krakenExchange.validateCredentials();
-
-      expect(spies.privatePostCancelOrder.mock.calls).toEqual([
-        [{ txid: 'OAAAAA-AAAAA-AAAAAA' }],
-      ]);
-      const [{ txid }] = spies.privatePostCancelOrder.mock.calls[0];
-      // The shape of a Kraken order id, with no digit in it
-      expect(txid).toMatch(/^[A-Z]{6}-[A-Z]{5}-[A-Z]{6}$/);
-    });
-
-    describe.each(mustFail)('when %s is not denied', (call, permissions) => {
-      const expectRefused = async () => {
-        await expect(krakenExchange.validateCredentials()).resolves.toEqual({
-          status: 'tooBroad',
-          permissions,
-        });
-        // The calls after it are made all the same
-        for (const [otherCall] of mustFail) {
-          expect(spies[otherCall]).toHaveBeenCalledTimes(1);
-        }
-      };
-
-      it('should refuse the key on success', async () => {
-        spies[call].mockResolvedValue({ error: [], result: {} });
-        await expectRefused();
-      });
-
-      it.each([
-        new InvalidOrder('kraken {"error":["EOrder:Unknown order"]}'),
-        new ExchangeError('kraken {"error":["EGeneral:Unknown"]}'),
-        new AuthenticationError('kraken {"error":["EAPI:Invalid key"]}'),
-        // Extends PermissionDenied, but is not "permission denied"
-        new AccountNotEnabled('kraken'),
-        new Error('PermissionDenied'),
-      ])('should refuse the key on %p', async (error) => {
-        spies[call].mockRejectedValue(error);
-        await expectRefused();
-      });
-
-      it('should not accept the key on a timeout, nor call the permission on', async () => {
-        spies[call].mockRejectedValue(new RequestTimeout('kraken timed out'));
+    // Not as a permission that is missing: the call before it has just read the trades. How
+    // each class of error ends is tested by its Kraken text below
+    it.each<[string, unknown, string]>([
+      ['"permission denied"', denied(), 'wrongKey'],
+      // Extends PermissionDenied, but is not "permission denied"
+      ['AccountNotEnabled', new AccountNotEnabled('kraken'), 'wrongKey'],
+      ['a plain Error', new Error('PermissionDenied'), 'wrongKey'],
+      ['a timeout', new RequestTimeout('kraken timed out'), 'unreachable'],
+    ])(
+      'should not accept the key when its permissions cannot be read: %s',
+      async (_name, error, status) => {
+        spies.privatePostGetApiKeyInfo.mockRejectedValue(error);
 
         await expect(krakenExchange.validateCredentials()).resolves.toEqual({
-          status: 'unreachable',
+          status,
         });
-      });
-    });
-
-    it('should name every permission to turn off, not only the first', async () => {
-      for (const [call] of mustFail) {
-        spies[call].mockResolvedValue({ error: [], result: {} });
-      }
-
-      await expect(krakenExchange.validateCredentials()).resolves.toEqual({
-        status: 'tooBroad',
-        permissions: [
-          'Query Funds',
-          'Create & modify orders',
-          'Cancel & close orders',
-          'Query ledger entries',
-          'Withdraw',
-        ],
-      });
-    });
+        expect(spies.privatePostGetApiKeyInfo).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('should not accept the key if Kraken cannot be reached', async () => {
       spies.privatePostClosedOrders.mockRejectedValue(
@@ -365,10 +303,11 @@ describe('Exchanges', () => {
     // Kraken's endpoint => the error it answers with (none: success)
     const readOnlyKey: Record<string, string | undefined> = {
       ClosedOrders: undefined,
-      Balance: permissionDenied,
-      CancelOrder: permissionDenied,
-      Ledgers: permissionDenied,
-      WithdrawStatus: permissionDenied,
+      GetApiKeyInfo: undefined,
+    };
+    const results: Record<string, object> = {
+      ClosedOrders: { error: [], result: { closed: {}, count: 0 } },
+      GetApiKeyInfo: krakenKeyInfo(),
     };
 
     const check = async (answers: Record<string, string | undefined>) => {
@@ -390,11 +329,7 @@ describe('Exchanges', () => {
           const error = answers[endpoint];
           return exchange.handleRestResponse(
             new Response(
-              JSON.stringify(
-                error
-                  ? { error: [error] }
-                  : { error: [], result: { closed: {}, count: 0 } },
-              ),
+              JSON.stringify(error ? { error: [error] } : results[endpoint]),
             ),
             url,
             method,
@@ -410,7 +345,7 @@ describe('Exchanges', () => {
       jest.restoreAllMocks();
     });
 
-    it('should accept a key that can only read trades, with these five calls', async () => {
+    it('should accept a key that can only read trades, with these two calls', async () => {
       await expect(check(readOnlyKey)).resolves.toEqual({
         result: { status: 'accepted' },
         endpoints: Object.keys(readOnlyKey),
@@ -449,27 +384,24 @@ describe('Exchanges', () => {
       );
     });
 
-    it('should log each call that must be denied but went through', async () => {
-      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
-
-      await check({ ...readOnlyKey, Ledgers: undefined });
-
-      expect(logSpy).toHaveBeenCalledWith(
-        'Check 4 of 5: "Query ledger entries" must be off: the call went through, failed',
-      );
-    });
-
     it('should log every check of an accepted key, in order', async () => {
       const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
 
       await check(readOnlyKey);
 
       expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
-        'Check 1 of 5: "Query closed orders & trades" must be on: the call went through, passed',
-        'Check 2 of 5: "Query Funds" must be off: the exchange denied the permission, passed',
-        'Check 3 of 5: "Create & modify orders", "Cancel & close orders" must be off: the exchange denied the permission, passed',
-        'Check 4 of 5: "Query ledger entries" must be off: the exchange denied the permission, passed',
-        'Check 5 of 5: "Withdraw" must be off: the exchange denied the permission, passed',
+        'Check 1 of 12: "Query closed orders & trades" must be on: the call went through, passed',
+        'Check 2 of 12: Kraken must list the permissions of the key: the call went through, passed',
+        'Check 3 of 12: "Query closed orders & trades" must be on: Kraken lists it, passed',
+        'Check 4 of 12: "Query Funds" must be off: Kraken does not list it, passed',
+        'Check 5 of 12: "Deposit" must be off: Kraken does not list it, passed',
+        'Check 6 of 12: "Withdraw" must be off: Kraken does not list it, passed',
+        'Check 7 of 12: "Earn" must be off: Kraken does not list it, passed',
+        'Check 8 of 12: "Create & modify orders" must be off: Kraken does not list it, passed',
+        'Check 9 of 12: "Cancel & close orders" must be off: Kraken does not list it, passed',
+        'Check 10 of 12: "Add withdrawal addresses" must be off: Kraken does not list it, passed',
+        'Check 11 of 12: "Update withdrawal addresses" must be off: Kraken does not list it, passed',
+        'Check 12 of 12: any permission that this app does not know must be off: Kraken lists none, passed',
       ]);
     });
 
@@ -516,26 +448,260 @@ describe('Exchanges', () => {
       );
     });
 
-    it('should let an outage win over a permission already found on', async () => {
+    // The classes of key-check.ts, as Binance's list call maps them
+    it.each([
+      ['EAPI:Invalid key', 'wrongKey', 'warn', 'AuthenticationError'],
+      ['EAPI:Invalid signature', 'wrongKey', 'warn', 'ExchangeError'],
+      ['EGeneral:Invalid arguments', 'appError', 'error', 'BadRequest'],
+      ['EService:Unavailable', 'unreachable', 'warn', 'ExchangeNotAvailable'],
+    ] as const)(
+      'should end the check, and log why, when the list is refused with "%s"',
+      async (error, status, level, errorClass) => {
+        const spy = jest.spyOn(Logger.prototype, level).mockReturnValue();
+
+        await expect(
+          check({ ...readOnlyKey, GetApiKeyInfo: error }),
+        ).resolves.toEqual({
+          result: { status },
+          endpoints: ['ClosedOrders', 'GetApiKeyInfo'],
+        });
+        expect(spy.mock.calls).toEqual([
+          [expect.stringContaining(`${errorClass} "${error}"`)],
+        ]);
+      },
+    );
+
+    it('should log a denied list, and not say that the key cannot read trades', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
       const { result } = await check({
         ...readOnlyKey,
-        Balance: undefined,
-        CancelOrder: 'EService:Unavailable',
+        GetApiKeyInfo: permissionDenied,
       });
 
-      expect(result).toEqual({ status: 'unreachable' });
+      expect(result).toEqual({ status: 'wrongKey' });
+      expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
+        'Check 1 of 12: "Query closed orders & trades" must be on: the call went through, passed',
+        'Check 2 of 12: Kraken must list the permissions of the key: the exchange denied the permission, failed',
+      ]);
+    });
+  });
+
+  // Only the request function is faked. The result goes through `assertKeyAccepted`, to test
+  // the HTTP answer that the user gets
+  describe('KrakenExchange key check on the list of permissions', () => {
+    const TRADES = 'query-closed-trades';
+    // Kraken's name => its words. Written out, as in the table of the roadmap
+    const refused: [string, string][] = [
+      ['query-funds', 'Query Funds'],
+      ['add-funds', 'Deposit'],
+      ['withdraw-funds', 'Withdraw'],
+      ['earn-funds', 'Earn'],
+      ['modify-trades', 'Create & modify orders'],
+      ['close-trades', 'Cancel & close orders'],
+      ['add-withdraw-address', 'Add withdrawal addresses'],
+      ['update-withdraw-address', 'Update withdrawal addresses'],
+    ];
+    const allowed = [
+      'query-ledger',
+      'query-open-trades',
+      'export-data',
+      'create-ws-token',
+    ];
+    const UNKNOWN = 'permissions that this app does not know';
+    let logSpies: jest.SpyInstance[];
+
+    beforeEach(() => {
+      logSpies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
+        (level) => jest.spyOn(Logger.prototype, level).mockReturnValue(),
+      );
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
     });
 
-    it('should refuse a key that may cancel, on "unknown order"', async () => {
-      const { result } = await check({
-        ...readOnlyKey,
-        CancelOrder: 'EOrder:Unknown order',
+    const check = async (keyInfo: FakeAnswer) => {
+      const client = new KrakenExchange({
+        userId: 1,
+        accessKeyId: 1,
+        exchange: ExchangeNameEnum.KRAKEN,
+        key: faker.string.alphanumeric({ length: 24 }),
+        secret: faker.string.alphanumeric({ length: 24 }),
       });
+      const requests = fakeNetwork(client.exchange, {
+        ClosedOrders: jsonAnswer(krakenOrdersPage({})),
+        GetApiKeyInfo: keyInfo,
+      });
+      const result = await client.validateCredentials();
+      let error: HttpException;
+      try {
+        assertKeyAccepted(result);
+      } catch (err) {
+        error = err;
+      }
+      const log = logSpies.flatMap((spy) => spy.mock.calls.flat()).join('\n');
+      const answer = JSON.stringify([result, error?.getResponse()]);
+      // Whatever the answer, nothing in it but the permissions is ever shown
+      for (const value of Object.values(krakenKeyPrivateFields).flat()) {
+        expect(answer).not.toContain(value);
+        expect(log).not.toContain(value);
+      }
+      expect(requests.map(({ endpoint }) => endpoint)).toEqual([
+        'ClosedOrders',
+        'GetApiKeyInfo',
+      ]);
+      return { result, error, answer, log };
+    };
+    const checkList = (permissions: unknown) =>
+      check(jsonAnswer(krakenKeyInfo(permissions)));
+
+    it('should accept a key that can only read closed orders and trades', async () => {
+      const { result } = await checkList([TRADES]);
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    it.each(allowed)('should accept a key that also has %s', async (name) => {
+      const { result } = await checkList([name, TRADES]);
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    it('should accept a key with every permission that may be on, some listed twice', async () => {
+      const { result } = await checkList([...allowed, TRADES, ...allowed]);
+
+      expect(result).toEqual({ status: 'accepted' });
+    });
+
+    it.each(refused)(
+      'should refuse a key with %s, and name it "%s"',
+      async (name, words) => {
+        const { result, error, log } = await checkList([TRADES, name]);
+
+        expect(result).toEqual({ status: 'tooBroad', permissions: [words] });
+        expect(error.getStatus()).toBe(403);
+        expect(error.message).toBe(
+          `The provided API key can do more than read your trades. Make sure these permissions are turned off: "${words}". See "Exchange key permissions" in the README.`,
+        );
+        expect(log).toContain(
+          `"${words}" must be off: Kraken lists it, failed`,
+        );
+        // Of the twelve checks, only that one fails
+        expect(log.match(/, failed$/gm)).toHaveLength(1);
+        expect(log.match(/, passed$/gm)).toHaveLength(11);
+      },
+    );
+
+    it.each([
+      ['with', [TRADES]],
+      ['without', []],
+    ])(
+      'should name every permission to turn off, once, %s query-closed-trades',
+      async (_name, trades) => {
+        const names = refused.map(([name]) => name);
+        const { result } = await checkList([
+          ...names,
+          'new-permission',
+          ...trades,
+          ...names,
+          'new-permission',
+        ]);
+
+        expect(result).toEqual({
+          status: 'tooBroad',
+          permissions: [...refused.map(([, words]) => words), 'new-permission'],
+        });
+      },
+    );
+
+    it.each([
+      ['an empty list', []],
+      ['a list without query-closed-trades', allowed],
+    ])('should ask to turn on the trades for %s', async (_name, list) => {
+      const { result, error, log } = await checkList(list);
 
       expect(result).toEqual({
-        status: 'tooBroad',
-        permissions: ['Create & modify orders', 'Cancel & close orders'],
+        status: 'cannotReadTrades',
+        permission: 'Query closed orders & trades',
       });
+      expect(error.getStatus()).toBe(403);
+      expect(log).toContain(
+        'Check 3 of 12: "Query closed orders & trades" must be on: Kraken does not list it, failed',
+      );
+    });
+
+    // The last ones are found on every plain object
+    it.each([
+      'trade-futures-2',
+      'new_permission',
+      'a'.repeat(40),
+      'constructor',
+      '__proto__',
+    ])('should refuse an unknown permission by its name: %s', async (name) => {
+      const { result, error, log } = await checkList([TRADES, name]);
+
+      expect(result).toEqual({ status: 'tooBroad', permissions: [name] });
+      expect(error.getStatus()).toBe(403);
+      expect(log).toContain(
+        `Check 12 of 12: any permission that this app does not know must be off: Kraken lists "${name}", failed`,
+      );
+    });
+
+    it.each([
+      ['spaces and capitals', 'Odd Text'],
+      ['more than 40 characters', 'odd'.repeat(20)],
+      ['a line break at the end', 'odd-text\n'],
+      ['markup', '<b>odd</b>'],
+      // Names are compared exactly
+      ['an allowed name in capitals', 'QUERY-LEDGER'],
+      ['an allowed name with a space', ' query-ledger'],
+      ['no text at all', ''],
+    ])(
+      'should refuse an unknown name with %s, without showing it',
+      async (_name, name) => {
+        const { result, error, answer, log } = await checkList([TRADES, name]);
+
+        expect(result).toEqual({ status: 'tooBroad', permissions: [UNKNOWN] });
+        expect(error.getStatus()).toBe(403);
+        expect(log).toContain(`Kraken lists "${UNKNOWN}", failed`);
+        if (name) {
+          expect(answer).not.toContain(name.trim());
+          expect(log).not.toContain(name.trim());
+        }
+      },
+    );
+
+    it('should name every one of many unknown permissions', async () => {
+      const names = Array.from({ length: 5000 }, (_, i) => `new-${i}`);
+      const { result, error, log } = await checkList([TRADES, ...names]);
+
+      const quoted = names.map((name) => `"${name}"`).join(', ');
+      expect(result).toEqual({ status: 'tooBroad', permissions: names });
+      expect(error.getStatus()).toBe(403);
+      expect(error.message).toContain(`turned off: ${quoted}.`);
+      expect(log).toContain(`Kraken lists ${quoted}, failed`);
+    });
+
+    it.each<[string, object]>([
+      ['no result', { error: [] }],
+      ['a result that is not an object', { error: [], result: 'x' }],
+      ['no permissions', { error: [], result: krakenKeyPrivateFields }],
+      ['null for a list', krakenKeyInfo(null)],
+      // Looks like a list to `length`, `includes` and the spread
+      ['a text for a list', krakenKeyInfo(TRADES)],
+      ['an object for a list', krakenKeyInfo({ [TRADES]: true })],
+      ['a number in the list', krakenKeyInfo([TRADES, 1])],
+      ['a null in the list', krakenKeyInfo([TRADES, null])],
+      ['a list in the list', krakenKeyInfo([[TRADES]])],
+    ])('should answer 502 to %s', async (_name, body) => {
+      const { result, error, log } = await check(jsonAnswer(body));
+
+      expect(result).toEqual({ status: 'unreachable' });
+      expect(error.getStatus()).toBe(502);
+      expect(log).toContain('A key check call failed: ExchangeNotAvailable');
+      expect(log).toContain(
+        'Check 2 of 12: Kraken must list the permissions of the key: no answer from the exchange, failed',
+      );
     });
   });
 
@@ -634,6 +800,30 @@ describe('Exchanges', () => {
       expect(result).toEqual({ status: 'accepted' });
       expect(error).toBeUndefined();
       expect(called).toEqual(['user_transactions', ...endpoints]);
+    });
+
+    it('should log every check of an accepted key, in order', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check(readOnlyKey);
+
+      expect(logSpy.mock.calls.map(([line]) => line)).toEqual([
+        'Check 1 of 14: "User transactions" must be on: the call went through, passed',
+        ...Object.values(bitstampMustFail).map(
+          (permission, index) =>
+            `Check ${index + 2} of 14: "${permission}" must be off: the exchange denied the permission, passed`,
+        ),
+      ]);
+    });
+
+    it('should log each call that must be denied but went through', async () => {
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+
+      await check({ ...readOnlyKey, 'open_orders/all': json([]) });
+
+      expect(logSpy).toHaveBeenCalledWith(
+        'Check 4 of 14: "Open orders" must be off: the call went through, failed',
+      );
     });
 
     it('should accept a key of a user who has transactions', async () => {
@@ -931,15 +1121,11 @@ describe('Exchanges', () => {
     const withCode = (code: string) =>
       Object.assign(new Error('secret text'), { code });
 
-    const krakenDenied = json({ error: ['EGeneral:Permission denied'] });
     // By exchange: a key that is accepted
     const accepted: Record<string, Record<string, Answer>> = {
       [ExchangeNameEnum.KRAKEN]: {
         ClosedOrders: json({ error: [], result: { closed: {}, count: 0 } }),
-        Balance: krakenDenied,
-        CancelOrder: krakenDenied,
-        Ledgers: krakenDenied,
-        WithdrawStatus: krakenDenied,
+        GetApiKeyInfo: json(krakenKeyInfo()),
       },
       [ExchangeNameEnum.BITSTAMP]: {
         user_transactions: json([]),
@@ -1089,10 +1275,10 @@ describe('Exchanges', () => {
       },
     );
 
-    it('should not call a Kraken permission on when the JSON is not from the API', async () => {
+    it('should not judge a Kraken key by JSON that is not from the API', async () => {
       const { result } = await check(ExchangeNameEnum.KRAKEN, {
         ...accepted[ExchangeNameEnum.KRAKEN],
-        Balance: json({ message: 'proxy' }),
+        GetApiKeyInfo: json({ message: 'proxy' }),
       });
 
       expect(result).toEqual({ status: 'unreachable' });

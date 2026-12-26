@@ -18,7 +18,7 @@ jest.mock('@/shared/utils/time', () => ({
 const MAXIMUM = 15;
 const DECAY = 0.33;
 
-// `ClosedOrders` is covered with the whole sync, in kraken-sync.spec.ts
+// The pacing of a whole sync is covered in kraken-sync.spec.ts
 describe('KrakenPacer', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -34,8 +34,8 @@ describe('KrakenPacer', () => {
 
   // Written out, so that a call paced at the cost of another one is seen
   it.each([
-    ['Ledgers', 2],
-    ['Balance', 1],
+    ['ClosedOrders', 2],
+    ['GetApiKeyInfo', 1],
   ] as const)(
     'should pace %s at its own cost of %i, only after a refusal',
     async (name, cost) => {

@@ -195,8 +195,10 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
 
 ## Exchange key permissions
 
-The app uses your exchange key only to read your trades. Make a key for this app alone, with
-only the permission named below turned on. A key that is found to do more is refused.
+The app uses your exchange key only to read your history: trades, deposits, withdrawals and
+rewards. Today it reads only your closed orders. A key that is found able to trade, withdraw or
+move funds is refused. Make a key for this app alone, with only the permissions named below
+turned on.
 
 Add the key with `POST /access-key`, giving `name`, `key`, `secret` and `exchange` (`KRAKEN`,
 `BINANCE` or `BITSTAMP`). The app checks the key at the exchange before saving it. It checks a
@@ -210,9 +212,9 @@ What the check can answer:
 - **403, the key was not accepted:** the key or the secret is wrong, or the exchange refused
   the key for another reason.
 - **403, the key cannot read your trades:** the message names the permission to turn on.
-- **403, the key can do more than read your trades:** the message names each permission to
-  turn off. For Kraken and Bitstamp, it also names a permission if the exchange gave an answer
-  that does not prove it is off.
+- **403, the key can do more than the app allows:** the message names each permission to
+  turn off. For Bitstamp, it also names a permission if the exchange gave an answer that does
+  not prove it is off.
 - **502, "Could not reach the exchange to check the key. Try again.":** the app got no
   answer that tells it anything about your key, for example because the exchange is down or
   busy. Try again later. If it keeps happening, check that no other program uses this key. Each
@@ -329,30 +331,45 @@ If a sync fails after the 202, its job is `FAILED` with one of these messages:
 
 Every request the app may make to an exchange is on a list in
 [`allowed-calls.ts`](apps/api/src/lib/exchange/allowed-calls.ts). Any other request is stopped
-before it is sent. Some requests on the list are there only for the check: the exchange must
-deny them, which proves that a permission is off. They are described below.
+before it is sent. Some requests on the list are there only for the check. They are described
+below.
 
 ### Kraken
 
-Turn on only **Query closed orders & trades**. Leave everything else off. The names here are
-those of Kraken's API docs.
+Turn on **Query closed orders & trades**: without it the key is refused. You may also turn on
+**Query ledger entries**. The order sync does not need it. Your deposits, withdrawals and rewards
+are in the ledger, and the app will need it for profit and loss, which is not built yet. Leave
+everything else off. The names here are those of Kraken's API docs.
 
-The check asks for your latest closed orders, which must work. Then it makes four requests that
-Kraken must deny:
-
-| Must be off | What the check asks for |
+| Permission | Rule |
 | --- | --- |
-| Query Funds | your balance |
-| Create & modify orders, Cancel & close orders | to cancel an order with an id that cannot exist, so nothing is cancelled |
-| Query ledger entries | your ledger |
-| Withdraw | the status of your withdrawals |
+| Query closed orders & trades | must be on |
+| Query ledger entries | may be on |
+| Query open orders & trades | may be on, but the app does not use it |
+| Export data | may be on, but the app does not use it |
+| WebSocket interface | may be on, but the app does not use it |
+| Query Funds | must be off |
+| Deposit | must be off |
+| Withdraw | must be off |
+| Earn | must be off |
+| Create & modify orders | must be off |
+| Cancel & close orders | must be off |
+| Add withdrawal addresses | must be off |
+| Update withdrawal addresses | must be off |
+| any other permission | must be off |
 
-Query ledger entries also allows the last request. So if it is on, the message names Withdraw
-too, even if that is off.
+The check makes two requests. The first asks for your latest closed orders, which must work. The
+second asks Kraken for the list of the permissions that the key has. It tries no order, withdrawal
+or transfer. Kraken's answer to the second also holds the key, its name, your IBAN and the IP
+addresses that may use the key: the app does not read, store, log or show them.
 
-The check does not test Kraken's other permissions, such as Deposit, Earn, Export data, Query
-open orders & trades and the WebSocket interface. It will not tell you if one is on, so make
-sure yourself that they are off.
+If Kraken lists a permission that the app does not know, the message gives the name from Kraken's
+list. "permissions that this app does not know" stands for a name that does not look like that of
+a permission.
+
+A key that you added earlier can be refused at its next sync, even if you have not changed it:
+the check did not test Deposit, Earn and the two permissions for withdrawal addresses before. The
+message names what to turn off.
 
 We also advise you to restrict the key to the IP address of the server that runs the app, as
 Kraken's key guide recommends. A stolen key is then of no use from another address. The app does

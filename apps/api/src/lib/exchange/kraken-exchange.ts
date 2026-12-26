@@ -7,23 +7,113 @@ import {
   Order,
 } from 'ccxt';
 import { defer, Observable } from 'rxjs';
-import {
-  KRAKEN_CALLS,
-  KRAKEN_IMPOSSIBLE_ORDER_ID,
-} from 'src/lib/exchange/allowed-calls';
+import { KRAKEN_CALLS } from 'src/lib/exchange/allowed-calls';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
 import { BaseExchange, UnreadableOrder } from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
 import {
+  checkLiveness,
   describeError,
   KeyCheckResult,
-  runKeyCheck,
+  logCheck,
+  logKeyCheckLine,
+  tryCall,
   withExchangeAnswer,
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
 import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
+
+/**
+ * The permissions of a Kraken key: the name in the list of `GetApiKeyInfo`, and Kraken's own
+ * words for it. The key must have this one.
+ */
+const TRADES_PERMISSION = {
+  name: 'query-closed-trades',
+  words: 'Query closed orders & trades',
+} as const;
+
+/** These only read, so the key may have them. Any name but these and the one above refuses it */
+const MAY_BE_ON: ReadonlySet<string> = new Set([
+  'query-ledger', // Query ledger entries
+  'query-open-trades', // Query open orders & trades
+  'export-data', // Export data
+  'create-ws-token', // WebSocket interface
+]);
+
+/**
+ * The known permissions that refuse the key, with Kraken's words for the answer and the log. This
+ * list only gives the words: a name that is missing here refuses the key all the same.
+ */
+const MUST_BE_OFF: ReadonlyMap<string, string> = new Map([
+  ['query-funds', 'Query Funds'],
+  ['add-funds', 'Deposit'],
+  ['withdraw-funds', 'Withdraw'],
+  ['earn-funds', 'Earn'],
+  ['modify-trades', 'Create & modify orders'],
+  ['close-trades', 'Cancel & close orders'],
+  ['add-withdraw-address', 'Add withdrawal addresses'],
+  ['update-withdraw-address', 'Update withdrawal addresses'],
+]);
+
+/**
+ * An unknown name is shown to the user and in the log only if it looks like the name of a
+ * permission. `OTHER_PERMISSIONS` stands for any that do not, as an odd answer could hold
+ * anything, such as the key itself.
+ */
+const PLAIN_NAME = /^[a-z0-9_-]{1,40}$/;
+const OTHER_PERMISSIONS = 'permissions that this app does not know';
+
+// The two calls, the permission that must be on, those that must be off, and any other name
+const CHECKS = 2 + 1 + MUST_BE_OFF.size + 1;
+
+/** Say whether a key with exactly these permissions is accepted, and log each check of them */
+const judgePermissions = (permissions: ReadonlySet<string>): KeyCheckResult => {
+  const known = [...MUST_BE_OFF].filter(([name]) => permissions.has(name));
+  const unknown = [...permissions].filter(
+    (name) =>
+      name !== TRADES_PERMISSION.name &&
+      !MAY_BE_ON.has(name) &&
+      !MUST_BE_OFF.has(name),
+  );
+  const shown = unknown.filter((name) => PLAIN_NAME.test(name));
+  if (shown.length < unknown.length) {
+    shown.push(OTHER_PERMISSIONS);
+  }
+  const canReadTrades = permissions.has(TRADES_PERMISSION.name);
+
+  const answer = (isListed: boolean) =>
+    isListed ? 'Kraken lists it' : 'Kraken does not list it';
+  logKeyCheckLine(
+    `Check 3 of ${CHECKS}: "${TRADES_PERMISSION.words}" must be on`,
+    answer(canReadTrades),
+    canReadTrades,
+  );
+  [...MUST_BE_OFF].forEach(([name, words], index) => {
+    const isListed = permissions.has(name);
+    logKeyCheckLine(
+      `Check ${index + 4} of ${CHECKS}: "${words}" must be off`,
+      answer(isListed),
+      !isListed,
+    );
+  });
+  logKeyCheckLine(
+    `Check ${CHECKS} of ${CHECKS}: any permission that this app does not know must be off`,
+    shown.length > 0
+      ? `Kraken lists ${shown.map((name) => `"${name}"`).join(', ')}`
+      : 'Kraken lists none',
+    shown.length === 0,
+  );
+
+  const mustBeTurnedOff = [...known.map(([, words]) => words), ...shown];
+  if (mustBeTurnedOff.length > 0) {
+    return { status: 'tooBroad', permissions: mustBeTurnedOff };
+  }
+  return canReadTrades
+    ? { status: 'accepted' }
+    : { status: 'cannotReadTrades', permission: TRADES_PERMISSION.words };
+};
 
 /** The period of a sync, as `ClosedOrders` takes it */
 interface ClosedOrdersWindow {
@@ -105,7 +195,7 @@ export class KrakenExchange extends BaseExchange {
   declare public readonly rateLimit: number;
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
-  public readonly tradesPermission = 'Query closed orders & trades';
+  public readonly tradesPermission = TRADES_PERMISSION.words;
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.KRAKEN;
@@ -126,21 +216,17 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Check that the key can read trades and do nothing else (see `runKeyCheck`).
+   * Check that the key can read trades, and that every permission it has is one of
+   * `TRADES_PERMISSION` and `MAY_BE_ON`. Two calls, neither of which can change anything:
+   * - `ClosedOrders` proves that the key works and can read trades. If it fails, there is no
+   *   second call;
+   * - `GetApiKeyInfo`, which needs no permission, lists the names of the permissions that are on.
    *
-   * Permission names are Kraken's. What each endpoint needs is in its docs, under "API Key
-   * Permissions Required". These are ccxt's raw calls: the unified ones load the markets first.
-   *
-   * None of these calls can change anything on the account. The cancel call is safe because:
-   * - it sends one fixed id that is not an order (see `KRAKEN_IMPOSSIBLE_ORDER_ID`), so a key
-   *   that may cancel gets "unknown order" and nothing is cancelled;
-   * - the id is not a number. Kraken reads a number as a user reference and cancels every
-   *   order that carries it, so never send one here;
-   * - `CancelAll` and `CancelAllOrdersAfter`, which need no id, must never be used.
+   * These are ccxt's raw calls: the unified ones load the markets first.
    */
   protected async checkKey(): Promise<KeyCheckResult> {
-    return runKeyCheck({
-      liveness: {
+    const failure = await checkLiveness(
+      {
         call: async () => {
           // No window: Kraken answers "EGeneral:Invalid arguments" to one in 2010, before it
           // existed (seen with a real key, December 2026). Without one it sends the latest 50
@@ -151,39 +237,56 @@ export class KrakenExchange extends BaseExchange {
         },
         permission: this.tradesPermission,
       },
-      mustFail: [
-        {
-          call: async () =>
-            this.throwIfRefused(await this.exchange.privatePostBalance()),
-          permissions: ['Query Funds'],
-        },
-        {
-          // Either permission is enough for this call, so both have to be off
-          call: async () =>
-            this.throwIfRefused(
-              await this.exchange.privatePostCancelOrder({
-                txid: KRAKEN_IMPOSSIBLE_ORDER_ID,
-              }),
-            ),
-          permissions: ['Create & modify orders', 'Cancel & close orders'],
-        },
-        {
-          call: async () =>
-            this.throwIfRefused(await this.exchange.privatePostLedgers()),
-          permissions: ['Query ledger entries'],
-        },
-        {
-          // "Query ledger entries" lets this call through as well. If that one is on, this
-          // call cannot tell whether Withdraw is, so the answer asks for both to be off.
-          // `WithdrawInfo` and `WithdrawMethods` are no use: they also need Query Funds.
-          call: async () =>
-            this.throwIfRefused(
-              await this.exchange.privatePostWithdrawStatus(),
-            ),
-          permissions: ['Withdraw'],
-        },
-      ],
+      CHECKS,
+    );
+    if (failure) {
+      return failure;
+    }
+
+    let permissions = new Set<string>();
+    const outcome = await tryCall(async () => {
+      permissions = this.permissionsOf(
+        await this.exchange.privatePostGetApiKeyInfo(),
+      );
     });
+    // Also the only trace of a denied call, which `tryCall` does not log
+    logCheck(
+      `Check 2 of ${CHECKS}: Kraken must list the permissions of the key`,
+      outcome,
+      outcome === 'success',
+    );
+    switch (outcome) {
+      case 'success':
+        return judgePermissions(permissions);
+      case 'unreachable':
+        return { status: 'unreachable' };
+      case 'badRequest':
+        return { status: 'appError' };
+      // 'denied' too. It does not say that the key cannot read trades: it has just read them
+      default:
+        return { status: 'wrongKey' };
+    }
+  }
+
+  /**
+   * Give the names of the permissions that are on, from an answer to `GetApiKeyInfo`. An empty
+   * list is a real answer: a key with no permission.
+   *
+   * Nothing else in the answer may be read: it also holds the key, its name, the account's IBAN
+   * and the IP allow-list.
+   */
+  private permissionsOf(response: {
+    error?: unknown;
+    result?: any;
+  }): Set<string> {
+    const permissions: unknown = this.resultOf(response).permissions;
+    if (
+      !Array.isArray(permissions) ||
+      !permissions.every((name) => typeof name === 'string')
+    ) {
+      throw new ExchangeNotAvailable('The answer holds no list of permissions');
+    }
+    return new Set(permissions);
   }
 
   /**

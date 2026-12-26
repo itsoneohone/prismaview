@@ -1,6 +1,6 @@
 /**
  * Utility, not part of the app: show the permission list Kraken gives for a stored key
- * (GetApiKeyInfo), to check it before the app's key check is built on it.
+ * (GetApiKeyInfo), which the app's key check reads.
  *
  * Run from apps/api, with the API server stopped (it shares the key's nonces):
  *

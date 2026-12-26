@@ -2,23 +2,15 @@ import { AllowedCall } from '@lib/exchange/shared/guarded-client';
 
 /*
  * Every request that the app may make to an exchange, one list per exchange class. The app
- * promises its users that it uses their key only to read their trades, and `guardClient`
- * refuses everything that is not here. So never add a request that can place or cancel an
- * order or move funds, and none that the app does not make yet.
+ * promises its users that it uses their key only to read their history (trades, deposits,
+ * withdrawals and rewards), and `guardClient` refuses everything that is not here. So never add a
+ * request that can place or cancel an order or move funds, and none that the app does not make
+ * yet.
  *
  * An entry is one request, not a method of ccxt: a unified method such as `loadMarkets` or
- * `fetchClosedOrders` makes one or more of them. The values below are shared with the key
- * checks, which must send exactly what is pinned here.
+ * `fetchClosedOrders` makes one or more of them. The values below are shared with Bitstamp's
+ * key check, which must send exactly what is pinned here.
  */
-
-/**
- * Sent to Kraken's `CancelOrder` by the key check. It has the exact shape of a Kraken order id
- * ("O", then 5, 5 and 6 capital letters or digits), so that Kraken gets as far as checking the
- * key's permission. An id of another shape gets "EOrder:Invalid order" even from a key that may
- * not cancel (seen with a real key, December 2026). Kraken's ids are random, so none is all "A".
- * Letters and dashes only: never change it to a number (see `KrakenExchange.checkKey`).
- */
-export const KRAKEN_IMPOSSIBLE_ORDER_ID = 'OAAAAA-AAAAA-AAAAAA';
 
 /**
  * Sent to Bitstamp's `cancel_order/` by the key check. Bitstamp's order ids are large positive
@@ -51,16 +43,8 @@ export const KRAKEN_CALLS: readonly AllowedCall[] = [
   { method: 'GET', api: 'public', path: 'OHLC' },
   // The order sync, and the key check
   { method: 'POST', api: 'private', path: 'ClosedOrders' },
-  // The key check only: each of these must be denied
-  { method: 'POST', api: 'private', path: 'Balance' },
-  {
-    method: 'POST',
-    api: 'private',
-    path: 'CancelOrder',
-    params: { txid: KRAKEN_IMPOSSIBLE_ORDER_ID },
-  },
-  { method: 'POST', api: 'private', path: 'Ledgers' },
-  { method: 'POST', api: 'private', path: 'WithdrawStatus' },
+  // The key check only: it lists the permissions of the key
+  { method: 'POST', api: 'private', path: 'GetApiKeyInfo' },
 ];
 
 export const BINANCE_CALLS: readonly AllowedCall[] = [

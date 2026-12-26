@@ -45,6 +45,7 @@ import {
   fakeNetwork,
   jsonAnswer,
   krakenAccount,
+  krakenKeyInfo,
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
@@ -471,11 +472,13 @@ describe('OrderService', () => {
           account = {},
           dates = [],
           pageSize,
+          permissions,
         }: {
           stored?: StoredOrder[];
           account?: Record<string, [string, string]>;
           dates?: string[];
           pageSize?: number;
+          permissions?: string[];
         },
       ) => {
         store(stored);
@@ -486,13 +489,9 @@ describe('OrderService', () => {
           key: 'the-exchange-key',
           secret,
         });
-        const denied = jsonAnswer({ error: ['EGeneral:Permission denied'] });
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
-          Balance: denied,
-          CancelOrder: denied,
-          Ledgers: denied,
-          WithdrawStatus: denied,
+          GetApiKeyInfo: jsonAnswer(krakenKeyInfo(permissions)),
           ClosedOrders: krakenAccount(
             Object.fromEntries(
               Object.entries(account).map(([id, [opened, closed]]) => [
@@ -530,6 +529,21 @@ describe('OrderService', () => {
           })),
         };
       };
+
+      it.each([
+        ['without', ['query-closed-trades']],
+        ['with', ['query-closed-trades', 'query-ledger']],
+      ])(
+        'should sync the orders of a key %s "Query ledger entries"',
+        async (_name, permissions) => {
+          const { saved } = await sync(SyncMode.ALL, {
+            account: { A: ['2024-01-10T00:00:00Z', '2024-01-11T00:00:00Z'] },
+            permissions,
+          });
+
+          expect(saved).toEqual(['A']);
+        },
+      );
 
       const range = ['2024-01-15T00:00:00.000Z', '2024-01-20T00:00:00.000Z'];
       const rangeSent = { start: '1705276799', end: '1705708800' };
@@ -807,7 +821,7 @@ describe('OrderService', () => {
           expect.stringMatching(
             /^\[START\] Sync user's "#\d+" orders from "KRAKEN", RANGE: 2026-11-01T00:00:00\.000Z to 2026-12-01T\d\d:\d\d:\d\d\.\d{3}Z$/,
           ),
-          'Checking the key, one call per check...',
+          'Checking the key...',
           '(key check)',
           'Key accepted',
         ]);
@@ -936,10 +950,7 @@ describe('OrderService', () => {
         });
         const requests = fakeNetwork(client.exchange, {
           ...krakenMarketAnswers,
-          Balance: denied,
-          CancelOrder: denied,
-          Ledgers: denied,
-          WithdrawStatus: denied,
+          GetApiKeyInfo: jsonAnswer(krakenKeyInfo()),
           // The first one is for the key check
           ClosedOrders: [jsonAnswer(krakenOrdersPage({})), ...pages],
           ...others,
@@ -988,6 +999,7 @@ describe('OrderService', () => {
           log,
           pageRequests:
             requests.filter((r) => r.endpoint === 'ClosedOrders').length - 1,
+          endpoints: requests.map(({ endpoint }) => endpoint),
         };
       };
 
@@ -1185,6 +1197,41 @@ describe('OrderService', () => {
             ),
           );
           expect(pageRequests).toBe(1 + attempts);
+          expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each<[string, FakeAnswer, unknown[]]>([
+        [
+          'a key that was widened',
+          jsonAnswer(
+            krakenKeyInfo(['query-closed-trades', 'earn-funds', 'add-funds']),
+          ),
+          [
+            403,
+            {
+              statusCode: 403,
+              error: 'Forbidden',
+              message:
+                'The provided API key can do more than read your trades. Make sure these permissions are turned off: "Deposit", "Earn". See "Exchange key permissions" in the README.',
+            },
+          ],
+        ],
+        [
+          'a key whose permissions Kraken does not list',
+          jsonAnswer({ error: [], result: {} }),
+          unreachable,
+        ],
+      ])(
+        'should refuse %s before the sync, and fetch and save nothing',
+        async (_name, keyInfo, expected) => {
+          const { answer, endpoints } = await sync([page()], {
+            GetApiKeyInfo: keyInfo,
+          });
+
+          expect(answer).toEqual(expected);
+          // The two calls of the key check, and none of the sync
+          expect(endpoints).toEqual(['ClosedOrders', 'GetApiKeyInfo']);
           expect(prisma.order.createManyAndReturn).not.toHaveBeenCalled();
         },
       );

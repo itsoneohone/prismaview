@@ -125,13 +125,14 @@ Found by reading the code, not by running it. Most important first.
       keep `--experimental-vm-modules`: Jest loads the ES-module NestJS 12 packages through
       require(esm), which needs `vm.SourceTextModule` and so needs the flag.
 
-### Exchange keys: we read trades and nothing else (December 2026)
+### Exchange keys: we read the user's history and nothing else (December 2026)
 
-The promise to users: the app uses their exchange key only to read their trades. The code
-keeps it: each exchange has a list of the requests the app may make, and a key that is found to
-do more is refused when it is added, and again before each order sync (Kraken only today). The
-Kraken and Bitstamp checks still have to be tried with real keys (see Check), and the Bitstamp
-item stays open until then. `README.md` tells users which permissions to turn on.
+The promise to users: the app uses their exchange key only to read their history (trades,
+deposits, withdrawals and rewards), and refuses a key that can trade, withdraw or move funds. Until
+December 2026 it was to read their trades only, which is what the items below say. The code
+keeps the promise: each exchange has a list of the requests the app may make, and a key that is
+found to do more is refused when it is added, and again before each order sync (Kraken only
+today). The Bitstamp item is still open. `README.md` tells users which permissions to turn on.
 Kraken's permissions below are as its API docs name them (docs.kraken.com, each endpoint's
 "API Key Permissions Required" line, read 2026-12-23). Most important first.
 
@@ -159,6 +160,9 @@ Kraken's permissions below are as its API docs name them (docs.kraken.com, each 
       - no code calls `AddOrder`, `Withdraw` or `WithdrawCancel`.
 
       Now all four calls run on every new key, and the 403 names each permission to turn off.
+      Since then, Kraken's own list of the key's permissions has replaced the four calls, and
+      "Query ledger entries" may be on: see "Kraken key check from the key's own list of
+      permissions" under Build.
 - [x] **Kraken: check the key works with closed orders, not the WebSocket token.**
       `GetWebSocketsToken` needs its own permission ("WebSocket interface - On"), which the
       app uses for nothing else, and it says nothing about what else the key can do.
@@ -499,6 +503,9 @@ its docs give it (see Check); none of this was run against Kraken.
       Balance and WithdrawStatus went through, and CancelOrder got "EOrder:Invalid order". With
       "Query ledger entries" on, Ledgers goes through and the answer names it and Withdraw. The
       log now names Kraken's answer for every call that is not denied.
+
+      The check tried here has been replaced since: see "Kraken key check from the key's own list
+      of permissions" under Build.
 - [x] **Try the Bitstamp key checks with two real keys** (by hand, not in CI). One with only
       User transactions on, which must be accepted; one with orders, withdrawals and transfers
       on, which must be refused, naming them. This confirms that the calls with amount 0 come
@@ -765,7 +772,7 @@ second to merge is brought up to date with the first and its tests are run again
       - the data model in `.claude/docs/architecture.md` is updated.
 
       Done 2026-12-25: tried on a database with 29 orders and 24 prices, all kept unchanged.
-- [ ] **Kraken key check from the key's own list of permissions.** Profit and loss needs the ledger
+- [x] **Kraken key check from the key's own list of permissions.** Profit and loss needs the ledger
       (deposits, withdrawals and rewards), but today's check refuses a key with "Query ledger
       entries". It also tests only some permissions, by making calls that Kraken must deny. Kraken's
       `GetApiKeyInfo` needs no permission and lists the names of those that are on. Tried with a real
@@ -811,6 +818,8 @@ second to merge is brought up to date with the first and its tests are run again
         refused at its next sync, because Deposit, Earn and the withdrawal addresses were not tested
         before. This file's "Ideas" and "Exchange keys" are brought in line.
 
+      Now the check reads that list after the closed orders, and refuses any name not allowed.
+
 ### Other exchanges and the interface
 
 - [ ] **Binance order sync.** `BinanceExchange.syncOrders` throws "Implementation missing".
@@ -841,8 +850,9 @@ second to merge is brought up to date with the first and its tests are run again
       The plan must cover these, found while building the key checks and the Kraken sync:
       - **Adding a key is slow.** Before a key is stored, the API makes test calls to the
         exchange. Worked out from the code, not timed: Binance about 1 second, Kraken about
-        13 to 15 seconds, Bitstamp about 22 to 25 seconds. If the exchange answers slowly, it
-        can take up to 1 minute for Kraken and 2.5 minutes for Bitstamp. The screen must show
+        4 seconds (two calls, with 3 seconds between them), Bitstamp about 22 to 25 seconds. If
+        the exchange answers slowly, it can take up to about 23 seconds for Kraken (10 for each
+        call) and 2.5 minutes for Bitstamp. The screen must show
         that the check is running, say it can take up to half a minute, and stop a second
         click.
       - **A sync is slower still.** The same key check runs before every sync, inside the
@@ -871,8 +881,4 @@ second to merge is brought up to date with the first and its tests are run again
 
 ## Ideas
 
-- **Kraken's other permissions** (Deposit, Earn, Export data, Query open orders & trades):
-  decide whether a key with them should be refused too. None lets anyone trade or withdraw.
-- **Kraken's withdrawal calls are deprecated.** `WithdrawStatus` "will remain active but will
-  no longer receive updates"; Kraken points to its Funding (Beta) API. Move the check when
-  that API is out of beta.
+None at the moment.
