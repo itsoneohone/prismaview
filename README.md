@@ -57,7 +57,7 @@ With the pg driver adapter, `sslmode=require` in `DATABASE_URL` now verifies the
 `apps/api` installs two TypeScript packages side by side:
 
 - **TypeScript 7** (`typescript7` in `apps/api/package.json`, an alias of `typescript@7`) does the type check. It provides the `tsc` command, so `pnpm --filter api run types:check` (and CI, which calls that script) runs TypeScript 7; `pnpm --filter api exec tsc -v` prints its version.
-- **TypeScript 6** (`typescript` in `apps/api/package.json`, an alias of Microsoft's `@typescript/typescript6`, which re-exports the TypeScript 6 compiler API) is what the tools load: typescript-eslint, ts-jest, the Nest CLI (`nest build`, `nest start`), ts-loader and ts-node all `require("typescript")`. Its own command is `tsc6`.
+- **TypeScript 6** (`typescript` in `apps/api/package.json`, an alias of Microsoft's `@typescript/typescript6`, which re-exports the TypeScript 6 compiler API) is what the tools load: typescript-eslint, ts-jest, the Nest CLI (`nest build`, `nest start`) and ts-node all `require("typescript")`. Its own command is `tsc6`.
 
 Why: TypeScript 7.0 ships the `tsc` executable only, without the JavaScript compiler API those tools call. typescript-eslint supports TypeScript up to 6.0 only (its TypeScript 7 backend is experimental and needs 7.1 prereleases), ts-jest refuses TypeScript 7 and documents this side-by-side setup as the supported one, and the Nest CLI asks for TypeScript 6 until the API returns. The TypeScript 7 alias is deliberately not named `@typescript/native`: typescript-eslint declares an optional peer under that name that only 7.1 prereleases satisfy, so that name would print a peer warning on install. When the tools support TypeScript 7, drop the aliases and install `typescript@7` directly.
 
