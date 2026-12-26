@@ -230,6 +230,7 @@ describe('Exchanges', () => {
     it('should accept a key that can only read trades', async () => {
       await expect(krakenExchange.validateCredentials()).resolves.toEqual({
         status: 'accepted',
+        missingLedgerPermission: 'Query ledger entries',
       });
       for (const spy of Object.values(spies)) {
         expect(spy).toHaveBeenCalledTimes(1);
@@ -243,6 +244,7 @@ describe('Exchanges', () => {
 
       await expect(krakenExchange.validateCredentials()).resolves.toEqual({
         status: 'accepted',
+        missingLedgerPermission: 'Query ledger entries',
       });
       expect(tokenSpy).not.toHaveBeenCalled();
     });
@@ -347,7 +349,10 @@ describe('Exchanges', () => {
 
     it('should accept a key that can only read trades, with these two calls', async () => {
       await expect(check(readOnlyKey)).resolves.toEqual({
-        result: { status: 'accepted' },
+        result: {
+          status: 'accepted',
+          missingLedgerPermission: 'Query ledger entries',
+        },
         endpoints: Object.keys(readOnlyKey),
       });
     });
@@ -558,13 +563,22 @@ describe('Exchanges', () => {
     it('should accept a key that can only read closed orders and trades', async () => {
       const { result } = await checkList([TRADES]);
 
-      expect(result).toEqual({ status: 'accepted' });
+      expect(result).toEqual({
+        status: 'accepted',
+        missingLedgerPermission: 'Query ledger entries',
+      });
     });
 
     it.each(allowed)('should accept a key that also has %s', async (name) => {
       const { result } = await checkList([name, TRADES]);
 
-      expect(result).toEqual({ status: 'accepted' });
+      // What the sync needs to know, so that it does not ask for the list again
+      expect(result).toEqual({
+        status: 'accepted',
+        ...(name !== 'query-ledger' && {
+          missingLedgerPermission: 'Query ledger entries',
+        }),
+      });
     });
 
     it('should accept a key with every permission that may be on, some listed twice', async () => {
@@ -1188,7 +1202,13 @@ describe('Exchanges', () => {
       async (exchange: ExchangeNameEnum) => {
         const { result, requested } = await check(exchange, accepted[exchange]);
 
-        expect(result).toEqual({ status: 'accepted' });
+        expect(result).toEqual({
+          status: 'accepted',
+          // Of Kraken only: the ledger of the others is not read
+          ...(exchange === ExchangeNameEnum.KRAKEN && {
+            missingLedgerPermission: 'Query ledger entries',
+          }),
+        });
         expect(requested).toEqual(Object.keys(accepted[exchange]));
       },
     );

@@ -19,7 +19,6 @@ import {
   PermissionDenied,
   RateLimitExceeded,
 } from 'ccxt';
-import { defer } from 'rxjs';
 import { AccessKey, ExchangeNameEnum } from '@/generated/prisma/client';
 import { ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/secret-cipher';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
@@ -27,18 +26,19 @@ import { TEST_ACCESS_KEY_ENCRYPTION_KEY } from '@access-key/stubs';
 import { SyncMode } from '@lib/exchange/exchange.base';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { KeyCheckResult } from '@lib/exchange/shared/key-check';
+import { orderRows, syncSession } from '@lib/exchange/stubs';
 import { CryptoExchange } from '@lib/exchange/types';
 import { OrderController } from '@order/order.controller';
 import { OrderService } from '@order/order.service';
 import { OrderSyncJobService } from '@order/order-sync-job.service';
 import { ccxtOrderStatic, userId } from '@order/stubs';
-import { PrismaService } from '@prismaModule/prisma.service';
+import { duplicateRow, syncTables } from '@order/stubs/sync-tables';
 
 const EXCHANGE_TEXT = 'text-of-the-exchange';
 const SECRET = 'the-exchange-secret';
 const LIMIT_SECONDS = 90;
 const DEAD_JOB_MESSAGE =
-  'This sync did not finish, and saved no orders. Start it again.';
+  'This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was to bring back orders you deleted, run it again in the same mode instead.';
 
 const cipher = new SecretCipherService({
   get: (name: string) =>
@@ -46,66 +46,6 @@ const cipher = new SecretCipherService({
       ? TEST_ACCESS_KEY_ENCRYPTION_KEY
       : undefined,
 } as unknown as ConfigService);
-
-const duplicate = () =>
-  new PrismaClientKnownRequestError('a duplicate row', {
-    code: 'P2002',
-    clientVersion: '0',
-  });
-
-/** The job table in memory, with the unique index of the migration and Prisma's `updatedAt` */
-function fakeJobTable() {
-  let lastId = 0;
-  const rows: Record<string, any>[] = [];
-  const find = (where: object) =>
-    rows.filter((row) =>
-      Object.entries(where).every(([column, value]) =>
-        value?.lt instanceof Date
-          ? row[column] < value.lt
-          : row[column] === value,
-      ),
-    );
-  return {
-    rows,
-    create: jest.fn(async ({ data }) => {
-      if (find({ accessKeyId: data.accessKeyId, state: 'RUNNING' }).length) {
-        throw duplicate();
-      }
-      lastId += 1;
-      const row = {
-        id: lastId,
-        state: 'RUNNING',
-        startedAt: new Date(),
-        updatedAt: new Date(),
-        endedAt: null as Date | null,
-        pagesRead: 0,
-        savedCount: 0,
-        skippedCount: 0,
-        notSaved: [] as object[],
-        message: null as string | null,
-        ...data,
-      };
-      rows.push(row);
-      return { ...row };
-    }),
-    findFirst: jest.fn(async ({ where }) => {
-      const [row] = find(where);
-      return row ? { ...row } : null;
-    }),
-    updateMany: jest.fn(async ({ where, data }) => {
-      const found = find(where);
-      found.forEach((row) =>
-        Object.assign(row, { updatedAt: new Date() }, data),
-      );
-      return { count: found.length };
-    }),
-    deleteMany: jest.fn(async ({ where }) => {
-      const found = find(where);
-      found.forEach((row) => rows.splice(rows.indexOf(row), 1));
-      return { count: found.length };
-    }),
-  };
-}
 
 /** A promise that the test settles */
 function gate() {
@@ -119,12 +59,8 @@ function gate() {
 }
 
 describe('OrderSyncJobService', () => {
-  let table: ReturnType<typeof fakeJobTable>;
-  let order: Record<
-    'findFirst' | 'findMany' | 'createManyAndReturn',
-    jest.Mock
-  >;
-  let transaction: jest.Mock;
+  let tables: ReturnType<typeof syncTables>;
+  let table: ReturnType<typeof syncTables>['orderSyncJob'];
   let orderService: OrderService;
   let service: OrderSyncJobService;
   let controller: OrderController;
@@ -132,20 +68,17 @@ describe('OrderSyncJobService', () => {
   let logSpies: jest.SpyInstance[];
 
   const validateCredentials = jest.fn<Promise<KeyCheckResult>, []>();
-  // The fetch reads two pages, then waits for the gate
-  const fetched = jest.fn(() => [
-    { ...ccxtOrderStatic, id: 'NEW' },
-    { ...ccxtOrderStatic, id: 'STORED' },
-    { ...ccxtOrderStatic, id: 'REJECTED', status: 'rejected' },
-  ]);
-  const subscribed = jest.fn();
-  const exchangeSyncOrders = jest.fn((_from, _to, onPage?: () => void) =>
-    defer(async () => {
-      subscribed();
-      onPage?.();
-      onPage?.();
+  const page = (order: object) =>
+    orderRows([{ ...ccxtOrderStatic, id: 'NEW', ...order }]);
+  const begun = jest.fn();
+  // The sync reads two pages, then waits for the gate, then reads the last one
+  const withSyncSession = jest.fn(
+    syncSession(async function* () {
+      begun();
+      yield page({ id: 'NEW' });
+      yield page({ id: 'STORED' });
       await orders.passed;
-      return fetched();
+      yield page({ id: 'REJECTED', status: 'rejected' });
     }),
   );
 
@@ -170,7 +103,15 @@ describe('OrderSyncJobService', () => {
       (error: unknown) => error as HttpException,
     );
   const getJob = (jobId: number) => service.getJob(userId, String(jobId));
-  const running = () => table.rows.filter((row) => row.state === 'RUNNING');
+  const running = () => tables.jobs.filter((row) => row.state === 'RUNNING');
+  const savedIds = () =>
+    tables.orders.map(({ orderId }) => orderId).filter((id) => id !== 'STORED');
+  // The database needs no more than some turns of the event loop
+  const pagesSaved = async (pagesRead: number) => {
+    while (tables.jobs.at(-1).pagesRead < pagesRead) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   const logged = () => logSpies.flatMap((spy) => spy.mock.calls.flat());
 
   beforeEach(() => {
@@ -185,38 +126,19 @@ describe('OrderSyncJobService', () => {
     jest.spyOn(ExchangeFactory, 'create').mockReturnValue({
       tradesPermission: 'Query closed orders & trades',
       validateCredentials,
-      syncOrders: exchangeSyncOrders,
+      withSyncSession,
     } as unknown as CryptoExchange);
 
-    table = fakeJobTable();
-    order = {
-      findFirst: jest.fn().mockResolvedValue(null),
-      findMany: jest.fn().mockResolvedValue([{ id: 1, orderId: 'STORED' }]),
-      createManyAndReturn: jest.fn(async ({ data }) =>
-        data.map(({ orderId }) => ({ orderId })),
-      ),
-    };
-    // Undoes the changes of the job table if the work fails, as the database does
-    transaction = jest.fn(async (work) => {
-      const before = table.rows.map((row) => ({ ...row }));
-      try {
-        return await work({
-          order: { createManyAndReturn: order.createManyAndReturn },
-          orderSyncJob: table,
-        });
-      } catch (error) {
-        table.rows.splice(0, table.rows.length, ...before);
-        throw error;
-      }
+    tables = syncTables();
+    table = tables.orderSyncJob;
+    tables.orders.push({
+      id: 0,
+      userId,
+      orderId: 'STORED',
+      exchange: ExchangeNameEnum.KRAKEN,
     });
-    const prisma = {
-      // The orders can be inserted only with the client of the transaction
-      order: { findFirst: order.findFirst, findMany: order.findMany },
-      orderSyncJob: table,
-      $transaction: transaction,
-    } as unknown as PrismaService;
-    orderService = new OrderService(prisma, cipher);
-    service = new OrderSyncJobService(prisma, orderService, {
+    orderService = new OrderService(tables.prisma, cipher);
+    service = new OrderSyncJobService(tables.prisma, orderService, {
       get: () => String(LIMIT_SECONDS),
     } as unknown as ConfigService);
     controller = new OrderController(orderService, service);
@@ -238,7 +160,7 @@ describe('OrderSyncJobService', () => {
         syncMode: SyncMode.ALL,
       });
 
-      expect(answer).toEqual({ jobId: table.rows[0].id });
+      expect(answer).toEqual({ jobId: tables.jobs[0].id });
       expect(
         Reflect.getMetadata(
           HTTP_CODE_METADATA,
@@ -246,13 +168,13 @@ describe('OrderSyncJobService', () => {
         ),
       ).toBe(HttpStatus.ACCEPTED);
       expect(running()).toHaveLength(1);
-      expect(order.createManyAndReturn).not.toHaveBeenCalled();
+      expect(savedIds()).toEqual([]);
     });
 
     it('should be 409 with the id of the running job, without a call to the exchange', async () => {
       const { jobId } = await start();
       validateCredentials.mockClear();
-      exchangeSyncOrders.mockClear();
+      withSyncSession.mockClear();
 
       const error = await failureOf(start());
 
@@ -264,8 +186,8 @@ describe('OrderSyncJobService', () => {
         jobId,
       });
       expect(validateCredentials).not.toHaveBeenCalled();
-      expect(exchangeSyncOrders).not.toHaveBeenCalled();
-      expect(table.rows).toHaveLength(1);
+      expect(withSyncSession).not.toHaveBeenCalled();
+      expect(tables.jobs).toHaveLength(1);
     });
 
     it('should start one of two syncs of a key at the same moment', async () => {
@@ -295,7 +217,7 @@ describe('OrderSyncJobService', () => {
     });
 
     it('should try again if the running job ends before it can be named', async () => {
-      table.create.mockRejectedValueOnce(duplicate());
+      table.create.mockRejectedValueOnce(duplicateRow());
 
       await expect(start()).resolves.toEqual({ jobId: 1 });
       expect(table.create).toHaveBeenCalledTimes(2);
@@ -303,7 +225,7 @@ describe('OrderSyncJobService', () => {
 
     it('should give up after a few tries, with an error that is not the one of the database', async () => {
       for (let i = 0; i < 10; i += 1) {
-        table.create.mockRejectedValueOnce(duplicate());
+        table.create.mockRejectedValueOnce(duplicateRow());
       }
 
       const error = await failureOf(start());
@@ -341,14 +263,6 @@ describe('OrderSyncJobService', () => {
         () => validateCredentials.mockRejectedValueOnce(new TypeError('oops')),
         TypeError,
       ],
-      [
-        'an exchange class that throws at once',
-        () =>
-          exchangeSyncOrders.mockImplementationOnce(() => {
-            throw new Error('Implementation missing');
-          }),
-        Error,
-      ],
     ];
 
     it.each(cases)(
@@ -356,7 +270,14 @@ describe('OrderSyncJobService', () => {
       async (_name, fail, errorClass) => {
         fail();
         const expected = await failureOf(
-          orderService.syncOrders(userId, accessKey(), SyncMode.ALL),
+          orderService.syncOrders(
+            userId,
+            accessKey(),
+            SyncMode.ALL,
+            undefined,
+            undefined,
+            async () => 1,
+          ),
         );
         fail();
 
@@ -366,8 +287,8 @@ describe('OrderSyncJobService', () => {
         expect(error).toEqual(expected);
         expect(error.getResponse?.()).toEqual(expected.getResponse?.());
         expect(table.create).toHaveBeenCalledTimes(1);
-        expect(table.rows).toEqual([]);
-        expect(subscribed).not.toHaveBeenCalled();
+        expect(tables.jobs).toEqual([]);
+        expect(withSyncSession).not.toHaveBeenCalled();
         await expect(start()).resolves.toEqual({ jobId: 2 });
       },
     );
@@ -409,8 +330,8 @@ describe('OrderSyncJobService', () => {
       expect(error).toBe(databaseError);
       expect(table.create).toHaveBeenCalledTimes(1);
       expect(validateCredentials).not.toHaveBeenCalled();
-      expect(exchangeSyncOrders).not.toHaveBeenCalled();
-      expect(table.rows).toEqual([]);
+      expect(withSyncSession).not.toHaveBeenCalled();
+      expect(tables.jobs).toEqual([]);
       expect(service['running'].size).toBe(0);
     });
 
@@ -428,26 +349,25 @@ describe('OrderSyncJobService', () => {
   });
 
   describe('the state of a job', () => {
-    it('should give the pages read while the sync runs', async () => {
+    it('should give the part, and what is saved so far, while the sync runs', async () => {
       const { jobId } = await start();
-      const pages = () =>
-        table.updateMany.mock.calls
-          .map(([{ data }]) => data.pagesRead)
-          .filter((pagesRead) => pagesRead !== undefined);
-      // The writes need no more than some turns of the event loop
-      while (pages().length < 2) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await pagesSaved(2);
 
-      expect(pages()).toEqual([1, 2]);
+      expect(savedIds()).toEqual(['NEW']);
       await expect(getJob(jobId)).resolves.toEqual({
         jobId,
         state: 'RUNNING',
         startedAt: expect.any(Date),
         endedAt: null,
+        part: 'ORDERS',
         pagesRead: 2,
-        savedCount: 0,
-        skippedCount: 0,
+        savedCount: 1,
+        skippedCount: 1,
+        savedTradeCount: 0,
+        skippedTradeCount: 0,
+        marginTradeCount: 0,
+        savedLedgerCount: 0,
+        skippedLedgerCount: 0,
         notSaved: [],
         message: null,
       });
@@ -465,41 +385,58 @@ describe('OrderSyncJobService', () => {
         state: 'DONE',
         startedAt: expect.any(Date),
         endedAt: expect.any(Date),
-        pagesRead: 2,
+        part: null,
+        pagesRead: 3,
         savedCount: 1,
         skippedCount: 1,
+        savedTradeCount: 0,
+        skippedTradeCount: 0,
+        marginTradeCount: 0,
+        savedLedgerCount: 0,
+        skippedLedgerCount: 0,
         notSaved: [{ orderId: 'REJECTED', reason: expect.any(String) }],
         message: null,
       });
-      expect(subscribed).toHaveBeenCalledTimes(1);
-      expect(order.createManyAndReturn).toHaveBeenCalledTimes(1);
+      expect(begun).toHaveBeenCalledTimes(1);
+      expect(savedIds()).toEqual(['NEW']);
     });
 
-    it('should have an `updatedAt` that each page read moves', async () => {
+    it('should start at the time where everything that the sync reads ends', async () => {
+      const { jobId } = await start();
+      orders.open();
+      await service.waitForJobs();
+
+      const { startedAt } = await getJob(jobId);
+      expect(tables.progress).toEqual(
+        ['ORDERS', 'TRADES', 'LEDGER'].map((part) =>
+          expect.objectContaining({
+            part,
+            periodStart: new Date(0),
+            periodEnd: startedAt,
+          }),
+        ),
+      );
+    });
+
+    it('should have an `updatedAt` that each page saved moves', async () => {
       const nextPage = gate();
-      exchangeSyncOrders.mockImplementationOnce((_from, _to, onPage) =>
-        defer(async () => {
-          onPage();
+      withSyncSession.mockImplementationOnce(
+        syncSession(async function* () {
+          yield page({ id: 'A' });
           await nextPage.passed;
-          onPage();
+          yield page({ id: 'B' });
           await orders.passed;
-          return fetched();
         }),
       );
       const old = new Date(0);
-      const pageSaved = async (pagesRead: number) => {
-        while (table.rows[0].pagesRead < pagesRead) {
-          await new Promise((resolve) => setImmediate(resolve));
-        }
-      };
       await start();
 
-      await pageSaved(1);
-      table.rows[0].updatedAt = old;
+      await pagesSaved(1);
+      tables.jobs[0].updatedAt = old;
       nextPage.open();
-      await pageSaved(2);
+      await pagesSaved(2);
 
-      expect(table.rows[0].updatedAt.getTime()).toBeGreaterThan(old.getTime());
+      expect(tables.jobs[0].updatedAt.getTime()).toBeGreaterThan(old.getTime());
     });
 
     it("should answer 404 for another user's job", async () => {
@@ -524,7 +461,7 @@ describe('OrderSyncJobService', () => {
     ])('should answer 404 for the job id "%s"', async (jobId) => {
       await start();
       // As the database does with a number that is too large for the column
-      const refuseBadId = ({ where }) => {
+      const refuseBadId = ({ where }: Record<string, any>) => {
         if (!(Number.isInteger(where.id) && where.id <= 2147483647)) {
           throw new Error('Not an Int');
         }
@@ -546,6 +483,7 @@ describe('OrderSyncJobService', () => {
 
   describe('a failure after the 202', () => {
     const internal = 'Internal server error';
+    const databaseDown = () => Promise.reject(new Error('no connection'));
 
     it.each<[string, () => void, string]>([
       [
@@ -576,7 +514,7 @@ describe('OrderSyncJobService', () => {
       [
         'the search for stored orders',
         () => {
-          order.findMany.mockRejectedValue(new Error('no connection'));
+          tables.order.findMany.mockImplementation(databaseDown);
           orders.open();
         },
         internal,
@@ -584,15 +522,16 @@ describe('OrderSyncJobService', () => {
       [
         'the insert',
         () => {
-          order.createManyAndReturn.mockRejectedValue(duplicate());
+          tables.order.createMany.mockRejectedValue(duplicateRow());
           orders.open();
         },
         internal,
       ],
     ])(
-      'should end the job as FAILED with the message of the answer: %s',
+      'should end the job as FAILED, name the part and keep what is saved: %s',
       async (_name, fail, message) => {
         const { jobId } = await start();
+        await pagesSaved(2);
         fail();
 
         // Rejects if a job does
@@ -603,12 +542,19 @@ describe('OrderSyncJobService', () => {
           state: 'FAILED',
           startedAt: expect.any(Date),
           endedAt: expect.any(Date),
+          part: 'ORDERS',
           pagesRead: 2,
-          savedCount: 0,
-          skippedCount: 0,
+          savedCount: 1,
+          skippedCount: 1,
+          savedTradeCount: 0,
+          skippedTradeCount: 0,
+          marginTradeCount: 0,
+          savedLedgerCount: 0,
+          skippedLedgerCount: 0,
           notSaved: [],
-          message,
+          message: `The sync of the orders failed. ${message}`,
         });
+        expect(savedIds()).toEqual(['NEW']);
         await expect(start()).resolves.toEqual({ jobId: jobId + 1 });
       },
     );
@@ -618,6 +564,7 @@ describe('OrderSyncJobService', () => {
       ['a failed sync', () => orders.fail(new NetworkError(EXCHANGE_TEXT))],
     ])('should log that the end of %s cannot be saved', async (_name, end) => {
       await start();
+      await pagesSaved(2);
       table.updateMany.mockRejectedValue(new Error('no connection'));
       end();
 
@@ -631,82 +578,89 @@ describe('OrderSyncJobService', () => {
       table.updateMany.mockReset().mockResolvedValue({ count: 0 });
     });
 
-    it('should end the job as FAILED, with no counts, if its DONE cannot be saved after the orders', async () => {
+    it('should name no part if it fails before the first one', async () => {
+      withSyncSession.mockImplementationOnce(() =>
+        Promise.reject(new NetworkError(EXCHANGE_TEXT)),
+      );
+
       const { jobId } = await start();
-      const { updateMany } = table;
-      const write = updateMany.getMockImplementation();
-      updateMany.mockImplementation(async (query) => {
-        if (query.data.savedCount !== undefined) {
-          throw new Error('no connection');
-        }
-        return write(query);
-      });
-      orders.open();
       await service.waitForJobs();
 
-      // Rejected, so the database undoes the insert too
-      await expect(transaction.mock.results[0].value).rejects.toThrow(
-        'no connection',
-      );
-      expect(order.createManyAndReturn).toHaveBeenCalledTimes(1);
       await expect(getJob(jobId)).resolves.toMatchObject({
         state: 'FAILED',
-        message: internal,
-        savedCount: 0,
-        skippedCount: 0,
-        notSaved: [],
+        part: null,
+        message: 'Could not reach the exchange to check the key. Try again.',
       });
     });
 
-    it('should save the orders and the end with a time limit of its own', async () => {
+    it('should end the job as FAILED if its DONE cannot be saved', async () => {
+      const { jobId } = await start();
+      const write = table.updateMany.getMockImplementation();
+      table.updateMany.mockImplementation((query) =>
+        query.data.state === 'DONE' ? databaseDown() : write(query),
+      );
+      orders.open();
+      await service.waitForJobs();
+
+      await expect(getJob(jobId)).resolves.toMatchObject({
+        state: 'FAILED',
+        // The last part that it read
+        message: `The sync of the ledger failed. ${internal}`,
+        savedCount: 1,
+      });
+    });
+
+    it('should save each page with a time limit of its own', async () => {
       await start();
       orders.open();
       await service.waitForJobs();
 
-      expect(transaction).toHaveBeenCalledTimes(1);
-      const [, { timeout }] = transaction.mock.calls[0];
-      expect(timeout).toBeGreaterThan(5_000);
-      expect(timeout).toBeLessThan(60_000);
+      // The part, twice, the start of the period, three pages and its end; for the trades and
+      // the ledger the same without a page, the search for the trades that the orders lack,
+      // and one batch of the build from the ledger
+      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1 + 4 + 1);
+      for (const [, { timeout }] of tables.$transaction.mock.calls) {
+        expect(timeout).toBeGreaterThan(5_000);
+        expect(timeout).toBeLessThan(60_000);
+      }
     });
 
-    it('should not fail the sync if the pages read cannot be saved', async () => {
+    it('should save nothing more for a job that was marked as failed meanwhile, and log no error', async () => {
       const { jobId } = await start();
-      // The first page is written after the start has returned
-      table.updateMany.mockRejectedValueOnce(new Error('no connection'));
-      orders.open();
-      await service.waitForJobs();
-
-      await expect(getJob(jobId)).resolves.toMatchObject({
-        state: 'DONE',
-        pagesRead: 2,
-      });
-      expect(logged()).toContainEqual(
-        expect.stringMatching(
-          /^Could not save the pages read by order sync job "#1"/,
-        ),
-      );
-    });
-
-    it('should save nothing for a job that was marked as failed meanwhile, and log no error', async () => {
-      const { jobId } = await start();
-      Object.assign(table.rows[0], { state: 'FAILED', message: 'Stopped' });
+      await pagesSaved(2);
+      Object.assign(tables.jobs[0], { state: 'FAILED', message: 'Stopped' });
       orders.open();
       await service.waitForJobs();
 
       await expect(getJob(jobId)).resolves.toMatchObject({
         state: 'FAILED',
+        part: 'ORDERS',
         message: 'Stopped',
-        savedCount: 0,
+        pagesRead: 2,
+        savedCount: 1,
+        notSaved: [],
       });
-      expect(order.createManyAndReturn).not.toHaveBeenCalled();
       expect(Logger.prototype.error).not.toHaveBeenCalled();
       expect(logged()).toContainEqual(
         expect.stringMatching(/^Order sync job "#1" ended before its sync/),
       );
     });
+
+    it('should not become DONE if it was marked as failed after the last page', async () => {
+      withSyncSession.mockImplementationOnce(async () => {
+        Object.assign(tables.jobs[0], { state: 'FAILED', message: 'Stopped' });
+      });
+      const { jobId } = await start();
+      await service.waitForJobs();
+
+      await expect(getJob(jobId)).resolves.toMatchObject({
+        state: 'FAILED',
+        message: 'Stopped',
+      });
+    });
   });
 
-  describe('a job that has read no page for longer than the limit', () => {
+  describe('a job that has saved no page for longer than the limit', () => {
     const ago = (seconds: number) => new Date(Date.now() - seconds * 1000);
     const addJob = async (
       accessKeyId: number,
@@ -720,7 +674,7 @@ describe('OrderSyncJobService', () => {
     };
     const DEAD = LIMIT_SECONDS + 5;
     const LIVE = LIMIT_SECONDS - 5;
-    const states = () => table.rows.map(({ state }) => state);
+    const states = () => tables.jobs.map(({ state }) => state);
 
     it('should become FAILED, with an end time and a message', async () => {
       await addJob(7, DEAD, { pagesRead: 3 });
@@ -728,25 +682,25 @@ describe('OrderSyncJobService', () => {
 
       await service.failDeadJobs();
 
-      for (const row of table.rows) {
+      for (const row of tables.jobs) {
         expect(row).toMatchObject({
           state: 'FAILED',
           endedAt: expect.any(Date),
           message: DEAD_JOB_MESSAGE,
         });
       }
-      expect(table.rows[0].pagesRead).toBe(3);
+      expect(tables.jobs[0].pagesRead).toBe(3);
     });
 
     it('should be the only one marked', async () => {
       await addJob(7, LIVE);
       await addJob(8, DEAD, { state: 'DONE' });
       await addJob(9, DEAD, { state: 'FAILED', message: 'Stopped' });
-      const before = table.rows.map((row) => ({ ...row }));
+      const before = tables.jobs.map((row) => ({ ...row }));
 
       await service.failDeadJobs();
 
-      expect(table.rows).toEqual(before);
+      expect(tables.jobs).toEqual(before);
     });
 
     it('should be replaced when its key is synced again', async () => {
@@ -757,7 +711,7 @@ describe('OrderSyncJobService', () => {
 
       // Not the one of the other key
       expect(states()).toEqual(['FAILED', 'RUNNING', 'RUNNING']);
-      expect(table.rows[0].message).toBe(DEAD_JOB_MESSAGE);
+      expect(tables.jobs[0].message).toBe(DEAD_JOB_MESSAGE);
     });
 
     it('should still answer 409 for a job that is younger', async () => {

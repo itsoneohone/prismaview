@@ -103,6 +103,7 @@ export class UnmappableOrderError extends Error {}
 // and a Decimal(16, 8), the fee, has 8. The lengths are in characters
 const AMOUNT_LIMIT = 1e12;
 const FEE_LIMIT = 1e8;
+const ID_LENGTH = 256;
 const SYMBOL_LENGTH = 16;
 const CURRENCY_LENGTH = 8;
 
@@ -179,6 +180,9 @@ export const ccxtToCreateOrderDbDto = (
   accessKey: Pick<AccessKey, 'id' | 'exchange'>,
   ccxtOrder,
 ): CreateOrderDbDto => {
+  if (ccxtOrder.id?.length > ID_LENGTH) {
+    throw new UnmappableOrderError('its id is too long');
+  }
   const { base, quote, currency } = requireTickerSymbols(ccxtOrder.symbol);
   const status = toOrderStatus(ccxtOrder.status);
   if (!status) {

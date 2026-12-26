@@ -351,6 +351,13 @@ describe('ccxtToCreateOrderDbDto with odd ccxt orders', () => {
     expect(() => map(fields)).toThrow(new UnmappableOrderError(reason));
   });
 
+  it('refuses an order whose id is longer than its column', () => {
+    expect(map({ id: 'X'.repeat(256) }).orderId).toHaveLength(256);
+    expect(() => map({ id: 'X'.repeat(257) })).toThrow(
+      new UnmappableOrderError('its id is too long'),
+    );
+  });
+
   it.each(['trailing-stop', 'iceberg', 'settle-position', undefined])(
     'maps the type %s to MARKET',
     (type) => {

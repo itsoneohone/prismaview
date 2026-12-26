@@ -3,7 +3,7 @@ type: reference
 title: PrismaView architecture
 description: How apps/api is put together — the two entry points, the modules, how orders and prices reach the database, auth, cache, events and the data model.
 tags: [architecture, nestjs, prisma, ccxt]
-timestamp: 2026-12-25
+timestamp: 2026-12-26
 ---
 
 # Project Architecture
@@ -12,14 +12,14 @@ timestamp: 2026-12-25
 
 All paths are relative to `apps/api/` unless they start at the repository root. Each claim
 was checked against the source on 2026-12-12, except in the passages on the order sync and its
-job, which were checked on 2026-12-25.
+job, which were checked on 2026-12-26.
 
 ## Overview
 
 <!-- Brief description of the system architecture -->
 
 A pnpm and Turborepo monorepo with one app, `apps/api`: a NestJS API on Node 26 that
-fetches the owner's crypto orders and price history from exchanges (through
+fetches the owner's crypto orders, trades, ledger and price history from exchanges (through
 [ccxt](https://github.com/ccxt/ccxt)) and stores them in PostgreSQL through Prisma 7.
 
 The same code has **two entry points**, each with its own root module:
@@ -38,7 +38,7 @@ The same code has **two entry points**, each with its own root module:
 | `src/app` | the two root modules, `AppController` (`GET /`, `GET /status`), and `app.config.ts` (global pipe, exception filter, morgan, handlebars) |
 | `src/auth`, `src/user` | sign-up, sign-in, JWT strategy and guard, roles, user routes and serializers |
 | `src/access-key` | a user's exchange API keys, and the guard that loads one for a request |
-| `src/order` | orders: manual create/update/delete/list, and the sync from an exchange |
+| `src/order` | orders: manual create/update/delete/list; the sync of orders, trades and ledger from an exchange; the build of trades and transfers from the ledger |
 | `src/price` | 1-minute price candles (OHLCV) fetched from exchanges; no HTTP routes |
 | `src/commands` | the `prices-handler` command and its interactive questions |
 | `src/lib/exchange` | plain classes wrapping ccxt clients per exchange, and `ExchangeFactory` |
@@ -80,8 +80,7 @@ patched in `app.config.ts`).
 - `@GetUserFromJwt('id')` gives a handler the signed-in user's id.
 
 **Access keys** (`src/access-key`). A user's exchange API key and secret. Creating one first
-checks the credentials against the exchange (`validateCredentials`,
-`validateCredentialLimitations`). The secret is **stored encrypted** in `access_key.secret`:
+checks the credentials against the exchange (`validateCredentials`). The secret is **stored encrypted** in `access_key.secret`:
 `SecretCipherService` encrypts it on create with AES-256-GCM under `ACCESS_KEY_ENCRYPTION_KEY`
 (stored as `v1:<iv>:<tag>:<ciphertext>`; the helpers are in `src/access-key/secret-cipher.ts`),
 and only the order sync decrypts it, to build the exchange client. Create strips it from the
@@ -127,38 +126,56 @@ key is read from the environment.
    and the key's own `userId`.
    A secret that cannot be decrypted (a different encryption key, or a row from before
    encryption) answers 500 and asks the user to delete the key and add it again.
-3. The sync mode sets the date range: `ALL` (from the Unix epoch to now), `RECENT` (from the
-   newest stored order, or the epoch if there is none, to now) or `RANGE` (both `startDate` and
-   `endDate` required). `OrderSyncJobService` then ends a dead job of the key (step 7) and inserts
+3. The sync mode sets the period, which for every part ends at the latest when the sync started:
+   `ALL` (from the Unix epoch), `RECENT` (what the `SyncProgress` rows of the key do not cover, worked
+   out part by part in `src/order/sync-periods.ts`) or `RANGE` (both `startDate` and `endDate` required). `OrderSyncJobService` then ends a dead job of the key (step 7) and inserts
    a `RUNNING` row in `order_sync_job`. If the key still has one, the request answers 409 with that
    job's id as `jobId`, before any call to the exchange. Next, the key is checked at the exchange.
    If that fails, the row is removed and the request answers the error (403, 502 or 500); a row
    that cannot be removed stays `RUNNING` until step 7 ends it. If the check passes, the request
    answers 202 with `{ jobId }`, and the steps below run in the background, inside the API's own
    process.
-4. Kraken pages through its `ClosedOrders` call 50 at a time, with no wait between pages until
-   Kraken refuses a call for its rate limit. `KrakenPacer` then waits about 9 seconds and asks
+4. The sync reads three parts one after another: `ClosedOrders`, `TradesHistory` and `Ledgers`, by
+   Kraken's cursor, the newest rows first. `syncPart` (`src/order/sync-part.ts`) does this in one way
+   for every part and mode, with no more than one page in memory. After the trades,
+   `syncMissingTrades` asks `QueryTrades` by id, at most 20 in a call, for the trades that the orders
+   of the sync still lack: those made before the period. A key without "Query ledger entries" skips
+   the ledger, and its job ends as `DONE` with a message that says so. There is no wait between calls
+   until Kraken refuses one for its rate limit. `KrakenPacer` then waits about 9 seconds and asks
    for the page again (at most 2 retries for a page and 4 for a sync), and keeps the rest of the
    sync to the pace of a Starter key, about 6 seconds a page.
 5. Orders that this user has already stored from the same exchange, or entered by hand with the
    exchange's `orderId`, are reported as skipped, each once; the rest are mapped to `Order` rows
    (`createdBy = SCRIPT`, `exchange` from the access key, the full ccxt object in `rawData`; amounts
    are ccxt's numbers, stored into the Decimal columns; an order with no fee gets a `null` fee)
-   and saved with `createManyAndReturn({ skipDuplicates: true })`. An order whose ccxt status
-   matches none of `OrderStatusEnum` is left out and logged as a warning.
-6. The orders and the job's `DONE` are saved in one transaction: both or neither. It holds the
-   job's row, and saves nothing if the job is no longer `RUNNING`. The row ends with the number of
-   orders really inserted (`savedCount`) and of those already stored (`skippedCount`), and each
-   order left out with its reason (`notSaved`). A sync that fails ends as `FAILED` with a
-   `message`: that of the HTTP exception for the failure, or "Internal server error", never the
-   exchange's own text. A job that step 7 has marked keeps its message, and one whose failure
+   and saved with `createMany({ skipDuplicates: true })`. An order whose ccxt status
+   matches none of `OrderStatusEnum` is left out and logged as a warning. Trades and ledger rows are
+   read from Kraken's raw answer, with their amounts as `Decimal`. A trade on margin is left out and
+   counted. A new trade or ledger row that cannot be read, or whose id is too long for its column, is
+   left out, logged and listed in `notSaved`. An order with such an id is treated the same way.
+6. Each page is saved in one transaction with its `SyncProgress` row and the counts and `updatedAt` of
+   the job. The transaction holds the job's row, and saves nothing if the job is no longer `RUNNING`. So
+   a sync that stops keeps its pages, and the next `RECENT` reads the rest. A batch of trades asked for
+   by id is saved in the same way, but without a `SyncProgress` row. After the ledger,
+   `buildFromLedger` (`src/order/ledger-build.ts`) makes trades and transfers of the ledger rows that
+   are not built yet, 50 at a time, each batch in one transaction, also for a key that may not read the
+   ledger. A batch also reads the built rows of the same events, and can build them again (see "How the
+   synced tables relate"). The job then becomes `DONE`. Its row counts the orders,
+   trades and ledger rows saved and skipped and the margin trades left out, and lists each row that
+   could not be stored with its reason (`notSaved`). A sync that fails ends as `FAILED` with a
+   `message` that names the part, unless it failed before the first one, then gives the text of the
+   HTTP exception for the failure, or "Internal server error", never the exchange's own text. The log
+   names a database or mapper error by its class and code, without its text, which could quote amounts;
+   one that arises while the sync reads, saves or builds also has its stack. A job that step 7 has marked keeps its message, and one whose failure
    cannot be saved stays `RUNNING` until step 7 marks it. `GET /order/sync/:jobId` gives the row
-   to its user, with the pages read so far while the sync runs; any other job id answers 404.
+   to its user, with the part being read and the counts so far while the sync runs; any other job id
+   answers 404.
 7. A `RUNNING` row blocks a new sync of its key, and can be left with no sync behind it: the API
-   stopped, the sync hung, or the database failed. Each page read moves the row's `updatedAt`, and
+   stopped, the sync hung, or the database failed. Each page or batch saved moves the row's `updatedAt`, and
    `OrderSyncJobService.failDeadJobs` turns a `RUNNING` job whose `updatedAt` is older than the
-   limit into `FAILED`, with the message "This sync did not finish, and saved no orders. Start it
-   again." The limit is `ORDER_SYNC_TIMEOUT`, in whole seconds: 120 if not set or empty, and from
+   limit into `FAILED`, with the message "This sync did not finish. What it saved is kept. Sync again
+   with RECENT to read the rest. If it was to bring back orders you deleted, run it again in the same
+   mode instead." The limit is `ORDER_SYNC_TIMEOUT`, in whole seconds: 120 if not set or empty, and from
    60 to 2147483 (any other value logs a warning and gives 120). The check runs at three moments:
    for a key when a sync of it is asked for, before the 409 is decided; for a job when its state is
    asked for; and for all jobs once, one limit after the HTTP API starts, as a job that died just
@@ -208,16 +225,19 @@ instead (step 7 of "Orders: sync from an exchange").
 | `UserSetting` (`user_setting`) | name/value settings per user | deleted with the user |
 | `AccessKey` (`access_key`) | a user's exchange key and secret | secret stored encrypted (TEXT); `exchange` defaults to KRAKEN; soft delete with `isDeleted` |
 | `Order` (`order`) | one order | `exchange` set by the sync, null when entered by hand; `orderId` (the exchange's id) unique per user and exchange (`@@unique([userId, orderId, exchange])`), and per user among orders without an exchange (see below); `price`, `filled`, `cost` Decimal(20,8), `fee` Decimal(16,8), null when the exchange gives none; `timestamp` BigInt; `rawData` Json |
-| `OrderSyncJob` (`order_sync_job`) | one run of the order sync | `state` RUNNING, DONE or FAILED; `pagesRead`, `savedCount`, `skippedCount`; `notSaved` Json, a list of `{ orderId, reason }`; `message` if it failed; one RUNNING row per access key, by a partial unique index that is only in the migration; deleted with the user or the access key's row; `updatedAt` moves with each page read, and a `RUNNING` row where it is older than `ORDER_SYNC_TIMEOUT` becomes `FAILED` when it is checked |
-| `Trade` (`trade`) | one execution; an order can be filled by several | nothing fills it yet; `exchange` and `accessKeyId` null when entered by hand; unique `(userId, exchange, symbol, tradeId)`; amounts Decimal(36,18); `source`; `duplicateOfId` links a trade it may duplicate; `rawData` Json |
-| `Transfer` (`transfer`) | one deposit, withdrawal, reward or other movement of a coin | nothing fills it yet; unique `(userId, exchange, kind, transferId)`; amounts Decimal(36,18), `amount` negative when it leaves the account; `correctedCost` is the user's correction; `matchingTransferId` links the other side; `rawData` Json, to be stored without any wallet address |
+| `OrderSyncJob` (`order_sync_job`) | one run of the order sync | `state` RUNNING, DONE or FAILED; `part` being read; `pagesRead`; `savedCount` and `skippedCount` for the orders, and the same for trades and ledger rows; `marginTradeCount`; `notSaved` Json, a list of `{ orderId, reason }`, `{ tradeId, reason }` and `{ ledgerId, reason }`; `message` if it failed or left the ledger out; one RUNNING row per access key, by a partial unique index that is only in the migration; deleted with the user or the access key's row; `updatedAt` moves with each page or batch saved, and a `RUNNING` row where it is older than `ORDER_SYNC_TIMEOUT` becomes `FAILED` when it is checked |
+| `SyncProgress` (`sync_progress`) | how far one run has got with one period of one part | `part`; `periodStart`, `periodEnd`; `reachedBackTo`: everything later, up to the end, is stored; `finishedAt` once the whole period is; deleted with its job |
+| `LedgerEntry` (`ledger_entry`) | one row of the exchange's ledger, as received | unique `(userId, exchange, ledgerId)`; `refid` is shared by the rows of one event; amounts Decimal(36,18); `isBuilt`; `builtTradeId` or `builtTransferId`; `rawData` Json, only known fields, without any wallet address |
+| `Trade` (`trade`) | one execution; an order can be filled by several | filled by the order sync, from the exchange's trades and its ledger; `exchange` and `accessKeyId` null when entered by hand; unique `(userId, exchange, symbol, tradeId)`; amounts Decimal(36,18); `source`; `duplicateOfId` links a trade it may duplicate; `rawData` Json |
+| `Transfer` (`transfer`) | one deposit, withdrawal, reward or other movement of a coin | filled by the order sync, from the ledger; unique `(userId, exchange, kind, transferId)`; amounts Decimal(36,18), `amount` negative when it leaves the account; `correctedCost` is the user's correction; `matchingTransferId` links the other side; `rawData` Json, to be stored without any wallet address |
 | `FxRate` (`fx_rate`) | how many USD one unit of a currency was worth on a day | nothing fills it yet; `usdRate` Decimal(36,18); unique `(currency, day, source)`; no relations |
 | `Price` (`price`) | one candle | `timeframe` is its length (`1m`, the only one stored today); open/high/low/close/volume Decimal(36,18); unique `(symbol, datetime, exchange, timeframe)`; no relations |
 
 Enums: `RoleEnum`, `ExchangeNameEnum` (BINANCE, BITSTAMP, KRAKEN), `OrderCreatedByEnum`
 (USER, SCRIPT), `OrderStatusEnum`, `OrderTypeEnum`, `OrderSideEnum`, `TradeSourceEnum` (TRADES,
 LEDGER, MANUAL), `TransferKindEnum` (DEPOSIT, WITHDRAWAL, REWARD, INTERNAL, OTHER),
-`OrderSyncJobStateEnum` (RUNNING, DONE, FAILED). There is no seed file.
+`OrderSyncJobStateEnum` (RUNNING, DONE, FAILED), `SyncPartEnum` (ORDERS, TRADES, LEDGER). There is no
+seed file.
 
 **Order ids.** PostgreSQL takes two null exchanges as different, so a second unique index,
 `order_userId_orderId_no_exchange_key` on `(userId, orderId)` where `exchange` is null, covers
@@ -225,15 +245,78 @@ the orders entered by hand. It is written by hand in the migration `202612261100
 `schema.prisma` only mentions it in a comment. Both indexes answer a duplicate with
 "orderId already exists". An order entered by hand may have the id of a synced one.
 
-**Deleting.** Deleting an access key's row (the API only soft-deletes it) leaves its orders,
-trades and transfers, with `accessKeyId` null and `exchange` kept, and deletes its sync jobs. Deleting a user deletes the
-user's settings, keys, orders, trades, transfers and sync jobs.
+**Deleting.** Deleting an access key's row (the API only soft-deletes it) leaves its orders, trades,
+transfers and ledger rows, with `accessKeyId` null and `exchange` kept, and deletes its sync jobs with
+their progress. Deleting a user deletes the user's settings, keys, orders, trades, transfers, ledger
+rows and sync jobs with their progress.
 
 **The Prisma client.** `PrismaService` extends the generated client and connects through the
 `pg` driver adapter (`@prisma/adapter-pg`) with `DATABASE_URL` and a 5-second connection
 timeout. `ENABLE_DB_LOGGING=true` logs every query. `PrismaModule` is global. The Prisma CLI
 reads its settings from `prisma.config.ts`; because Prisma 7 does not load `.env`, the
 `db:*` scripts load it with dotenv-cli.
+
+### How the synced tables relate
+
+```mermaid
+erDiagram
+    AccessKey ||--o{ OrderSyncJob : "reads with"
+    OrderSyncJob ||--o{ SyncProgress : "has got so far"
+    AccessKey |o--o{ Order : "stored by"
+    AccessKey |o--o{ Trade : "stored by"
+    AccessKey |o--o{ Transfer : "stored by"
+    AccessKey |o--o{ LedgerEntry : "stored by"
+    Trade |o--o{ LedgerEntry : "builtTradeId"
+    Transfer |o--o| LedgerEntry : "builtTransferId"
+    Order |o..o{ Trade : "orderId, no foreign key"
+```
+
+**Foreign keys** (solid lines), by our own ids:
+- a job has one `SyncProgress` row for each period of each part that it began to read;
+- a `LedgerEntry` points to its `Trade` or its `Transfer`, never to both. A trade has several rows, a
+  transfer built from the ledger has one;
+- `accessKeyId` says which key read a row first; a trade that was known only from the ledger gets the
+  key that then reads it from `TradesHistory` or `QueryTrades`. Two keys of one account share the rows.
+
+**The exchange's ids**, which are unique only together with the user and the exchange, so every search
+by one names all three:
+- a `Trade` finds its `Order` by `orderId` (dotted line). It can be stored before its order, or without one;
+- the rows of one event share a `refid`. For a trade, that is its `tradeId`;
+- the `transferId` of a transfer built from the ledger is the `ledgerId` of its row, not the `refid`.
+
+`isBuilt` says whether a ledger row has been dealt with; the links do not, as they become null when a
+trade or transfer is deleted. The rules by type are in `src/lib/exchange/shared/kraken-ledger-rule.ts`.
+For the types that are judged together, the rows with one `refid` are one event, and what the ledger
+gives for it depends only on its stored rows, not on the order in which they came. When an event has a
+row that is not built yet, the build takes back what it had made of the others (the transfers, and the
+trade if its source is `LEDGER`) and judges all rows together. An event with only one side so far waits,
+with `isBuilt` false and nothing stored for it from the ledger. A side of exactly 0 counts as there, if
+the event has rows in at least two coins, not counting KFEE. A complete event becomes one trade, or a
+transfer for each row if it is a move or does not fit one trade. A trade from the exchange's list is
+never deleted or rebuilt: the rows link to it and set its fee, and while they are incomplete it has the
+fee of the list. If the list gives the trade later, the rows move to it. Once a ledger row was built into
+a trade or transfer that was then deleted, the ledger does not bring that one back, and makes no trade
+of the rest of its event; the exchange's list can still bring the trade. The rarer cases, such as a coin name that is too long for its column, are in
+`src/order/ledger-build.ts`.
+
+**Example** (made up). The ledger holds three rows with the `refid` `T-1`:
+
+| `ledgerId` | `type` | `currency` | `amount` | `fee` |
+|---|---|---|---|---|
+| `L-1` | `trade` | BTC | 0.5 | 0 |
+| `L-2` | `trade` | USD | -50 | 0.07 |
+| `L-3` | `margin` | USD | 0 | 0.02 |
+
+1. `L-1` and `L-2` become one `Trade`: `tradeId` `T-1`, BUY of 0.5 BTC/USD, cost 50, price 100, fee 0.07
+   USD, `source` LEDGER, no `orderId`. Both rows get `isBuilt` and its id as `builtTradeId`.
+2. `L-3` becomes a `Transfer` of the kind OTHER with the `transferId` `L-3`, because of its type alone. Its
+   fee is no part of the trade's.
+3. If `TradesHistory` gives `T-1` too, with the order `O-1` and a fee of 0.05 USD, the same `Trade` row gets
+   the values of that list and `source` TRADES, but keeps the fee of 0.07 USD. The `Order` with the
+   `orderId` `O-1` is then its order, if it is stored.
+
+If the list comes first, the ledger only corrects the fee, and the result is the same. A sale known only
+from the ledger is stored as a BUY of the coin that came in, until the list gives its real side and pair.
 
 ## External Dependencies
 
@@ -244,7 +327,7 @@ reads its settings from `prisma.config.ts`; because Prisma 7 does not load `.env
 | PostgreSQL 19 | all data | `dev-db` and `test-db` in `apps/api/docker-compose.yml` |
 | Redis 7 | the HTTP cache (required at start) | `redis` |
 | RabbitMQ | the microservice the HTTP app connects at start | `rabbitmq` (management image) |
-| Kraken, Binance, Bitstamp | orders and prices, through ccxt | live APIs; order sync uses a user's access key, prices use public endpoints |
+| Kraken, Binance, Bitstamp | orders, trades and ledger (Kraken only) and prices, through ccxt | live APIs; order sync uses a user's access key, prices use public endpoints |
 
 `redis-commander` in the same compose file is a web view of Redis; the app does not use it.
 The environment variables are listed in `apps/api/.env.example` and `apps/api/.env.test.example`.

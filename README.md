@@ -6,10 +6,11 @@ database, so you can analyse them in one place.
 It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and RabbitMQ, and it
 talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
-- **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders
-  into the database, in the background. Kraken works today; Binance and Bitstamp are listed but their order sync
-  is not built. You can also add, change and delete orders by hand. For the permissions the key
-  needs, see [Exchange key permissions](#exchange-key-permissions).
+- **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders,
+  your trades and the rows of your ledger into the database, in the background, and makes trades and
+  transfers (deposits, withdrawals, rewards) of the ledger. Kraken works today;
+  Binance and Bitstamp are listed but their order sync is not built. You can also add, change and
+  delete orders by hand. For the permissions the key needs, see [Exchange key permissions](#exchange-key-permissions).
 - **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
   example `BTC/USD`) from Binance, Bitstamp or Kraken and saves them.
 - **Accounts:** sign up and sign in with an email and a password. Apart from those and
@@ -118,9 +119,9 @@ accepts them (see "Exchange key permissions" below).
 Set `JWT_SECRET` to a long random value. `APP_PORT` is the port the API listens on, and
 `CACHE_TTL` how long cached responses live, in milliseconds.
 
-`ORDER_SYNC_TIMEOUT` is how long an order sync may go without reading a new page of orders before
-the app takes it for dead, in whole seconds from 60 to 2147483. If it is not set, the app uses 120.
-With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
+`ORDER_SYNC_TIMEOUT` is how long an order sync may go without saving a page or a batch of what
+it makes of the ledger, or looking up a batch of missing trades, before the app takes it for dead,
+in whole seconds from 60 to 2147483. If it is not set, the app uses 120. With any other value it also uses 120, and logs a warning. See "This sync did not finish" below.
 
 `ACCESS_KEY_ENCRYPTION_KEY` encrypts the exchange secrets users store with their access keys
 (AES-256-GCM): the database holds only the encrypted form, and no response returns the secret.
@@ -196,9 +197,9 @@ The root `package.json` also has scripts that run a task of `turbo.json` in ever
 ## Exchange key permissions
 
 The app uses your exchange key only to read your history: trades, deposits, withdrawals and
-rewards. Today it reads only your closed orders. A key that is found able to trade, withdraw or
-move funds is refused. Make a key for this app alone, with only the permissions named below
-turned on.
+rewards. Today it reads your closed orders, your trades and, if the key may, your ledger. A key that
+is found able to trade, withdraw or move funds is refused. Make a key for this app alone, with only
+the permissions named below turned on.
 
 Add the key with `POST /access-key`, giving `name`, `key`, `secret` and `exchange` (`KRAKEN`,
 `BINANCE` or `BITSTAMP`). The app checks the key at the exchange before saving it. It checks a
@@ -226,29 +227,54 @@ What the check can answer:
   wrong with the key; the server log names the exchange's answer (for Kraken, such as
   "EGeneral:Invalid arguments").
 
-In all these cases a new key is not saved, and a sync fetches and saves no orders.
+In all these cases a new key is not saved, and a sync fetches and saves nothing.
 
-`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says which orders to fetch.
-Each mode goes by the time an order was closed, and skips the orders that are already stored from
-the same exchange, and those that you entered by hand with the exchange's order id:
+`POST /order/sync` takes the `accessKeyId` and a `syncMode`, which says what to fetch.
+A sync reads your closed orders first, then your trades, then your ledger. Each mode does the same
+for all three, and goes by the time an order was closed, a trade was made and a ledger row changed
+your balance. It skips the orders, trades and ledger rows that are already stored from the same
+exchange, and the orders that you entered by hand with the exchange's order id:
 
-- **`ALL`:** every closed order that can be stored (see below), up to now. Use it for the first
-  sync, and to repair gaps. The app asks for the orders 50 at a time, with no wait in between. If
-  Kraken refuses a request because too many were made, the app waits about 9 seconds, tries again,
-  and goes on at about 6 seconds for every 50 orders until the sync ends. So a large account can
-  still take long.
-- **`RECENT`:** the orders closed since the newest order stored from this key was opened, up to
-  now. If there is none, it fetches everything. It does not fill older gaps, which you can have
-  after a `RANGE` sync over a later period, from syncs made with an older version of the app, or
-  after you changed the date of a stored order. One `ALL` sync repairs them, but if the changed
-  date is in the future, correct it first, so that it is no longer in the future. `ALL` leaves the
-  date of a stored order as it is, and while that date is in the future, `RECENT` finds nothing.
-- **`RANGE`:** the orders closed from `startDate` to `endDate`, both included. An order opened in
-  that period but closed after it is not included. A date without a time means a whole day, UTC:
-  `startDate` from the start of that day, `endDate` to the end of it.
+- **`ALL`:** every closed order, trade and ledger row that can be stored (see below), up to now, whatever
+  was read before. Use it to repair gaps, or to get back orders that you deleted.
+- **`RECENT`:** everything, from the start until now, that no sync of this key has read yet. So it
+  also fetches what lies before or between the periods of earlier `RANGE` syncs, and goes on where
+  a sync of any mode stopped. This is the one for every day, and for the first sync too.
+- **`RANGE`:** the orders closed, the trades made and the ledger rows dated from `startDate` to
+  `endDate`, both included.
+  An order opened in that period but closed after it is not included. A date without a time means a whole day, UTC:
+  `startDate` from the start of that day, `endDate` to the end of it. What lies in the future is
+  not read: a period wholly in the future ends as `DONE` with nothing saved.
 
-`ALL` and `RECENT` ignore `startDate` and `endDate`. A sync also brings back a synced order that
-you have deleted, if it was closed in the period fetched. `ALL` brings back every one.
+`ALL` and `RECENT` ignore `startDate` and `endDate`. "Now" is the time the sync started, for the
+whole sync. An order closed after that, or a trade or ledger row after it, is left for the next one.
+
+The app asks for the orders and the ledger rows 50 at a time and the trades 100 at a time,
+the newest first, with no wait in between. If Kraken refuses a request because too many were made, the app waits about 9
+seconds, tries again, and goes on at about 6 seconds a page until the sync ends. So a large account
+can still take long.
+
+**Each page is saved as soon as it is read**, together with how far back the sync has got. A sync
+that fails or is stopped keeps what it saved, and the next `RECENT` reads only the rest. If the sync
+was to bring back orders that you deleted, run it again in the same mode instead (for a `RANGE`, with
+the same dates), as `RECENT` does not bring them back once their time is covered. The
+progress belongs to the access key: a key that you delete and add again starts from nothing.
+
+`RECENT` fills gaps in what was read. It does not bring back a synced order that you have deleted, with
+these exceptions:
+
+- **The order closed in the 5 minutes before a sync started.** An order can show up at Kraken
+  shortly after it closed, so the next `RECENT` reads those minutes again.
+- **You sync with another key of the same account.** Its first `RECENT` reads everything.
+- **The order closed at the very time that a stopped sync had got back to.** `RECENT` goes on from
+  that time, itself included.
+- **A sync stopped while Kraken's pages did not come newest first.** The app then cannot tell how
+  far the sync got, so the next `RECENT` reads that whole period again. The server's log says so.
+- **The first `RECENT` after the update to this version of the app.** The orders stored earlier do
+  not say what was read, so it reads everything once more, and skips what is stored. In the same
+  way, the first `RECENT` after the update that added the trades, or the ledger, reads all of it.
+
+`ALL` brings back every deleted order, and `RANGE` those closed in its period.
 
 An order that cannot be stored, such as a cancelled market order with no fill, which has no price,
 is left out. The state of the sync (see below) lists it under `notSaved` with its id and the
@@ -269,8 +295,91 @@ Kraken gives the price of a trailing order as an offset from the market, which i
 the price. Such an order is stored with the average price it was filled at, and one with no fill
 is left out.
 
+An order can be filled by several trades. About the trades:
+
+- **A trade names its order by the exchange's order id.** If the order closes after the period of the
+  sync, the trade is stored without its order, which a later sync brings.
+- **The orders of a `RANGE` have all their trades that can be stored, except an order opened before the
+  period that was stored with another key or entered by hand:** it can lack the trades made before the
+  period, which a `RECENT` reads. For any other order opened before the period, the
+  app asks Kraken by id, at most 20 in one request, for its trades that are not stored yet. They do
+  not count as read for that time, so a `RECENT` still reads it. The other modes do not need any of
+  this: `ALL` reads the trades from the start, and after a `RECENT` the earlier ones have been read
+  already.
+- **Trades on margin in Kraken's list are left out,** and only counted. Their orders are stored, and what
+  they cost is stored from the ledger (see below).
+- **The coins have the app's own names:** `BTC` for Kraken's `XBT` and `XXBT`, `EUR` for `ZEUR`, `ETH`
+  for `ETH2`. A coin in another wallet of Kraken, such as `ETH.F` or `MATIC04.S`, has the name of the
+  coin. A name that the app does not know is stored as Kraken gives it.
+- **The fee is the one in your ledger,** in the coin that it was really paid in. Until the ledger rows of
+  the trade are there, it is the fee that Kraken lists with the trade, in the quote currency.
+- **A trade that the app cannot read,** such as one of a pair that cannot be split (see above), or that
+  Kraken does not return when asked by id, does not stop the sync. It is listed under `notSaved` like
+  an order. For a pair that Kraken no longer lists, a trade can name it in an older form, such as
+  `XICNXETH`, which the app does not split. So an order can be stored and its trade left out.
+- **Two keys of the same account share their trades:** one that both read is stored once.
+
+The ledger is Kraken's list of every change of your balance: trades, fees, deposits, withdrawals,
+staking, instant buys. About its rows:
+
+- **They are stored as Kraken gives them, of every type,** also one that the app does not know. Each
+  changes the balance of one coin by its amount minus its fee. At the end of a sync the app makes trades
+  and transfers of them (see below).
+- **The coins have the app's own names,** as for the trades. Kraken's own name is stored too.
+- **They hold no wallet address.** Only the fields that Kraken's ledger is known to have are stored.
+- **A key without the permission "Query ledger entries" still syncs.** The ledger is left out, the
+  sync ends as `DONE`, and its `message` says so. Nothing of the ledger counts as read, so once you turn
+  the permission on, the next `RECENT` reads all of it.
+- **A row that the app cannot read,** such as one without an amount, is listed under `notSaved`.
+- **Two keys of the same account share the rows,** as with the trades. Each key reads the whole ledger
+  once for itself.
+
+At the end of each sync, the app makes trades and transfers of the ledger rows that it has not used yet,
+also those of an earlier sync or of another key. The rows of one event share Kraken's reference id:
+
+| Rows in the ledger | Become |
+| --- | --- |
+| `trade`, `spend` and `receive`, `adjustment`, `conversion` | one trade |
+| `deposit`, `withdrawal` | a transfer `DEPOSIT` or `WITHDRAWAL` |
+| `staking`, `reward`, `dividend`, `credit`, and any airdrop | a transfer `REWARD` |
+| `transfer` to or from staking, an automatic allocation, a migration | a transfer `INTERNAL` |
+| `transfer` for the delisting of a coin | transfers `INTERNAL` if you got as much of the new coin as you had of the old, else one trade |
+| `margin`, `rollover`, `settled` | a transfer `OTHER` for each row, also if it shares its reference id with a trade |
+| the conversion of small balances ("dust sweeping") | a transfer `OTHER` for each row. To share the received amount between the coins by their market value is not built yet |
+| any other | a transfer `OTHER` |
+
+- **A trade that is in both the trades and the ledger is stored once,** whichever comes first. The ledger
+  gives its fee, the list of trades everything else. If the ledger has fees in more than one coin for
+  it, the fee stays the one that Kraken lists.
+- **A trade that only the ledger has,** such as an instant buy, is stored as a purchase of the coin that you
+  got, paid with the coin that you gave. Its price is worked out from the two amounts, before the fee. If
+  it has fees in more than one coin, it is stored without a fee.
+- **A trade with one side missing waits** until a later sync brings the other. This is no error. If the
+  other side never comes, its rows stay in the ledger only. A side with the amount 0, as a very small
+  trade can have, is not missing.
+- **The order in which the rows of an event come makes no difference.** If more of them come with a later
+  sync, the app takes back the transfers and the trade that it had made of the event, and looks at all its
+  rows together, as if they had come at once. So transfers can become one trade, and a trade can become
+  transfers, as in a delisting of which only some rows were there. If a side is missing now, all the rows
+  wait. A trade from Kraken's list stays, and only its fee can change. If a transfer of the event was
+  deleted, which no endpoint does today, the ledger does not bring it back and makes no trade of the rest
+  of the event: the other rows normally become transfers, and in rare cases nothing. A sync can still
+  bring the trade from Kraken's list of trades, and then the rows of the event belong to that trade.
+- **Rows of the type `trade` always follow the rule for a trade,** also those of a trade on margin.
+- **Rows that do not make one trade,** such as those with three coins, with two forms of one coin, or with
+  the amount 0 on one side, become a transfer each. If Kraken lists the trade, they give it its fee
+  instead.
+- **A row whose coin has a name of more than 32 characters** stays in the ledger only. The server's log
+  gives its number in the database.
+- **A row is in one trade or one transfer, never in both.** A trade or transfer that was deleted
+  after its ledger rows were linked to it does not come back from the ledger. If a sync brings a deleted
+  trade back from Kraken's list of trades, it gets the fee of the ledger again.
+
+**A Kraken key with a query start date gives only part of your history:** Kraken returns nothing
+older, and the app does not notice that something is missing. Make the key without such a date.
+
 `POST /order/sync` checks the request and the key, then answers 202 with the id of a job. It does
-not wait for the orders, which are fetched and saved in the background:
+not wait for the orders, trades and ledger rows, which are fetched and saved in the background:
 
 ```json
 { "jobId": 12 }
@@ -284,21 +393,41 @@ not wait for the orders, which are fetched and saved in the background:
   "state": "DONE",
   "startedAt": "2026-12-26T10:00:00.000Z",
   "endedAt": "2026-12-26T10:00:09.000Z",
-  "pagesRead": 3,
+  "part": null,
+  "pagesRead": 15,
   "savedCount": 120,
   "skippedCount": 4,
-  "notSaved": [{ "orderId": "O5TL3X-KA2KQ-3ZNPLX", "reason": "it has no price" }],
+  "savedTradeCount": 210,
+  "skippedTradeCount": 7,
+  "marginTradeCount": 2,
+  "savedLedgerCount": 430,
+  "skippedLedgerCount": 0,
+  "notSaved": [
+    { "orderId": "OAAAAA-BBBBB-CCCCCC", "reason": "it has no price" },
+    { "tradeId": "TAAAAA-BBBBB-CCCCCC", "reason": "its price cannot be read" }
+  ],
   "message": null
 }
 ```
 
-- **`state`:** `RUNNING`, `DONE` or `FAILED`. A sync saves all its orders at the end, together
-  with `DONE`, or none if it fails.
+- **`state`:** `RUNNING`, `DONE` or `FAILED`. What was saved before a sync failed stays.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
-- **`pagesRead`:** how many pages of up to 50 orders the app has read so far.
+- **`part`:** what the sync is reading: `ORDERS`, then `TRADES`, then `LEDGER`, which includes making
+  trades and transfers of the ledger, also for a key that may not read it. After a failure it
+  says where the sync stopped. It is `null` before the first part and once the sync is `DONE`.
+- **`pagesRead`:** how many pages the app has read and saved so far, of up to 50 orders,
+  100 trades or 50 ledger rows. A request for trades by id counts as a page.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
-  they were already stored. Both are 0, and `notSaved` is empty, until the sync is `DONE`.
-- **`message`:** why the sync failed; `null` if it did not.
+  they were already stored.
+- **`savedTradeCount`, `skippedTradeCount`:** the same for the trades that Kraken lists. One that the app
+  had only from the ledger until then counts as saved. Trades made of the ledger are not counted.
+- **`marginTradeCount`:** how many trades were left out because they were on margin.
+- **`savedLedgerCount`, `skippedLedgerCount`:** how many ledger rows were saved, and how many were
+  skipped because they were already stored.
+- **`notSaved`:** the orders (`orderId`), trades (`tradeId`) and ledger rows (`ledgerId`) that could not
+  be stored, each with the reason. An id of more than 64 characters is cut there. This list and
+  the counts grow with each page.
+- **`message`:** why the sync failed, or, if it is `DONE`, that the ledger was left out. Else `null`.
 
 A job of another user, or one that does not exist, answers 404.
 
@@ -313,20 +442,26 @@ If a sync cannot start, `POST /order/sync` answers one of these, and makes no jo
 - **500:** something else went wrong, and the server's log says what failed. If the message says that
   the secret of the access key cannot be read, delete the key and add it again.
 
-If a sync fails after the 202, its job is `FAILED` with one of these messages:
+If a sync fails after the 202, its job is `FAILED` with one of these messages. All but the one of a
+sync that did not finish begin with the part that failed, such as "The sync of the trades failed.",
+unless the sync failed before the first part, while it loaded the exchange's list of markets. A
+`RECENT` sync reads what is left. A sync that was to bring back orders you deleted must be run again in
+the same mode instead, as `RECENT` does not bring them back once their time is covered:
 
 - **A message of the 403 or 502 above:** the exchange refused the key during the sync, or could not
   be reached.
 - **"The exchange is refusing requests because too many were made. Wait a few minutes, then try
-  again.":** the exchange's rate limit was reached. While it reads your orders, the app
+  again.":** the exchange's rate limit was reached. While it reads your history, the app
   waits and tries again a few times before it gives up; while it loads the exchange's list of
   markets, it does not. If it keeps happening, check that no other program uses this key.
-- **"This sync did not finish, and saved no orders. Start it again.":** the job was `RUNNING`, but
-  had read no new page for longer than `ORDER_SYNC_TIMEOUT`. The API stopped during the sync, the
-  sync hung, or the database failed. The app looks for such a job when you sync its key again, so
-  the new sync starts at once, and when you ask for its state. It also looks for all of them once,
-  `ORDER_SYNC_TIMEOUT` after the API starts. `endedAt` is the time it was found. If the sync goes
-  on after all, it saves nothing. The command-line entry (`cli:start`) does not look for them.
+- **"This sync did not finish. What it saved is kept. Sync again with RECENT to read the rest. If it was
+  to bring back orders you deleted, run it again in the same mode instead.":** the
+  job was `RUNNING`, but for longer than `ORDER_SYNC_TIMEOUT` had saved neither a page nor a batch
+  of what it makes of the ledger, nor looked up a batch of missing trades. The API stopped during the
+  sync, the sync hung, or the database failed. `part` says what it was reading. The app looks for such a job when you sync its key again, so the new sync starts at once, and when you ask
+  for its state. It also looks for all of them once, `ORDER_SYNC_TIMEOUT` after the API starts.
+  `endedAt` is the time it was found. If the sync goes on after all, it saves nothing more. The
+  command-line entry (`cli:start`) does not look for them.
 - **"Internal server error":** something else went wrong, and the server's log says what failed.
 
 Every request the app may make to an exchange is on a list in
@@ -337,8 +472,9 @@ below.
 ### Kraken
 
 Turn on **Query closed orders & trades**: without it the key is refused. You may also turn on
-**Query ledger entries**. The order sync does not need it. Your deposits, withdrawals and rewards
-are in the ledger, and the app will need it for profit and loss, which is not built yet. Leave
+**Query ledger entries**, and it is best that you do: your deposits, withdrawals, rewards and instant buys
+are only in the ledger. Without it, the sync still copies your orders and trades and says that it left
+the ledger out. Profit and loss, which is not built yet, will need the ledger. Leave
 everything else off. The names here are those of Kraken's API docs.
 
 | Permission | Rule |
@@ -471,7 +607,7 @@ $ pnpm --filter api run test:e2e:run
 
 The end-to-end suite of `apps/api` runs the API against a real PostgreSQL 19 database and Redis. If your test data folder `apps/api/data/pg-test` was made by PostgreSQL 16, recreate it first: see "Moving from PostgreSQL 16 to 19" above.
 
-**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer and sync job. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
+**The suite empties the database it runs against**: before the tests it deletes every user, user setting, access key, order, trade, transfer, ledger row and sync job with its progress. It refuses to start unless the database named in `DATABASE_URL` ends in `_test`.
 
 Both scripts read `apps/api/.env.test` (its values override the shell). Create that file by copying `apps/api/.env.test.example`, which points at a database called `prismaview_db_test` on the `test-db` service:
 

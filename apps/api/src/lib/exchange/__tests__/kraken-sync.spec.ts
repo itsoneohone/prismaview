@@ -10,17 +10,22 @@ import {
   PermissionDenied,
   RateLimitExceeded,
 } from 'ccxt';
-import { lastValueFrom } from 'rxjs';
-import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
+import { SyncRow, SyncSession } from '@lib/exchange/exchange.base';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
 import {
   droppedAnswer,
   FakeAnswer,
   fakeNetwork,
   jsonAnswer,
+  krakenLedgerAccount,
+  krakenLedgerRow,
   krakenMarketAnswers,
   krakenOrder,
   krakenOrdersPage,
+  krakenTrade,
+  krakenTradesAccount,
+  readOrders as readOrdersOf,
 } from '@lib/exchange/stubs';
 import { sleep } from '@/shared/utils/time';
 
@@ -39,14 +44,15 @@ jest.mock('@/shared/utils/time', () => {
 });
 
 const SECRET_TEXT = 'secret text';
-const start = new Date('2024-01-01T00:00:00.000Z');
-const end = new Date('2024-02-01T00:00:00.000Z');
+const start = new Date('2023-11-01T00:00:00.000Z');
+const end = new Date('2023-12-01T00:00:00.000Z');
 
 const firstPageParams = {
   trades: 'true',
   // One second before `start`, as Kraken leaves out the start itself
-  start: '1704067199',
-  end: '1706745600',
+  start: '1698796799',
+  // One second after `end`, for an order closed within its last millisecond
+  end: '1701388801',
   closetime: 'close',
   with_cursor: 'true',
 };
@@ -61,7 +67,7 @@ const pageOne = krakenOrdersPage(
 );
 const pageTwo = krakenOrdersPage({ 'O-2': 1700000200, 'O-1': 1700000100 });
 
-describe('KrakenExchange.syncOrders', () => {
+describe('KrakenExchange.withSyncSession', () => {
   let logSpies: jest.SpyInstance[];
 
   beforeEach(() => {
@@ -88,20 +94,26 @@ describe('KrakenExchange.syncOrders', () => {
       secret: 'thesecretoftheuser000000',
     });
 
+  const readOrders = (
+    client: KrakenExchange,
+    period: [Date, Date] = [start, end],
+    onPage?: (rows: SyncRow[]) => unknown,
+  ) => readOrdersOf(client, period, onPage);
+
   // Sync with these answers to `ClosedOrders`, one for each request or one for all of them, or
   // to other endpoints.
   // `prepare` can change the client first
   const sync = async (
-    pages: FakeAnswer | FakeAnswer[],
+    answers: FakeAnswer | FakeAnswer[],
     others: Record<string, FakeAnswer> = {},
     prepare: (exchange: kraken) => void = () => {},
-    [from, to] = [start, end],
+    period: [Date, Date] = [start, end],
   ) => {
     const client = createClient();
     const { exchange } = client;
     const requests = fakeNetwork(exchange, {
       ...krakenMarketAnswers,
-      ClosedOrders: pages,
+      ClosedOrders: answers,
       ...others,
     });
     // On, as in production, so that a sync that leaves it on is seen to use it
@@ -118,10 +130,13 @@ describe('KrakenExchange.syncOrders', () => {
     const before = clientState();
     const startedAt = performance.now();
 
+    // All of them, if the sync did not fail
     let orders: any[];
     let error: any;
+    const pages: SyncRow[][] = [];
     try {
-      orders = await lastValueFrom(client.syncOrders(from, to));
+      const rows = await readOrders(client, period, (page) => pages.push(page));
+      orders = rows.map(({ value }) => value);
     } catch (err) {
       error = err;
     }
@@ -144,6 +159,8 @@ describe('KrakenExchange.syncOrders', () => {
     return {
       orders,
       error,
+      // What was given, also before a failure
+      pages,
       // In milliseconds since the start of the sync
       sentAt: pageRequests.map(({ sentAt }) => sentAt - startedAt),
       duration: performance.now() - startedAt,
@@ -188,10 +205,10 @@ describe('KrakenExchange.syncOrders', () => {
 
       // The stub closes each order 60 s after it opens
       expect(logged).toContain(
-        'Fetched page 1: 2 orders, closed 2023-11-14T22:19:20.000Z to 2023-11-14T22:21:00.000Z',
+        'Fetched page 1: 2 orders, dated 2023-11-14T22:19:20.000Z to 2023-11-14T22:21:00.000Z',
       );
       expect(logged).toContain(
-        'Fetched page 2: 2 orders, closed 2023-11-14T22:16:00.000Z to 2023-11-14T22:17:40.000Z',
+        'Fetched page 2: 2 orders, dated 2023-11-14T22:16:00.000Z to 2023-11-14T22:17:40.000Z',
       );
     });
 
@@ -210,7 +227,9 @@ describe('KrakenExchange.syncOrders', () => {
     ])('should end at a page with %s', async (_name, rest) => {
       const { orders, pageParams } = await sync([
         // `count` says that there is more, which must not matter
-        jsonAnswer(krakenOrdersPage({ 'O-1': 1 }, { count: 500, ...rest })),
+        jsonAnswer(
+          krakenOrdersPage({ 'O-1': 1700000000 }, { count: 500, ...rest }),
+        ),
       ]);
 
       expect(ids(orders)).toEqual(['O-1']);
@@ -292,14 +311,360 @@ describe('KrakenExchange.syncOrders', () => {
       },
     );
 
-    it('should make no request before it is subscribed to', () => {
+    it('should ask for a page only when the one before it has been dealt with', async () => {
       const client = createClient();
-      const requests = fakeNetwork(client.exchange, {});
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [jsonAnswer(pageOne), jsonAnswer(pageTwo)],
+      });
+      const seen: number[] = [];
 
-      client.syncOrders(start, end);
+      await readOrders(client, undefined, async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        seen.push(requests.length);
+      });
 
-      expect(requests).toEqual([]);
+      // After the 2 market calls
+      expect(seen).toEqual([3, 4]);
     });
+
+    it('should put the client back, and ask for nothing more, if a page cannot be dealt with', async () => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [jsonAnswer(pageOne), jsonAnswer(pageTwo)],
+      });
+      const { exchange } = client;
+      exchange.enableRateLimit = true;
+      jest.spyOn(exchange, 'throttle').mockResolvedValue(undefined);
+      const { fetch } = exchange;
+      const failure = new Error('cannot be saved');
+
+      await expect(
+        readOrders(client, undefined, () => Promise.reject(failure)),
+      ).rejects.toBe(failure);
+
+      expect(requests).toHaveLength(3);
+      expect(exchange.enableRateLimit).toBe(true);
+      expect(exchange.fetch).toBe(fetch);
+      // It is no failure of the exchange
+      expect(Logger.prototype.error).not.toHaveBeenCalled();
+    });
+
+    it('should give the pages before the one that fails', async () => {
+      const { pages, error } = await sync([
+        jsonAnswer(pageOne),
+        refuse('EService:Timeout'),
+      ]);
+
+      expect(error).toBeInstanceOf(ExchangeNotAvailable);
+      expect(pages.map(ids)).toEqual([['O-3', 'O-4']]);
+    });
+  });
+
+  describe('trades', () => {
+    const period = { start: start.getTime(), end: end.getTime() };
+    const readTrades = async (
+      answers: Record<string, FakeAnswer | FakeAnswer[]>,
+      pagesOf: (session: SyncSession) => AsyncIterable<SyncRow[]> = (session) =>
+        session.readPages(SyncPartEnum.TRADES, period),
+    ) => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ...answers,
+      });
+      const pages: SyncRow<any>[][] = [];
+      await client.withSyncSession(async (session) => {
+        for await (const page of pagesOf(session)) {
+          pages.push(page as SyncRow<any>[]);
+        }
+      });
+      return {
+        pages,
+        calls: requests
+          .filter(({ method }) => method === 'POST')
+          .map(({ endpoint, params }) => [endpoint, params]),
+      };
+    };
+
+    it('should be read newest first by cursor, in the same window on every page', async () => {
+      const { pages, calls } = await readTrades(
+        krakenTradesAccount(
+          {
+            'T-OLD': krakenTrade('O-1', start.getTime() / 1000 - 0.5),
+            'T-1': krakenTrade('O-1', 1700000100.703),
+            'T-2': krakenTrade('O-1', 1700000200),
+            'T-3': krakenTrade('O-1', 1700000300),
+          },
+          2,
+        ),
+      );
+
+      expect(pages.map(ids)).toEqual([['T-3', 'T-2'], ['T-1']]);
+      expect(pages[1][0].time).toBe(1700000100703);
+      const window = {
+        start: firstPageParams.start,
+        end: firstPageParams.end,
+        with_cursor: 'true',
+      };
+      // In full: no offset, and not the deprecated `ledgers`
+      expect(calls).toEqual([
+        ['TradesHistory', window],
+        ['TradesHistory', { ...window, cursor: 'after-2' }],
+      ]);
+    });
+
+    it('should be asked for by id, at most 20 in one call, with a row for each', async () => {
+      const wanted = Array.from({ length: 41 }, (_, i) => `T-${i}`);
+      const account = Object.fromEntries(
+        wanted
+          .filter((id) => id !== 'T-7')
+          .map((id) => [id, krakenTrade('O-1', 1700000000)]),
+      );
+
+      const { pages, calls } = await readTrades(
+        krakenTradesAccount(account),
+        ({ readTradesById }) => readTradesById(wanted),
+      );
+
+      expect(calls).toEqual(
+        [wanted.slice(0, 20), wanted.slice(20, 40), wanted.slice(40)].map(
+          (batch) => ['QueryTrades', { txid: batch.join(',') }],
+        ),
+      );
+      expect(pages.flatMap(ids)).toEqual(wanted);
+      expect(pages[0][7].value).toEqual({
+        unreadable: 'the exchange did not return it',
+      });
+      expect(pages[0][8].value).toMatchObject({ symbol: 'BTC/USD' });
+    });
+
+    it('should not be asked for if there is no id', async () => {
+      const { calls } = await readTrades({}, ({ readTradesById }) =>
+        readTradesById([]),
+      );
+
+      expect(calls).toEqual([]);
+    });
+
+    it('should share the retries of a sync with the orders', async () => {
+      const limited = refuse('EAPI:Rate limit exceeded');
+      const none = jsonAnswer({ error: [], result: { trades: {} } });
+
+      await expect(
+        readTrades(
+          {
+            ClosedOrders: [limited, limited, jsonAnswer(krakenOrdersPage({}))],
+            TradesHistory: [limited, limited, none],
+            QueryTrades: limited,
+          },
+          async function* (session) {
+            yield* session.readPages(SyncPartEnum.ORDERS, period);
+            yield* session.readPages(SyncPartEnum.TRADES, period);
+            yield* session.readTradesById(['T-1']);
+          },
+        ),
+      ).rejects.toBeInstanceOf(DDoSProtection);
+      // Four calls were repeated, and not the fifth that was refused
+      expect(Logger.prototype.warn).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ['no list of trades', { result: {} }],
+      ['an unusable cursor', { result: { trades: {}, cursor: { next: 5 } } }],
+    ])('should fail on an answer with %s', async (_name, answer) => {
+      await expect(
+        readTrades({ TradesHistory: jsonAnswer({ error: [], ...answer }) }),
+      ).rejects.toBeInstanceOf(ExchangeNotAvailable);
+    });
+
+    it.each<[string, object, string[]]>([
+      ['a common order', {}, ['T-1', 'T-2']],
+      ['an order without trades', { trades: undefined }, []],
+      ['a margin order', { descr: { leverage: '5:1' } }, []],
+      [
+        'an order that settles a position',
+        { descr: { leverage: 'none', ordertype: 'settle-position' } },
+        [],
+      ],
+    ])('should give the trade ids of %s', async (_name, changes, expected) => {
+      let given: string[];
+      await createSession(async ({ tradeIdsOf }) => {
+        given = tradeIdsOf({
+          info: { ...krakenOrder(), trades: ['T-1', 'T-2'], ...changes },
+        });
+      });
+
+      expect(given).toEqual(expected);
+    });
+
+    const createSession = (sync: (session: SyncSession) => Promise<void>) => {
+      const client = createClient();
+      fakeNetwork(client.exchange, krakenMarketAnswers);
+      return client.withSyncSession(sync);
+    };
+  });
+
+  describe('the ledger', () => {
+    const period = { start: start.getTime(), end: end.getTime() };
+    const readLedger = async (answers: FakeAnswer | FakeAnswer[]) => {
+      const client = createClient();
+      const requests = fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        Ledgers: answers,
+      });
+      const pages: SyncRow<any>[][] = [];
+      let error: unknown;
+      await client
+        .withSyncSession(async ({ readPages }) => {
+          for await (const page of readPages(SyncPartEnum.LEDGER, period)) {
+            pages.push(page);
+          }
+        })
+        .catch((err: unknown) => (error = err));
+      return {
+        pages,
+        error,
+        calls: requests
+          .filter(({ method }) => method === 'POST')
+          .map(({ endpoint, params }) => [endpoint, params]),
+      };
+    };
+    const window = {
+      start: firstPageParams.start,
+      end: firstPageParams.end,
+      with_cursor: 'true',
+    };
+
+    it('should be read newest first by cursor, in the same window on every page', async () => {
+      const { pages, calls } = await readLedger(
+        krakenLedgerAccount(
+          {
+            'L-OLD': krakenLedgerRow(start.getTime() / 1000 - 0.5),
+            'L-1': krakenLedgerRow(1700000100.703),
+            'L-2': krakenLedgerRow(1700000200),
+            'L-3': krakenLedgerRow(1700000300),
+          },
+          2,
+        ),
+      );
+
+      expect(pages.map(ids)).toEqual([['L-3', 'L-2'], ['L-1']]);
+      expect(pages[1][0].time).toBe(1700000100703);
+      // In full: no offset, and no filter on the type
+      expect(calls).toEqual([
+        ['Ledgers', window],
+        ['Ledgers', { ...window, cursor: 'after-2' }],
+      ]);
+      expect(Logger.prototype.log).toHaveBeenCalledWith(
+        expect.stringMatching(/^Fetched page 1: 2 ledger rows, dated /),
+      );
+    });
+
+    it('should be paced, and asked for again after a refusal for the rate limit', async () => {
+      const { pages, calls, error } = await readLedger([
+        refuse('EAPI:Rate limit exceeded'),
+        krakenLedgerAccount({ 'L-1': krakenLedgerRow(1700000100) }),
+      ]);
+
+      expect(error).toBeUndefined();
+      expect(pages.map(ids)).toEqual([['L-1']]);
+      expect(calls).toHaveLength(2);
+      expect(sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep a row that has no date, as unreadable, at the end of the period', async () => {
+      const { pages } = await readLedger(
+        jsonAnswer({
+          error: [],
+          result: { ledger: { 'L-1': { type: 'trade' }, 'L-2': null } },
+        }),
+      );
+
+      expect(pages).toEqual([
+        [
+          {
+            id: 'L-1',
+            time: period.end,
+            value: { unreadable: 'it has no date' },
+          },
+          {
+            id: 'L-2',
+            time: period.end,
+            value: { unreadable: 'it is not a ledger row' },
+          },
+        ],
+      ]);
+    });
+
+    it('should be empty if Kraken says so', async () => {
+      const { pages, error } = await readLedger(krakenLedgerAccount({}));
+
+      expect(error).toBeUndefined();
+      expect(pages).toEqual([[]]);
+    });
+
+    it.each([
+      ['no ledger', { result: { count: 0 } }],
+      ['a null ledger', { result: { ledger: null } }],
+      ['no result', {}],
+      ['an unusable cursor', { result: { ledger: {}, cursor: { next: 5 } } }],
+    ])(
+      'should fail on an answer with %s, and give no page for it',
+      async (_name, answer) => {
+        const { pages, error } = await readLedger(
+          jsonAnswer({ error: [], ...answer }),
+        );
+
+        expect(error).toBeInstanceOf(ExchangeNotAvailable);
+        expect(pages).toEqual([]);
+      },
+    );
+  });
+
+  describe('the time of an order', () => {
+    const at = (closetm: unknown, descr = {}) => {
+      const order = krakenOrder(1700000000);
+      return { ...order, closetm, descr: { ...order.descr, ...descr } };
+    };
+    const closed = (orders: Record<string, object>, cursor?: string) =>
+      jsonAnswer({
+        error: [],
+        result: { closed: orders, cursor: { next: cursor } },
+      });
+
+    it('should be when it was closed, to the millisecond below, also if ccxt cannot parse the order', async () => {
+      const { pages } = await sync([
+        closed({
+          A: at(1700000300.703),
+          B: at(1700000200.950905),
+          UNREADABLE: at(1700000100.5, { price: '#5.0' }),
+        }),
+      ]);
+
+      expect(
+        Object.fromEntries(pages[0].map(({ id, time }) => [id, time])),
+      ).toEqual({
+        A: 1700000300703,
+        B: 1700000200950,
+        UNREADABLE: 1700000100500,
+      });
+      expect(pages[0].at(-1).value).toMatchObject({
+        unreadable: expect.any(String),
+      });
+    });
+
+    it.each([undefined, null, 0, 'x'])(
+      'should be the end of the period if Kraken gives %p, so that the order is not lost',
+      async (closetm) => {
+        const { pages } = await sync([closed({ A: at(closetm) })]);
+
+        expect(pages).toEqual([
+          [expect.objectContaining({ id: 'A', time: end.getTime() })],
+        ]);
+      },
+    );
   });
 
   describe('pairs that Kraken does not list', () => {
@@ -413,11 +778,16 @@ describe('KrakenExchange.syncOrders', () => {
   });
 
   describe('period', () => {
+    const iso = (from: string, to: string): [Date, Date] => [
+      new Date(from),
+      new Date(to),
+    ];
+
     it.each([
       [
         'whole seconds',
         ['2024-01-01T00:00:00.000Z', '2024-02-01T00:00:00.000Z'],
-        ['1704067199', '1706745600'],
+        ['1704067199', '1706745601'],
       ],
       [
         'the first and last fraction of a second',
@@ -432,40 +802,83 @@ describe('KrakenExchange.syncOrders', () => {
       [
         'one moment',
         ['2024-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z'],
-        ['1704067199', '1704067200'],
+        ['1704067199', '1704067201'],
       ],
       [
         'the epoch',
-        ['1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'],
-        ['0', '0'],
+        ['1970-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z'],
+        ['0', '1704067201'],
       ],
       [
         'the first second after the epoch',
-        ['1970-01-01T00:00:00.500Z', '1970-01-01T00:00:01.000Z'],
-        ['0', '1'],
+        ['1970-01-01T00:00:00.500Z', '2024-01-01T00:00:00.000Z'],
+        ['0', '1704067201'],
       ],
       [
-        'times before the epoch',
-        ['1960-01-01T00:00:00.000Z', '1965-01-01T00:00:00.000Z'],
-        ['0', '0'],
-      ],
-      [
-        'a start after the end, held at the end',
-        ['2030-01-01T00:00:00.000Z', '2024-01-01T00:00:00.500Z'],
-        ['1704067201', '1704067201'],
+        'a time before the epoch',
+        ['1960-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z'],
+        ['0', '1704067201'],
       ],
     ])(
-      'should send whole seconds that leave nothing out, for %s',
-      async (_name, [from, to], [sentStart, sentEnd]) => {
+      'should send whole seconds that leave nothing out, the same for each page, for %s',
+      async (_name, period, [sentStart, sentEnd]) => {
         const { pageParams } = await sync(
           [jsonAnswer(pageOne), jsonAnswer(pageTwo)],
           {},
           undefined,
-          [new Date(from), new Date(to)],
+          iso(period[0], period[1]),
         );
 
         const params = { ...firstPageParams, start: sentStart, end: sentEnd };
         expect(pageParams).toEqual([params, { ...params, cursor: 'cursor-2' }]);
+      },
+    );
+
+    it('should drop the orders that the rounding adds, and keep those at both ends', async () => {
+      const order = (closetm: number) => krakenOrder(1700000000, closetm);
+      const { pages } = await sync(
+        [
+          jsonAnswer({
+            error: [],
+            result: {
+              closed: {
+                AFTER: order(1700000200.501),
+                // Within the last millisecond
+                'AT-END': order(1700000200.5007),
+                'AT-START': order(1700000100.5),
+                BEFORE: order(1700000100.4999),
+              },
+            },
+          }),
+        ],
+        {},
+        undefined,
+        [new Date(1700000100500), new Date(1700000200500)],
+      );
+
+      expect(pages.map((page) => ids(page).sort())).toEqual([
+        ['AT-END', 'AT-START'],
+      ]);
+    });
+
+    // Kraken refuses such a period as invalid
+    it.each([
+      ['1970-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z'],
+      ['2010-01-01T00:00:00.000Z', '2010-01-01T00:00:01.000Z'],
+      ['1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'],
+    ])(
+      'should ask for nothing from %s to %s, before Kraken existed',
+      async (...period) => {
+        const { orders, error, pageParams } = await sync(
+          [],
+          {},
+          undefined,
+          iso(period[0], period[1]),
+        );
+
+        expect(error).toBeUndefined();
+        expect(orders).toEqual([]);
+        expect(pageParams).toEqual([]);
       },
     );
   });
@@ -675,7 +1088,7 @@ describe('KrakenExchange.syncOrders', () => {
       expect(pageParams).toHaveLength(9);
     });
 
-    it('should report each answered page once, and not a refused call or the markets', async () => {
+    it('should give each answered page once, and not a refused call or the markets', async () => {
       const client = createClient();
       const [first, second] = manyPages(2);
       const requests = fakeNetwork(client.exchange, {
@@ -684,12 +1097,36 @@ describe('KrakenExchange.syncOrders', () => {
       });
       const pagesAt: number[] = [];
 
-      await lastValueFrom(
-        client.syncOrders(start, end, () => pagesAt.push(requests.length)),
-      );
+      await readOrders(client, undefined, () => pagesAt.push(requests.length));
 
       // After the 2 market calls: the second and the fifth `ClosedOrders` call
       expect(pagesAt).toEqual([4, 7]);
+    });
+
+    it('should count the retries of all periods of a sync together', async () => {
+      const client = createClient();
+      const pages = manyPages(1);
+      fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ClosedOrders: [
+          ...[limited, limited, pages[0]],
+          ...[limited, limited, pages[0]],
+          limited,
+        ],
+      });
+      let periods = 0;
+
+      await expect(
+        client.withSyncSession(async ({ readPages }) => {
+          const period = { start: start.getTime(), end: end.getTime() };
+          for (; periods < 3; periods += 1) {
+            for await (const page of readPages(SyncPartEnum.ORDERS, period)) {
+              expect(page).toHaveLength(1);
+            }
+          }
+        }),
+      ).rejects.toBeInstanceOf(DDoSProtection);
+      expect(periods).toBe(2);
     });
 
     it('should count the retries of each sync from zero', async () => {
@@ -703,7 +1140,7 @@ describe('KrakenExchange.syncOrders', () => {
           ...[limited, limited, first, limited, limited, second],
         ],
       });
-      const syncOnce = () => lastValueFrom(client.syncOrders(start, end));
+      const syncOnce = () => readOrders(client);
 
       await expect(syncOnce()).rejects.toBeInstanceOf(DDoSProtection);
       await expect(syncOnce()).resolves.toHaveLength(2);
@@ -851,7 +1288,9 @@ describe('KrakenExchange.syncOrders', () => {
       async (_name, cursors, calls) => {
         const { orders, error, pageParams } = await sync(
           cursors.map((next) =>
-            jsonAnswer(krakenOrdersPage({ 'O-1': 1 }, { cursor: { next } })),
+            jsonAnswer(
+              krakenOrdersPage({ 'O-1': 1700000000 }, { cursor: { next } }),
+            ),
           ),
         );
 

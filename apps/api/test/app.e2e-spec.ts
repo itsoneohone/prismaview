@@ -14,7 +14,12 @@ import { CreateOrderDtoStub, OrderStub, ccxtOrderStatic } from '@order/stubs';
 import { OrderDtoMappers } from '@order/dto';
 import { ExchangeFactory } from '@lib/exchange/exchange.factory';
 import { KrakenExchange } from '@lib/exchange/kraken-exchange';
-import { krakenKeyInfo } from '@lib/exchange/stubs';
+import {
+  krakenKeyInfo,
+  orderRows,
+  syncSession,
+  syncSessionOf,
+} from '@lib/exchange/stubs';
 import { getRandomAmount } from '@shared/utils/amounts';
 import { AccessKeyService } from '@access-key/access-key.service';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
@@ -23,7 +28,6 @@ import { OrderSyncJobService } from '@order/order-sync-job.service';
 import { UserService } from '@user/user.service';
 import { PriceService } from '@price/price.service';
 import { SyncMode } from '@lib/exchange/exchange.base';
-import { defer, of } from 'rxjs';
 import {
   calculateOrderAmounts,
   getTickerSymbols,
@@ -545,8 +549,8 @@ describe('App e2e', () => {
         accessKeyId = key.id;
         // The key check is real; the fetch of the orders is not
         fetchSpy = jest
-          .spyOn(KrakenExchange.prototype, 'syncOrders')
-          .mockImplementation(() => of([order]));
+          .spyOn(KrakenExchange.prototype, 'withSyncSession')
+          .mockImplementation(syncSessionOf([order]));
       });
       afterEach(async () => {
         await syncJobs.waitForJobs();
@@ -1055,6 +1059,64 @@ describe('App e2e', () => {
         .expectBodyContains('$S{orderId1}')
         .expectBodyContains('$S{orderId2}');
     });
+    it('lists the orders by their own time, the newest first, and pages through those of one time', async () => {
+      const dto = {
+        email: 'order-list@mailinator.com',
+        password: 'qwerty1!',
+      };
+      await pactum
+        .spec()
+        .post('/auth/signup')
+        .withBody(dto)
+        .expectStatus(HttpStatus.CREATED);
+      await pactum
+        .spec()
+        .post('/auth/signin')
+        .withBody(dto)
+        .expectStatus(HttpStatus.OK)
+        .stores('orderListToken', 'access_token');
+      const { id: userId } = await prisma.user.findUniqueOrThrow({
+        where: { email: dto.email },
+      });
+      // Not in the order of their times
+      for (const [orderId, time] of [
+        ['SAME-1', '2024-01-02T00:00:00Z'],
+        ['NEWEST', '2024-01-03T00:00:00Z'],
+        ['OLDEST', '2024-01-01T00:00:00Z'],
+        ['SAME-2', '2024-01-02T00:00:00Z'],
+        ['SAME-3', '2024-01-02T00:00:00Z'],
+      ]) {
+        const datetime = new Date(time);
+        await prisma.order.create({
+          data: OrderDtoMappers.toCreateOrderDbDto(userId, {
+            ...CreateOrderDtoStub(),
+            orderId,
+            datetime,
+            timestamp: datetime.getTime(),
+          }),
+        });
+      }
+
+      const listed: string[] = [];
+      for (const offset of [0, 1, 2, 3, 4]) {
+        const { data } = await pactum
+          .spec()
+          .get('/order')
+          .withQueryParams({ limit: 1, offset })
+          .withBearerToken('$S{orderListToken}')
+          .expectStatus(HttpStatus.OK)
+          .returns('res.body');
+        listed.push(...data.map((o: { orderId: string }) => o.orderId));
+      }
+
+      expect(listed).toEqual([
+        'NEWEST',
+        'SAME-3',
+        'SAME-2',
+        'SAME-1',
+        'OLDEST',
+      ]);
+    });
     it('delete order by Id', async () => {
       await pactum
         .spec()
@@ -1078,14 +1140,6 @@ describe('App e2e', () => {
     // deleted exactly as it refuses a key that does not exist.
     describe('sync access key guard', () => {
       let syncOrdersSpy: jest.SpyInstance;
-      const syncResponse = {
-        saved: { orders: [] as string[], count: 0 },
-        skipped: { orders: [] as string[], count: 0 },
-        notSaved: {
-          orders: [] as { orderId: string; reason: string }[],
-          count: 0,
-        },
-      };
 
       beforeEach(() => {
         // The sync itself would call the exchange: stub it, so only the guard
@@ -1094,10 +1148,9 @@ describe('App e2e', () => {
         syncOrdersSpy = jest
           .spyOn(OrderService.prototype, 'syncOrders')
           .mockImplementation(async (...args) => {
-            const hooks = args[5];
-            await hooks.claim();
-            // As the real one does, so that the job ends
-            return defer(() => hooks.save(async () => syncResponse));
+            const claimJob = args[5];
+            await claimJob(new Date());
+            return async () => undefined;
           });
       });
       afterEach(async () => {
@@ -1286,8 +1339,8 @@ describe('App e2e', () => {
           .spyOn(KrakenExchange.prototype, 'validateCredentials')
           .mockResolvedValue({ status: 'accepted' });
         exchangeSyncSpy = jest
-          .spyOn(KrakenExchange.prototype, 'syncOrders')
-          .mockImplementation(() => of(exchangeOrders));
+          .spyOn(KrakenExchange.prototype, 'withSyncSession')
+          .mockImplementation(syncSessionOf(exchangeOrders));
       });
       afterEach(async () => {
         await syncJobs.waitForJobs();
@@ -1332,15 +1385,14 @@ describe('App e2e', () => {
         return job;
       };
 
-      // Stub the fetch with one that reads a page, then waits until the test opens the gate
+      // Stub the fetch with one that waits for the test to open the gate before its page
       const gateExchange = () => {
         let open: () => void;
         const opened = new Promise<void>((resolve) => (open = resolve));
-        exchangeSyncSpy.mockImplementation((_from, _to, onPage) =>
-          defer(async () => {
-            onPage();
+        exchangeSyncSpy.mockImplementation(
+          syncSession(async function* () {
             await opened;
-            return exchangeOrders;
+            yield orderRows(exchangeOrders);
           }),
         );
         return open;
@@ -1454,9 +1506,15 @@ describe('App e2e', () => {
             state: 'DONE',
             startedAt: expect.any(String),
             endedAt: expect.any(String),
+            part: null,
             pagesRead: 1,
             savedCount: exchangeOrders.length,
             skippedCount: 0,
+            savedTradeCount: 0,
+            skippedTradeCount: 0,
+            marginTradeCount: 0,
+            savedLedgerCount: 0,
+            skippedLedgerCount: 0,
             notSaved: [],
             message: null,
           });
@@ -1556,11 +1614,12 @@ describe('App e2e', () => {
 
         // The exchange client the sync builds: read the secret it was given
         const secretsSeen: string[] = [];
-        exchangeSyncSpy.mockImplementation(function (this: KrakenExchange) {
+        exchangeSyncSpy.mockImplementation(async function (
+          this: KrakenExchange,
+        ) {
           secretsSeen.push(
             (this as unknown as { apiSecret: string }).apiSecret,
           );
-          return of([]);
         });
 
         const body = await sync('syncSecretUser', created.id);
@@ -1587,8 +1646,8 @@ describe('App e2e', () => {
           id: `E2E-REJECTED-${Date.now()}`,
           status: 'rejected',
         };
-        exchangeSyncSpy.mockImplementation(() =>
-          of([noFeeOrder, rejectedOrder]),
+        exchangeSyncSpy.mockImplementation(
+          syncSessionOf([noFeeOrder, rejectedOrder]),
         );
 
         const body = await sync('syncOddUser', key.id);
@@ -1630,12 +1689,12 @@ describe('App e2e', () => {
           cost: undefined,
         };
 
-        exchangeSyncSpy.mockImplementation(() => of([cancelledMarket]));
+        exchangeSyncSpy.mockImplementation(syncSessionOf([cancelledMarket]));
         const none = await sync('syncCancelledUser', key.id);
         expect(none).toMatchObject({ savedCount: 0, skippedCount: 0 });
 
-        exchangeSyncSpy.mockImplementation(() =>
-          of([cancelledMarket, cancelledLimit]),
+        exchangeSyncSpy.mockImplementation(
+          syncSessionOf([cancelledMarket, cancelledLimit]),
         );
         const one = await sync('syncCancelledUser', key.id);
         expect(one.savedCount).toBe(1);
@@ -1866,7 +1925,7 @@ describe('App e2e', () => {
         });
       });
 
-      it('keeps orders, trades and transfers when the row of their key is deleted, and deletes them with the user', async () => {
+      it('keeps orders, trades, transfers and ledger rows when the row of their key is deleted, without its jobs, and deletes all with the user', async () => {
         const userId = await signUpAndIn(
           { email: 'delete-key-row@mailinator.com', password: 'qwerty1!' },
           'deleteKeyRow',
@@ -1891,7 +1950,7 @@ describe('App e2e', () => {
         const amount = new Prisma.Decimal(
           '123456789012345678.123456789012345678',
         );
-        await prisma.trade.create({
+        const trade = await prisma.trade.create({
           data: {
             ...owner,
             tradeId: 'trade-1',
@@ -1905,7 +1964,7 @@ describe('App e2e', () => {
             source: 'TRADES',
           },
         });
-        await prisma.transfer.create({
+        const transfer = await prisma.transfer.create({
           data: {
             ...owner,
             transferId: 'transfer-1',
@@ -1915,6 +1974,53 @@ describe('App e2e', () => {
             amount: amount.negated(),
           },
         });
+        await prisma.ledgerEntry.create({
+          data: {
+            ...owner,
+            ledgerId: 'ledger-1',
+            currency: coin,
+            exchangeCurrency: coin,
+            amount,
+            rawData: {},
+            isBuilt: true,
+            builtTradeId: trade.id,
+            builtTransferId: transfer.id,
+          },
+        });
+        // A second key, whose job and progress must stay
+        const otherKey = await prisma.accessKey.create({
+          data: encryptedAccessKeyStub(userId),
+        });
+        const [job, otherJob] = await Promise.all(
+          [key, otherKey].map(({ id }) =>
+            prisma.orderSyncJob.create({
+              data: {
+                userId,
+                accessKeyId: id,
+                progress: {
+                  create: {
+                    part: 'LEDGER',
+                    periodStart: new Date(0),
+                    periodEnd: new Date(),
+                  },
+                },
+              },
+            }),
+          ),
+        );
+        const jobIds = [job.id, otherJob.id];
+        const syncs = async () => [
+          (
+            await prisma.orderSyncJob.findMany({
+              where: { id: { in: jobIds } },
+            })
+          ).map(({ id }) => id),
+          (
+            await prisma.syncProgress.findMany({
+              where: { jobId: { in: jobIds } },
+            })
+          ).map(({ jobId }) => jobId),
+        ];
         const rows = async () => {
           const args = {
             where: { userId },
@@ -1924,18 +2030,43 @@ describe('App e2e', () => {
             await prisma.order.findMany(args),
             await prisma.trade.findMany(args),
             await prisma.transfer.findMany(args),
+            await prisma.ledgerEntry.findMany(args),
           ];
         };
         const { exchange } = key;
 
         await prisma.accessKey.delete({ where: { id: key.id } });
         const kept = [{ accessKeyId: null, exchange }];
-        expect(await rows()).toEqual([kept, kept, kept]);
-        const trade = await prisma.trade.findFirst({ where: { userId } });
-        expect(trade.amount.equals(amount)).toBe(true);
+        expect(await rows()).toEqual([kept, kept, kept, kept]);
+        expect(await syncs()).toEqual([[otherJob.id], [otherJob.id]]);
+        const storedTrade = await prisma.trade.findFirst({ where: { userId } });
+        expect(storedTrade.amount.equals(amount)).toBe(true);
+
+        // The mark stays when what the row was built into goes: the links do not say it
+        const ledgerRow = () =>
+          prisma.ledgerEntry.findFirst({ where: { userId } });
+        expect(await ledgerRow()).toMatchObject({
+          builtTradeId: trade.id,
+          builtTransferId: transfer.id,
+        });
+        await prisma.trade.delete({ where: { id: trade.id } });
+        await prisma.transfer.delete({ where: { id: transfer.id } });
+        expect(await ledgerRow()).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId: null,
+        });
+        // Back again, so that something is there to be deleted with the user
+        await prisma.trade.create({
+          data: { ...storedTrade, rawData: undefined },
+        });
+        await prisma.transfer.create({
+          data: { ...transfer, accessKeyId: null, rawData: undefined },
+        });
 
         await prisma.user.delete({ where: { id: userId } });
-        expect(await rows()).toEqual([[], [], []]);
+        expect(await rows()).toEqual([[], [], [], []]);
+        expect(await syncs()).toEqual([[], []]);
       });
     });
   });

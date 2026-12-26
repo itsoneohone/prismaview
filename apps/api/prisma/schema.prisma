@@ -21,6 +21,7 @@ model User {
   order        Order[]
   trades       Trade[]
   transfers    Transfer[]
+  ledger       LedgerEntry[]
   userSettings UserSetting[]
 
   orderSyncJob OrderSyncJob[]
@@ -59,10 +60,11 @@ model AccessKey {
   updatedAt DateTime         @updatedAt @db.Timestamptz()
 
   userId    Int
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   order     Order[]
   trades    Trade[]
   transfers Transfer[]
+  ledger    LedgerEntry[]
 
   orderSyncJob OrderSyncJob[]
 
@@ -75,6 +77,8 @@ enum ExchangeNameEnum {
   KRAKEN
 }
 
+// One order, for display: profit and loss is to be worked out from the trades and transfers. Its trades,
+// none, one or several, are those of the same user and exchange with its `orderId` (see Trade)
 model Order {
   id        Int                @id @default(autoincrement())
   orderId   String?            @db.VarChar(256)
@@ -119,14 +123,20 @@ model Order {
   @@map("order")
 }
 
-// One execution. An order can be filled by several
+// One execution. An order can be filled by several. A trade finds its order by user, exchange and the
+// exchange's order id, not by a foreign key: it can be stored before its order, or without one.
+// The order sync fills this from the exchange's list of trades and from its ledger. A trade in both is
+// one row, with `source` TRADES and the fee of the ledger. One that only the ledger has, such as an
+// instant buy, is a BUY of the coin that came in. Trades on margin in the exchange's list are left out
 model Trade {
   id          Int             @id @default(autoincrement())
-  // The exchange's id, or one the app makes for a trade entered by hand
+  // The exchange's id, which is the `refid` of its ledger rows, or one the app makes for a trade entered
+  // by hand
   tradeId     String          @db.VarChar(256)
   // The exchange's id of the order that the trade filled, if known
   orderId     String?         @db.VarChar(256)
   datetime    DateTime        @db.Timestamptz()
+  // The coins by the app's own names, such as BTC for the exchange's XXBT
   symbol      String          @db.VarChar(65)
   base        String          @db.VarChar(32)
   quote       String          @db.VarChar(32)
@@ -134,8 +144,11 @@ model Trade {
   price       Decimal         @db.Decimal(36, 18)
   amount      Decimal         @db.Decimal(36, 18)
   cost        Decimal         @db.Decimal(36, 18)
-  // Null when no fee is reported
+  // The real one, from the ledger, once its rows are there. If they have fees in several coins, or before
+  // they are there, that of the exchange's list, or null if only the ledger has the trade. Null also when
+  // no fee is reported. It is not taken off the amounts
   fee         Decimal?        @db.Decimal(36, 18)
+  // Null also when the ledger says that there was no fee
   feeCurrency String?         @db.VarChar(32)
   source      TradeSourceEnum
   rawData     Json?
@@ -155,6 +168,9 @@ model Trade {
   duplicateOf   Trade?  @relation("TradeDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
   duplicates    Trade[] @relation("TradeDuplicate")
 
+  // The ledger rows of this trade: it was built from them, or got its fee from them
+  ledgerEntries LedgerEntry[]
+
   // Two null exchanges count as different here, so for trades entered by hand it is the id the app
   // makes that must be unique
   @@unique([userId, exchange, symbol, tradeId])
@@ -165,7 +181,7 @@ model Trade {
 // A movement of one coin into, out of or within an account at an exchange
 model Transfer {
   id               Int              @id @default(autoincrement())
-  // The exchange's id for the movement
+  // The exchange's id for the movement. For one built from the ledger, that of the row, not its `refid`
   transferId       String           @db.VarChar(256)
   kind             TransferKindEnum
   datetime         DateTime         @db.Timestamptz()
@@ -199,9 +215,74 @@ model Transfer {
   matchingTransfer   Transfer?  @relation("TransferMatch", fields: [matchingTransferId], references: [id], onDelete: SetNull)
   matchedBy          Transfer[] @relation("TransferMatch")
 
+  // The ledger row that this transfer was built from
+  ledgerEntries LedgerEntry[]
+
   @@unique([userId, exchange, kind, transferId])
   @@index([matchingTransferId])
   @@map("transfer")
+}
+
+// One row of the exchange's ledger: one change of the balance of one coin, by amount - fee. The order
+// sync stores every row as received, of any type, and never changes these columns. At its end it
+// builds trades and transfers from the rows that are not built yet (see src/order/ledger-build.ts), so
+// a wrong rule for that can be corrected later. A row waits while the other side of its trade is missing.
+//
+// The history of a user at an exchange is complete when
+// - no period is missing for the trades and for the ledger, by the rows of SyncProgress, and
+// - no ledger row is left to build (`isBuilt` is false for none).
+model LedgerEntry {
+  id               Int      @id @default(autoincrement())
+  // The exchange's id for the row
+  ledgerId         String   @db.VarChar(256)
+  // The exchange's id for the event. The rows of one event share it, such as the two sides of a trade.
+  // Null if the exchange gives none
+  refid            String?  @db.VarChar(256)
+  datetime         DateTime @db.Timestamptz()
+  // The exchange's own words. They can be new to the app. Null if the exchange gives none
+  type             String?  @db.Text
+  subtype          String?  @db.Text
+  // The app's name for the coin, or the exchange's own if the app does not know it
+  currency         String   @db.Text
+  // The exchange's own name for the coin
+  exchangeCurrency String   @db.Text
+  // Negative when it leaves the balance
+  amount           Decimal  @db.Decimal(36, 18)
+  // In the same coin. Null when no fee is reported
+  fee              Decimal? @db.Decimal(36, 18)
+  // Only the fields that a ledger row is known to have, none of which is a wallet address
+  rawData          Json
+  createdAt        DateTime @default(now()) @db.Timestamptz()
+  updatedAt        DateTime @updatedAt @db.Timestamptz()
+
+  // Whether this row has been dealt with. It becomes unbuilt again in two cases. If a late row of its
+  // event comes, what was built from the event is taken back, and all its rows are judged together: they
+  // are built anew, or wait if the event is not complete. If the exchange's list of trades gives the trade
+  // of rows without one, they are left to the next build. The two links below do not say whether it is
+  // built: a row can be built into neither, and a link becomes null when its trade or transfer is deleted
+  isBuilt Boolean @default(false)
+
+  // The trade, or the transfer, that this row belongs to: our own ids, not the exchange's. A row has one
+  // of them at most. A transfer is built from one row. A trade has several, such as its two sides
+  builtTradeId    Int?
+  builtTrade      Trade?    @relation(fields: [builtTradeId], references: [id], onDelete: SetNull)
+  builtTransferId Int?
+  builtTransfer   Transfer? @relation(fields: [builtTransferId], references: [id], onDelete: SetNull)
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The exchange stays when the row of the access key is deleted. The key is the one that read the row
+  // first: two keys of one account share the rows
+  exchange    ExchangeNameEnum
+  accessKeyId Int?
+  accessKey   AccessKey?       @relation(fields: [accessKeyId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, exchange, ledgerId])
+  // To find the rows that are left to build, batch by batch, and all rows of an event
+  @@index([userId, exchange, isBuilt, id])
+  @@index([userId, exchange, refid])
+  @@map("ledger_entry")
 }
 
 // How many USD one unit of a currency was worth on a day, according to a source
@@ -284,28 +365,81 @@ enum TransferKindEnum {
 // A unique index allows one RUNNING job per access key. Prisma cannot express it without a preview
 // feature, so it is only in the migration (20261226100000_order_sync_job)
 model OrderSyncJob {
-  id           Int                   @id @default(autoincrement())
-  state        OrderSyncJobStateEnum @default(RUNNING)
-  startedAt    DateTime              @default(now()) @db.Timestamptz()
-  // Moves with each page read. A RUNNING job whose value is too old is dead
-  updatedAt    DateTime              @updatedAt @db.Timestamptz()
+  id                 Int                   @id @default(autoincrement())
+  state              OrderSyncJobStateEnum @default(RUNNING)
+  // Also the end of what the sync reads, for every part: nothing later than this is read
+  startedAt          DateTime              @default(now()) @db.Timestamptz()
+  // Each step that the job records moves it. A RUNNING job whose value is older than the limit of
+  // ORDER_SYNC_TIMEOUT is dead
+  updatedAt          DateTime              @updatedAt @db.Timestamptz()
   // null while the job runs
-  endedAt      DateTime?             @db.Timestamptz()
-  pagesRead    Int                   @default(0)
-  savedCount   Int                   @default(0)
-  skippedCount Int                   @default(0)
-  // The orders left out, as a list of { orderId, reason }
-  notSaved     Json                  @default("[]")
-  // Why the job failed, never in the exchange's words
-  message      String?               @db.Text
+  endedAt            DateTime?             @db.Timestamptz()
+  // The part being read. Null before the first one and once the job is DONE. After a failure it
+  // stays, to say where the sync stopped
+  part               SyncPartEnum?
+  // The pages read and saved, and what was done with their rows. They move with each page. A batch
+  // of trades asked for by id counts as a page
+  pagesRead          Int                   @default(0)
+  // Of the orders
+  savedCount         Int                   @default(0)
+  skippedCount       Int                   @default(0)
+  // Of the trades. Those on margin are left out, and only counted
+  savedTradeCount    Int                   @default(0)
+  skippedTradeCount  Int                   @default(0)
+  marginTradeCount   Int                   @default(0)
+  // Of the ledger rows
+  savedLedgerCount   Int                   @default(0)
+  skippedLedgerCount Int                   @default(0)
+  // The orders, trades and ledger rows left out, as a list of { orderId, reason }, { tradeId, reason }
+  // and { ledgerId, reason }
+  notSaved           Json                  @default("[]")
+  // Why the job failed, or, if it is DONE, that the ledger was left out. Never in the exchange's words
+  message            String?               @db.Text
 
   userId Int
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // The key that this run reads with. A key has many runs, which are deleted with its row
   accessKeyId Int
   accessKey   AccessKey @relation(fields: [accessKeyId], references: [id], onDelete: Cascade)
 
+  progress SyncProgress[]
+
   @@map("order_sync_job")
+}
+
+// How far one run of a sync has got with one period of one part. A page of rows is saved in one
+// transaction with this row. A RECENT sync reads what these rows, of all jobs of its key, do not
+// cover (see src/order/sync-periods.ts). A part that a sync leaves out has no row, so nothing of it
+// counts as read
+model SyncProgress {
+  id            Int          @id @default(autoincrement())
+  part          SyncPartEnum
+  // The period to read, both ends included. The end is never later than the start of the job
+  periodStart   DateTime     @db.Timestamptz()
+  periodEnd     DateTime     @db.Timestamptz()
+  // The exchange sends the newest rows first. Everything later than this, up to the end of the
+  // period, is saved; at this very time there may be more. Null when nothing can be claimed: no row
+  // is read yet, or the pages did not come newest first
+  reachedBackTo DateTime?    @db.Timestamptz()
+  // Set when the last page is saved. The whole period is then covered
+  finishedAt    DateTime?    @db.Timestamptz()
+  createdAt     DateTime     @default(now()) @db.Timestamptz()
+  updatedAt     DateTime     @updatedAt @db.Timestamptz()
+
+  // The run. It has one row for each period of each part that it began to read
+  jobId Int
+  job   OrderSyncJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("sync_progress")
+}
+
+// What a sync reads, one part after another
+enum SyncPartEnum {
+  ORDERS
+  TRADES
+  LEDGER
 }
 
 enum OrderSyncJobStateEnum {

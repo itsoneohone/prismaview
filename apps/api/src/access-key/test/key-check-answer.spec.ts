@@ -53,6 +53,19 @@ describe('assertKeyAccepted', () => {
     );
   });
 
+  it('should return for a key that cannot read the ledger, and answer 403 to a sync that is denied it', () => {
+    const permission = 'Query ledger entries';
+
+    expect(
+      answer({ status: 'accepted', missingLedgerPermission: permission }),
+    ).toBeUndefined();
+    const error = answer({ status: 'cannotReadLedger', permission });
+    expect(error).toBeInstanceOf(ForbiddenException);
+    expect(error.message).toBe(
+      'The provided API key cannot read your ledger. Turn on this permission: "Query ledger entries". See "Exchange key permissions" in the README.',
+    );
+  });
+
   it('should answer 403 and name every permission to turn off', () => {
     const error = answer({
       status: 'tooBroad',

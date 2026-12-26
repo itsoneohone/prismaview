@@ -25,6 +25,10 @@ export function assertKeyAccepted(result: KeyCheckResult): void {
       throw new ForbiddenException(
         `The provided API key cannot read your trades. Turn on this permission: "${result.permission}". ${SEE_README}`,
       );
+    case 'cannotReadLedger':
+      throw new ForbiddenException(
+        `The provided API key cannot read your ledger. Turn on this permission: "${result.permission}". ${SEE_README}`,
+      );
     case 'tooBroad':
       throw new ForbiddenException(
         `The provided API key can do more than read your trades. Make sure these permissions are turned off: ${result.permissions

@@ -1,4 +1,4 @@
-import { ExchangeNameEnum } from '@/generated/prisma/client';
+import { ExchangeNameEnum, SyncPartEnum } from '@/generated/prisma/client';
 import {
   ExchangeError,
   ExchangeNotAvailable,
@@ -6,10 +6,16 @@ import {
   Market,
   Order,
 } from 'ccxt';
-import { defer, Observable } from 'rxjs';
 import { KRAKEN_CALLS } from 'src/lib/exchange/allowed-calls';
 import { GetExchangeDto } from 'src/lib/exchange/dto';
-import { BaseExchange, UnreadableOrder } from 'src/lib/exchange/exchange.base';
+import {
+  BaseExchange,
+  Period,
+  SyncRow,
+  SyncSession,
+  TradeValue,
+  UnreadableOrder,
+} from 'src/lib/exchange/exchange.base';
 import { guardClient } from 'src/lib/exchange/shared/guarded-client';
 import {
   checkLiveness,
@@ -21,7 +27,16 @@ import {
   withExchangeAnswer,
   withStrictAnswers,
 } from 'src/lib/exchange/shared/key-check';
+import { toLedgerValue } from 'src/lib/exchange/shared/kraken-ledger';
 import { KrakenPacer } from 'src/lib/exchange/shared/kraken-pacer';
+import {
+  checkIdLength,
+  orUnreadable,
+} from 'src/lib/exchange/shared/kraken-row';
+import {
+  isMarginOrder,
+  toTradeValue,
+} from 'src/lib/exchange/shared/kraken-trade';
 import { resolveUnlistedPair } from 'src/lib/exchange/shared/kraken-unlisted-pair';
 import { FetchDirection } from '@/shared/constants/price';
 
@@ -34,9 +49,15 @@ const TRADES_PERMISSION = {
   words: 'Query closed orders & trades',
 } as const;
 
-/** These only read, so the key may have them. Any name but these and the one above refuses it */
+/** Without this one, a sync leaves the ledger out */
+const LEDGER_PERMISSION = {
+  name: 'query-ledger',
+  words: 'Query ledger entries',
+} as const;
+
+/** These only read, so the key may have them. Any name but these and the first one refuses it */
 const MAY_BE_ON: ReadonlySet<string> = new Set([
-  'query-ledger', // Query ledger entries
+  LEDGER_PERMISSION.name,
   'query-open-trades', // Query open orders & trades
   'export-data', // Export data
   'create-ws-token', // WebSocket interface
@@ -110,52 +131,69 @@ const judgePermissions = (permissions: ReadonlySet<string>): KeyCheckResult => {
   if (mustBeTurnedOff.length > 0) {
     return { status: 'tooBroad', permissions: mustBeTurnedOff };
   }
-  return canReadTrades
+  if (!canReadTrades) {
+    return { status: 'cannotReadTrades', permission: TRADES_PERMISSION.words };
+  }
+  return permissions.has(LEDGER_PERMISSION.name)
     ? { status: 'accepted' }
-    : { status: 'cannotReadTrades', permission: TRADES_PERMISSION.words };
+    : { status: 'accepted', missingLedgerPermission: LEDGER_PERMISSION.words };
 };
 
-/** The period of a sync, as `ClosedOrders` takes it */
-interface ClosedOrdersWindow {
+/**
+ * No account has a row before this: Kraken opened in September 2013. It refuses a period in 2010
+ * as invalid (see `checkKey`), so a period that ends before this is not asked for at all.
+ */
+const NOTHING_BEFORE = Date.UTC(2013, 0, 1);
+
+/** The period to ask for, as Kraken's history calls take it: in seconds */
+interface HistoryWindow {
   start: number;
   end: number;
-  closetime: 'close';
 }
 
 /**
- * Give the parameters that make Kraken return every order closed from one time to another, both
- * included.
+ * Give the parameters that make Kraken return every row of a period, by start < time <= end.
  *
- * - `closetime: 'close'` compares only the close time: start < closetm <= end. The default,
- *   `both`, also wants the order opened after `start`, so it leaves out an order that was opened
- *   before the period and closed in it.
- * - Whole seconds are sent, as Kraken's docs do not say how it compares fractions. Both are
- *   rounded outwards, so the period can be up to a second longer at each end, never shorter.
+ * Whole seconds are sent, as Kraken's docs do not say how it compares fractions. Both are rounded
+ * outwards, so the window is longer than the period, never shorter: the rows outside the period are
+ * dropped later.
  * - `start` is one second less, as Kraken leaves out the start itself. It is never below 0.
- * - `start` is never after `end`. It would be if a stored order, where a RECENT sync starts, was
- *   given a date in the future.
+ * - `end` is the next whole second, also for a period that ends on one. Its last millisecond
+ *   includes the rows that Kraken dates some microseconds later.
  */
-const closedOrdersWindow = (from: Date, to: Date): ClosedOrdersWindow => {
-  const end = Math.max(0, Math.ceil(to.getTime() / 1000));
-  const start = Math.max(0, Math.floor(from.getTime() / 1000) - 1);
-  return { start: Math.min(start, end), end, closetime: 'close' };
-};
+const historyWindow = ({ start, end }: Period): HistoryWindow => ({
+  start: Math.max(0, Math.floor(start / 1000) - 1),
+  end: Math.floor(end / 1000) + 1,
+});
+
+// How many trades Kraken gives by id in one call
+const TRADES_PER_CALL = 20;
 
 /**
- * When the orders of a page were closed, for the log: ", closed <first> to <last>", or nothing
- * for a page without a close time. ccxt puts Kraken's `closetm` in `lastUpdateTimestamp`.
+ * Give the time of a row in whole milliseconds, from Kraken's seconds with a fraction, or
+ * `undefined` if it has none. The time is rounded down, but first to a microsecond, Kraken's own
+ * precision: 1708443071.703 * 1000 is a little less than it should be.
  */
-const closedBetween = (orders: (Order | UnreadableOrder)[]): string => {
-  const times = orders
-    .map((order) =>
-      'lastUpdateTimestamp' in order ? order.lastUpdateTimestamp : undefined,
-    )
-    .filter((time): time is number => typeof time === 'number');
-  if (times.length === 0) {
+const toRowTime = (seconds: unknown): number | undefined => {
+  const time = Math.floor(Math.round(Number(seconds) * 1e6) / 1000);
+  return time > 0 ? time : undefined;
+};
+
+/** What the log calls the rows of a part */
+const ROW_NAMES: Record<SyncPartEnum, string> = {
+  ORDERS: 'orders',
+  TRADES: 'trades',
+  LEDGER: 'ledger rows',
+};
+
+/** The first and the last time of the rows of a page, for the log; nothing for an empty page */
+const timesOf = (rows: SyncRow[]): string => {
+  if (rows.length === 0) {
     return '';
   }
+  const times = rows.map(({ time }) => time);
   const when = (time: number) => new Date(time).toISOString();
-  return `, closed ${when(Math.min(...times))} to ${when(Math.max(...times))}`;
+  return `, dated ${when(Math.min(...times))} to ${when(Math.max(...times))}`;
 };
 
 class GuardedKraken extends guardClient(kraken, KRAKEN_CALLS) {
@@ -196,6 +234,7 @@ export class KrakenExchange extends BaseExchange {
   declare public readonly fetchLimit: number;
   declare public readonly fetchDirection: FetchDirection;
   public readonly tradesPermission = TRADES_PERMISSION.words;
+  public readonly ledgerPermission = LEDGER_PERMISSION.words;
   constructor(exchangeDto: GetExchangeDto) {
     super(exchangeDto);
     this.name = ExchangeNameEnum.KRAKEN;
@@ -353,6 +392,16 @@ export class KrakenExchange extends BaseExchange {
     return result;
   }
 
+  /** Give the cursor to the page after this one, or `undefined` if this is the last */
+  private nextCursorOf(result: { cursor?: any }): string | undefined {
+    const nextCursor = result.cursor?.next ?? '';
+    if (typeof nextCursor !== 'string') {
+      // Not the last page, so ending here would leave rows out
+      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
+    }
+    return nextCursor || undefined;
+  }
+
   /**
    * Load the markets, which ccxt's parser needs to name an order's symbol. Unlike
    * `BaseExchange.loadMarkets`, this throws if it fails.
@@ -409,71 +458,251 @@ export class KrakenExchange extends BaseExchange {
   /**
    * Read one page of closed orders: one request, with no waiting (see `KrakenPacer`).
    *
-   * @param window The same for every page of a sync
-   * @param cursor The `nextCursor` of the page before; none for the first page
+   * An order goes by the time it was closed. `closetime: 'close'` makes Kraken compare only that
+   * one. The default, `both`, also wants the order opened after `start`, so it leaves out an order
+   * that was opened before the period and closed in it.
+   *
+   * @param period For the time of an order for which Kraken gives none
    * @returns The orders as ccxt's `fetchClosedOrders` gives them, those that it cannot parse
    * as `UnreadableOrder` (see `parsePage`), and no `nextCursor` if this is the last page
    */
   private async readClosedOrdersPage(
-    window: ClosedOrdersWindow,
+    window: HistoryWindow,
+    period: Period,
     cursor?: string,
-  ): Promise<{ orders: (Order | UnreadableOrder)[]; nextCursor?: string }> {
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
     // https://docs.kraken.com/api/docs/rest-api/get-closed-orders
     const response = await this.exchange.privatePostClosedOrders({
       trades: true,
       ...window,
+      closetime: 'close',
       with_cursor: true,
       ...(cursor && { cursor }),
     });
-    const { closed, cursor: cursors } = this.closedOrdersResultOf(response);
-
-    const nextCursor = cursors?.next ?? '';
-    if (typeof nextCursor !== 'string') {
-      // Not the last page, so ending here would leave orders out
-      throw new ExchangeNotAvailable('The answer holds an unusable cursor');
-    }
+    const result = this.closedOrdersResultOf(response);
+    const { closed } = result;
     const rawOrders = Object.entries<object>(closed).map(([id, order]) => ({
       id,
       ...order,
     }));
     return {
-      orders: this.parsePage(rawOrders),
-      nextCursor: nextCursor || undefined,
+      rows: this.parsePage(rawOrders).map((value) => ({
+        id: value.id,
+        // Kraken answered with it, so an order without a time is kept, at the end of the period.
+        // There it never makes a sync claim that it has got further back than it has
+        time: toRowTime(closed[value.id].closetm) ?? period.end,
+        value,
+      })),
+      nextCursor: this.nextCursorOf(result),
     };
   }
 
-  /** Read every page of closed orders. If one fails, all fail: a part is never returned */
-  private async readClosedOrders(
-    startDateObj: Date,
-    endDateObj: Date,
+  /** Map one of Kraken's trades to a row. `timeIfNone` is for one that has no time */
+  private toTradeRow(
+    id: string,
+    trade: any,
+    timeIfNone: number,
+  ): SyncRow<TradeValue> {
+    const time = toRowTime(trade?.time);
+    return {
+      id,
+      time: time ?? timeIfNone,
+      value: orUnreadable(() => {
+        checkIdLength(id, 'id');
+        return toTradeValue(this.exchange, trade, time);
+      }),
+    };
+  }
+
+  /**
+   * Read one page of trades, as `readClosedOrdersPage` does for orders. ccxt's `fetchMyTrades` sends
+   * no cursor, and Kraken's offset is deprecated.
+   */
+  private async readTradesPage(
+    window: HistoryWindow,
+    period: Period,
+    cursor?: string,
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-trade-history
+    const result = this.resultOf(
+      await this.exchange.privatePostTradesHistory({
+        ...window,
+        with_cursor: true,
+        ...(cursor && { cursor }),
+      }),
+    );
+    if (!this.exchange.isDictionary(result.trades)) {
+      throw new ExchangeNotAvailable('The answer holds no trades');
+    }
+    return {
+      rows: Object.entries(result.trades).map(([id, trade]) =>
+        this.toTradeRow(id, trade, period.end),
+      ),
+      nextCursor: this.nextCursorOf(result),
+    };
+  }
+
+  /**
+   * Read one page of the ledger, as `readClosedOrdersPage` does for orders. ccxt's `fetchLedger` sends
+   * no cursor. No type is asked for: Kraken's filters are loose, and every row is wanted.
+   */
+  private async readLedgerPage(
+    window: HistoryWindow,
+    period: Period,
+    cursor?: string,
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
+    // https://docs.kraken.com/api/docs/rest-api/get-ledgers
+    const result = this.resultOf(
+      await this.exchange.privatePostLedgers({
+        ...window,
+        with_cursor: true,
+        ...(cursor && { cursor }),
+      }),
+    );
+    if (!this.exchange.isDictionary(result.ledger)) {
+      // It has happened, and is no empty page: the ledger was there a moment later
+      throw new ExchangeNotAvailable('The answer holds no ledger');
+    }
+    return {
+      rows: Object.entries<any>(result.ledger).map(([id, row]) => {
+        const time = toRowTime(row?.time);
+        return {
+          id,
+          time: time ?? period.end,
+          value: orUnreadable(() => {
+            checkIdLength(id, 'id');
+            return toLedgerValue(this.exchange, row, time);
+          }),
+        };
+      }),
+      nextCursor: this.nextCursorOf(result),
+    };
+  }
+
+  /** See `SyncSession.readTradesById` */
+  private async *readTradesById(
+    ids: string[],
     pacer: KrakenPacer,
-    onPage?: () => void,
-  ) {
-    const window = closedOrdersWindow(startDateObj, endDateObj);
-    const orders: (Order | UnreadableOrder)[] = [];
+  ): AsyncGenerator<SyncRow<TradeValue>[]> {
+    for (let i = 0; i < ids.length; i += TRADES_PER_CALL) {
+      const asked = ids.slice(i, i + TRADES_PER_CALL);
+      let trades: Record<string, unknown>;
+      try {
+        // https://docs.kraken.com/api/docs/rest-api/get-trades-info
+        trades = await pacer.call('QueryTrades', async () =>
+          this.resultOf(
+            await this.exchange.privatePostQueryTrades({
+              txid: asked.join(','),
+            }),
+          ),
+        );
+      } catch (error) {
+        this.logSyncFailure(error);
+        throw error;
+      }
+      const isGiven = (id: string) => Object.hasOwn(trades, id);
+      this.logger.log(
+        `Fetched ${asked.filter(isGiven).length} of ${asked.length} trades by id`,
+      );
+      // The time of these rows is not used: they are no part of a period
+      yield asked.map((id) =>
+        isGiven(id)
+          ? this.toTradeRow(id, trades[id], 0)
+          : {
+              id,
+              time: 0,
+              value: { unreadable: 'the exchange did not return it' },
+            },
+      );
+    }
+  }
+
+  /** See `SyncSession.tradeIdsOf`. The order lists them because it was asked for with `trades` */
+  private tradeIdsOf(order: any): string[] {
+    const trades: unknown = order?.info?.trades;
+    return Array.isArray(trades) && !isMarginOrder(order.info)
+      ? trades.filter((id) => typeof id === 'string' && id !== '')
+      : [];
+  }
+
+  /** Read one page of a part, paced. Only the call and its mapping differ from part to part */
+  private readPage(
+    part: SyncPartEnum,
+    pacer: KrakenPacer,
+    ...page: Parameters<KrakenExchange['readClosedOrdersPage']>
+  ): Promise<{ rows: SyncRow[]; nextCursor?: string }> {
+    switch (part) {
+      case SyncPartEnum.ORDERS:
+        return pacer.call('ClosedOrders', () =>
+          this.readClosedOrdersPage(...page),
+        );
+      case SyncPartEnum.TRADES:
+        return pacer.call('TradesHistory', () => this.readTradesPage(...page));
+      case SyncPartEnum.LEDGER:
+        return pacer.call('Ledgers', () => this.readLedgerPage(...page));
+    }
+  }
+
+  /**
+   * Read the rows of a part in a period, page by page, by Kraken's cursor (see
+   * `SyncSession.readPages`). The window is the same for every page. The rows that are in the
+   * window but not in the period are dropped.
+   */
+  private async *requestPages(
+    part: SyncPartEnum,
+    period: Period,
+    pacer: KrakenPacer,
+  ): AsyncGenerator<SyncRow[]> {
+    if (period.end < NOTHING_BEFORE) {
+      return;
+    }
+    const window = historyWindow(period);
     const usedCursors = new Set<string>();
     let cursor: string | undefined;
     let pages = 0;
 
     do {
-      const page = await pacer.call('ClosedOrders', () =>
-        this.readClosedOrdersPage(window, cursor),
+      const { rows, nextCursor } = await this.readPage(
+        part,
+        pacer,
+        window,
+        period,
+        cursor,
       );
       pages += 1;
-      onPage?.();
       this.logger.log(
-        `Fetched page ${pages}: ${page.orders.length} orders${closedBetween(page.orders)}`,
+        `Fetched page ${pages}: ${rows.length} ${ROW_NAMES[part]}${timesOf(rows)}`,
       );
-      orders.push(...page.orders);
-
-      cursor = page.nextCursor;
-      if (usedCursors.has(cursor)) {
+      // Before the page is given, so that nothing of a broken answer is saved
+      if (usedCursors.has(nextCursor)) {
         throw new ExchangeNotAvailable('The answer repeats a cursor');
       }
-      usedCursors.add(cursor);
-    } while (cursor);
+      usedCursors.add(nextCursor);
+      cursor = nextCursor;
 
-    return orders;
+      yield rows.filter(
+        ({ time }) => period.start <= time && time <= period.end,
+      );
+    } while (cursor);
+  }
+
+  /** `requestPages`, with a line in the log if it fails. A failure to save a page is not one */
+  private async *readPages(
+    ...args: Parameters<KrakenExchange['requestPages']>
+  ): AsyncGenerator<SyncRow[]> {
+    try {
+      yield* this.requestPages(...args);
+    } catch (error) {
+      this.logSyncFailure(error);
+      throw error;
+    }
+  }
+
+  private logSyncFailure(error: unknown) {
+    // Never the error itself: it may carry what was sent or answered
+    this.logger.error(
+      `[FAILED] Sync from "${this.name}" using key #${this.accessKeyId}: ${describeError(error).description}`,
+    );
   }
 
   /**
@@ -492,51 +721,37 @@ export class KrakenExchange extends BaseExchange {
   }
 
   /**
-   * Fetch the orders of a user that were closed in a window of time (see `closedOrdersWindow`),
-   * all of them or none: a failure of a request fails the sync, with ccxt's own error. An order
-   * that ccxt cannot parse is given as an `UnreadableOrder` (see `parsePage`). Only a
-   * page that Kraken refuses for its rate limit is asked for again, a limited number of times
-   * (see `KrakenPacer`). The pages are read with no wait between them until then; after such a
-   * refusal, the rest of the sync takes about 6 seconds per page of 50 orders.
+   * Run a sync with a session that reads the user's history (see `BaseExchange`). A failure of a
+   * request fails the sync, with ccxt's own error. Only a page that Kraken refuses for its rate
+   * limit is asked for again, a limited number of times. One `KrakenPacer` counts for the whole
+   * session: the pages are read with no wait between them until such a refusal; after it, the rest
+   * of the sync takes about 6 seconds per page.
    *
-   * The requests are made when the Observable is subscribed to. The markets and every page are
-   * read with the strict handling of the key check (see `withStrictAnswers`).
-   *
-   * @param onPage Called once for each page that Kraken has answered
+   * The markets and every page are read with the strict handling of the key check (see
+   * `withStrictAnswers`).
    */
-  syncOrders(
-    startDateObj: Date,
-    endDateObj: Date,
-    onPage?: () => void,
-  ): Observable<any> {
-    return defer(async () => {
-      const sync = `Sync orders from "${this.name}" using key #${this.accessKeyId}`;
-      this.logger.log(
-        `[START] ${sync}: startDate ${startDateObj.toISOString()}, endDate ${endDateObj.toISOString()}`,
-      );
-      try {
-        const pacer = new KrakenPacer();
-        const orders = await this.withoutThrottle(() =>
-          withStrictAnswers(this.exchange, async () => {
-            // Public calls, which do not count for the key
-            await this.loadMarketsOrThrow();
-            return this.readClosedOrders(
-              startDateObj,
-              endDateObj,
-              pacer,
-              onPage,
-            );
-          }),
-        );
-        this.logger.log(`[END] ${sync}`);
-        return orders;
-      } catch (error) {
-        // Never the error itself: it may carry what was sent or answered
-        this.logger.error(
-          `[FAILED] ${sync}: ${describeError(error).description}`,
-        );
-        throw error;
-      }
-    });
+  async withSyncSession(
+    sync: (session: SyncSession) => Promise<void>,
+  ): Promise<void> {
+    const name = `Sync from "${this.name}" using key #${this.accessKeyId}`;
+    this.logger.log(`[START] ${name}`);
+    const pacer = new KrakenPacer();
+    await this.withoutThrottle(() =>
+      withStrictAnswers(this.exchange, async () => {
+        try {
+          // Public calls, which do not count for the key
+          await this.loadMarketsOrThrow();
+        } catch (error) {
+          this.logSyncFailure(error);
+          throw error;
+        }
+        await sync({
+          readPages: (part, period) => this.readPages(part, period, pacer),
+          tradeIdsOf: (order) => this.tradeIdsOf(order),
+          readTradesById: (ids) => this.readTradesById(ids, pacer),
+        });
+      }),
+    );
+    this.logger.log(`[END] ${name}`);
   }
 }
