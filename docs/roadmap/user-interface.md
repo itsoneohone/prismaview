@@ -8,8 +8,9 @@ in, and how it talks to the API.
 
 The plan must cover these, found while building the key checks and the Kraken sync:
 - **Adding a key is slow.** Before a key is stored, the API makes test calls to the
-  exchange. Worked out from the code, not timed: Binance about 1 second, Kraken about
-  4 seconds (two calls, with 3 seconds between them), Bitstamp about 22 to 25 seconds. If
+  exchange. Bitstamp took about 22 seconds (measured 2026-12-24).
+  The others are worked out from the code, not timed: Binance about 1 second, Kraken about
+  4 seconds (two calls, with 3 seconds between them). If
   the exchange answers slowly, it can take up to about 23 seconds for Kraken (10 for each
   call) and 2.5 minutes for Bitstamp. The screen must show
   that the check is running, say it can take up to half a minute, and stop a second

@@ -48,7 +48,6 @@ What needs fixing, what gets upgraded next, and what we want to build. Only open
       dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
 - [ ] **Does the `-tp` option parse?** Run `cli:start -tp 2`: a two-letter option after one
       dash may be read as `-t -p`.
-- [ ] **Do the end-to-end tests need RabbitMQ running?** Run them with RabbitMQ stopped.
 - [ ] **Which port does the app use when `APP_PORT` is unset?**
 - [ ] **Try trailing orders by hand** (not in CI), with a real key that has closed
       `trailing-stop` and `trailing-stop-limit` orders. How does Kraken report their prices in
@@ -59,7 +58,9 @@ What needs fixing, what gets upgraded next, and what we want to build. Only open
       It also throws, filled or not, on an order of any type whose `descr.price` starts with
       `#` and is not in percent, and on a stop-loss or take-profit type, `-limit` or not, whose
       `descr.price2` is in percent or starts with `#` (also only offline). Does Kraken report
-      closed orders that way? Record the outcome here.
+      closed orders that way? Record the outcome in `README.md` or beside the code.
+- [ ] **Does Kraken still return the orders of a pair that is no longer in `AssetPairs`,** and under
+      which name? The app handles such a pair (`kraken-unlisted-pair.ts`), but it was seen only offline.
 - [ ] **Does anything connect to the socket.io gateway,** and does the JWT guard protect it?
       It allows any origin. Connect with no token and send `events`.
 

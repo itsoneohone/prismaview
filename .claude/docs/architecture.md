@@ -11,8 +11,8 @@ timestamp: 2026-12-26
 <!-- Fill this in as you work on the project. This helps Claude Code understand your codebase. -->
 
 All paths are relative to `apps/api/` unless they start at the repository root. Each claim
-was checked against the source on 2026-12-12, except in the passages on the order sync and its
-job, which were checked on 2026-12-26.
+was checked against the source on 2026-12-12, except in the passages on the order sync, its
+job and what an exchange key may do, which were checked on 2026-12-26.
 
 ## Overview
 
@@ -96,15 +96,15 @@ and page size. Only Kraken implements order sync; Binance and Bitstamp throw.
 promise to users is that the app only reads their history, and refuses a key that can trade, withdraw
 or move funds. Two things keep it. Each exchange class has a list of the requests it may send, and any
 other fails before it is sent. And `validateCredentials` checks the key when it is added, and a Kraken
-key again before each sync, as a user can widen it later. When in doubt, the check refuses the key or
-answers 502; it never accepts one because an answer is missing. The permissions, and what each answer means,
+key again before each sync, as a user can widen it later. When in doubt, the check refuses the key, or
+answers 502 or 500; it never accepts one because an answer is missing. The permissions, and what each answer means,
 are in "Exchange key permissions" in `README.md`.
 
 | Exchange | How the check knows | Tried with real keys, December 2026 |
 |---|---|---|
 | Kraken | `ClosedOrders` must work, then `GetApiKeyInfo` lists the permissions that are on. A name that the app does not know refuses the key | the list follows a change to the key at once |
-| Binance | one call, `apiRestrictions`, gives each permission as true or false. A missing one counts as on | all the fields the check reads were in the answer |
-| Bitstamp | no call lists the permissions, so each forbidden call is tried and must come back "No permission found" | Bitstamp looks at the permission before the request, and one switch covers the withdrawals of all coins |
+| Binance | one call, `apiRestrictions`, gives each permission as true or false. A missing one refuses the key | all the fields the check reads were in the answer |
+| Bitstamp | `user_transactions/` must work. No call lists the permissions, so 13 calls, one for each permission we know of, are tried, and each must come back "No permission found" | Bitstamp looks at the permission before the request, and one switch covers the withdrawals of all coins |
 
 Nine of Bitstamp's calls ask for an order, a withdrawal or a transfer, always of amount 0. They are the
 only such calls in the app, and nothing else may be added to them.
@@ -206,6 +206,8 @@ key is read from the environment.
 Why the sync works this way (decided December 2026):
 - **In the API's own process,** with a row for its state: no queue, no way to cancel a sync, no list of
   past ones. A sync that a restart cuts short is started again by the user.
+- **One sync at a time for each key,** as two would share its rate limit, and each could push the other
+  over it.
 - **A dead job is known by the age of `updatedAt`,** so one check serves every cause, and a live sync is
   not taken for a dead one because another copy of the API starts. Not chosen: a separate "alive" signal,
   which a sync that hangs would still send; and a check every minute, a background task for rows that

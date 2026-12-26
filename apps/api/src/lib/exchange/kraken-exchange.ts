@@ -157,7 +157,8 @@ interface HistoryWindow {
  * Whole seconds are sent, as Kraken's docs do not say how it compares fractions. Both are rounded
  * outwards, so the window is longer than the period, never shorter: the rows outside the period are
  * dropped later.
- * - `start` is one second less, as Kraken leaves out the start itself. It is never below 0.
+ * - `start` is one second less, as Kraken leaves out the start itself. It is never below 0,
+ *   which Kraken accepts (seen with a real key, 2026-12-25).
  * - `end` is the next whole second, also for a period that ends on one. Its last millisecond
  *   includes the rows that Kraken dates some microseconds later.
  */

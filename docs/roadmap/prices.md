@@ -29,9 +29,10 @@ If none had a trade in that minute, the last price before it is used, from Binan
 it is not there, from Bitstamp's USD market: a candle without a trade (volume 0) repeats the last price, and
 if there is no candle, the last one of the 7 days before counts. One USDT always counts as one USD.
 
-This is the logic of the price command: a direct market first, USD in between as the fallback, Bitstamp
-before Binance. New are the USDT market, for coins that Bitstamp does not list, and the look at whether there was
-a trade. The command looks at the quote coins of orders only; the service looks at trades and transfers.
+This is the logic of `PriceService.findTickerSymbolToMarkets`: a direct market first, USD in between as the
+fallback, Bitstamp before Binance. That function only lists the markets, and no command calls it today: the price
+command (`prices-handler`) fetches one given market from one given exchange. New are the USDT market, for coins that Bitstamp does not list, and the look at whether there was
+a trade. The function looks at the quote coins of orders only; the service looks at trades and transfers.
 
 Currencies: the European Central Bank's daily rates (its data API needs no key). `usdRate` is the bank's USD
 rate divided by its rate for the currency, and for EUR the USD rate itself. A day's rate is
