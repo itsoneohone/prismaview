@@ -3,7 +3,7 @@ type: reference
 title: PrismaView code conventions
 description: The patterns apps/api follows — tools and versions, style, tests, commits, errors and file layout — and the rules a change must respect.
 tags: [conventions, nestjs, testing]
-timestamp: 2026-12-25
+timestamp: 2026-12-26
 ---
 
 # Code Conventions
@@ -48,8 +48,10 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   `Decimal(36,18)`, except in `Order`, which has `Decimal(20,8)` (`fee` a nullable
   `Decimal(16,8)`, `null` when the exchange gives no fee),
   and new code builds amounts with Prisma's `Decimal`
-  (the order sync still passes ccxt's numbers straight to the columns).
-  The `timestamp` of `Order` and `Price` is a `BigInt`; `Trade` and `Transfer` have only `datetime`.
+  (for orders, the sync still passes ccxt's numbers straight to the columns; the amounts of trades and
+  ledger rows never go through a JavaScript number).
+  The `timestamp` of `Order` and `Price` is a `BigInt`; `Trade`, `Transfer` and `LedgerEntry` have only
+  `datetime`.
 - **Never return an access key's secret** from the API, and store it only encrypted: it is
   encrypted only in `AccessKeyService` create and decrypted only in the order sync, through
   `SecretCipherService`.
@@ -65,7 +67,8 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   never edit `src/generated`. A new migration must not drop the unique index
   `order_userId_orderId_no_exchange_key`: it is written by hand in SQL, and Prisma does not know it.
 - **Never store a wallet address**: take every address out of an exchange's answer before it goes
-  into `Transfer.rawData`.
+  into `LedgerEntry.rawData` or `Transfer.rawData`. For a ledger row, only the fields known to hold
+  none are stored.
 
 ## Testing
 
@@ -75,25 +78,28 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   `__tests__/` folder; run them with `test:run` (the Jest settings are in `package.json`).
 - Every `test:*` script runs Jest through `node --experimental-vm-modules`. Keep the flag: Jest
   needs it to load the ES-module NestJS 12 packages. There is no global setup file.
-- Unit tests mock their dependencies, never the method under test. Prisma is mocked one of two
-  ways: `mockDeep<PrismaClient>()` from jest-mock-extended given with `useValue`, or
+- Unit tests mock their dependencies, never the method under test. Prisma is mocked one of three
+  ways: `mockDeep<PrismaClient>()` from jest-mock-extended given with `useValue`;
   `jest.mock('.../prisma/prisma.service.ts')`, which picks up
-  `src/prisma/__mocks__/prisma.service.ts`. Other services and the cache are `jest.fn()`
-  objects given with `useValue`; an exchange call is stubbed at the ccxt method. Test data comes
+  `src/prisma/__mocks__/prisma.service.ts`; or, for the order sync, `syncTables()`
+  (`src/order/stubs/sync-tables.ts`), which keeps the tables in memory. Other services and the cache
+  are `jest.fn()` objects given with `useValue`; an exchange call is stubbed at the ccxt method, or the
+  real client runs on a faked network (`fakeNetwork` in `src/lib/exchange/stubs`). Test data comes
   from `stubs/` folders (faker).
 - Always `await` (or return) `expect(promise).resolves` and `.rejects`; without it the assertion
   never runs. Never commit `describe.only` or `it.only`, or a test that only asserts `true`. A
   test's name says what it checks.
 - End-to-end: `test/app.e2e-spec.ts` (with `test/access-key-encryption-key.e2e-spec.ts`, the
   start-time check of the encryption key, and `test/interrupted-sync.e2e-spec.ts`, how a sync's
-  job recovers from a stop of the API, a sync that hangs and a database error), run with
+  job recovers from a stop of the API, a sync that hangs and a database error, and that trades and
+  ledger rows are stored and built once), run with
   `test:e2e:run` against a real PostgreSQL and Redis. `app.e2e-spec.ts` boots the HTTP app from
   `appMetadata`, so the start hook of the `AppModule` class does not run there; a test of the
   hook builds `AppModule` with `NestFactory`, or calls it on a `new AppModule` with fake timers
   (`src/app/__tests__/app.module.spec.ts`). `app.e2e-spec.ts` calls the app over HTTP with
   pactum, and
-  empties the user, user setting, access key, order, trade, transfer and order sync job tables
-  first. **It refuses
+  empties the user, user setting, access key, order, trade, transfer, ledger entry, order sync job and
+  sync progress tables first. **It refuses
   to run unless the database in `DATABASE_URL` ends in `_test`**; every spec that empties the
   database calls `assertTestDatabase` (`test/assert-test-database.ts`) first. It stubs the
   exchange credential check.
@@ -124,11 +130,14 @@ Paths are relative to `apps/api/` unless they start at the repository root. See
   except that starting a sync of an access key whose sync is already running answers 409 with the
   running job's `jobId`. Any other error that is not an HTTP exception is logged and answers 500.
   An error that ends an order sync after its 202 has no request to answer: the job ends as
-  `FAILED`, with the message the request would have answered. Two exceptions: if that cannot be
+  `FAILED`, with a message that names the part, if one had begun, then gives what the request would
+  have answered. Two exceptions: if that cannot be
   saved, the job stays `RUNNING` until the check for dead jobs marks it, with the check's own
   message; a job that the check has marked already keeps that message (step 7 of "Orders: sync
   from an exchange" in [architecture](architecture.md)).
-- Log with a per-class `new Logger(ClassName.name)`.
+- Log with a per-class `new Logger(ClassName.name)`, or in a file of functions a logger with a fixed name.
+- In the order sync, log a database error by its class and code, with the stack if it helps to find the
+  fault, never its text, which can quote amounts.
 
 ## File Organization
 
