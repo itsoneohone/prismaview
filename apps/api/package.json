@@ -57,7 +57,7 @@
     "amqp-connection-manager": "^5.0.1",
     "amqplib": "^2.4.4",
     "argon2": "^0.45.3",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "cache-manager": "^7.2.12",
     "cacheable": "^2.6.0",
     "ccxt": "^4.5.98",
