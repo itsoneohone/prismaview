@@ -5,6 +5,7 @@ import { HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { Prisma } from '@/generated/prisma/client';
 import { AccessKeyStub } from '@access-key/stubs';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { AppClientModule } from '@app/app.client.module';
@@ -680,16 +681,219 @@ describe('The recovery of an order sync', () => {
       expect(row).toMatchObject({
         accessKeyId,
         exchange: 'KRAKEN',
-        isBuilt: false,
+        // The name of the coin of L-1 is too long for a transfer
+        isBuilt: row.ledgerId !== 'L-1',
         builtTradeId: null,
-        builtTransferId: null,
       });
     }
+    const transfers = await prisma.transfer.findMany({
+      where: { userId },
+      orderBy: { datetime: 'asc' },
+    });
+    expect(transfers).toMatchObject(
+      stored.slice(1).map(({ ledgerId, builtTransferId, rawData }) => ({
+        id: builtTransferId,
+        transferId: ledgerId,
+        kind: 'DEPOSIT',
+        accessKeyId,
+        rawData,
+      })),
+    );
     expect(stored[0].amount.toFixed()).toBe(exact);
     expect(stored[0].currency).toBe('X'.repeat(100));
     expect(stored[1].rawData).toEqual(
       krakenLedgerRow(at('2024-01-02T00:00:00Z')),
     );
+  });
+
+  describe('that builds from the ledger', () => {
+    const time = new Date('2024-01-16T00:00:00Z').getTime() / 1000;
+    const amount = '0.123456789012345678';
+    // A sale: the ledger alone makes a purchase of USD of it, so the pair is another one
+    const sale = {
+      'L-1': krakenLedgerRow(time, {
+        refid: 'T-1',
+        type: 'trade',
+        asset: 'XXBT',
+        amount: `-${amount}`,
+        fee: '0',
+      }),
+      'L-2': krakenLedgerRow(time, {
+        refid: 'T-1',
+        type: 'trade',
+        amount: '50',
+        fee: '0.07',
+      }),
+    };
+    const listed = {
+      'T-1': krakenTrade('O-1', time, { type: 'sell', vol: amount }),
+    };
+    const built = {
+      tradeId: 'T-1',
+      orderId: 'O-1',
+      source: 'TRADES',
+      side: 'SELL',
+      symbol: 'BTC/USD',
+      feeCurrency: 'USD',
+    };
+    type Account = {
+      ledger?: Parameters<typeof krakenLedgerAccount>[0];
+      trades?: Parameters<typeof krakenTradesAccount>[0];
+    };
+    let app: Awaited<ReturnType<typeof startApp>>;
+
+    beforeEach(async () => {
+      exchangeSync.mockRestore();
+      app = await startApp();
+    });
+
+    const start = async (
+      { ledger = {}, trades = {} }: Account,
+      keyId = accessKeyId,
+    ) => {
+      const client = new KrakenExchange({
+        userId,
+        accessKeyId: keyId,
+        exchange: 'KRAKEN',
+        key: 'the-exchange-key',
+        secret: Buffer.from('the-exchange-secret').toString('base64'),
+      });
+      fakeNetwork(client.exchange, {
+        ...krakenMarketAnswers,
+        ...krakenTradesAccount(trades),
+        ClosedOrders: krakenAccount({}),
+        Ledgers: krakenLedgerAccount(ledger),
+      });
+      const accessKey = await prisma.accessKey.findUniqueOrThrow({
+        where: { id: keyId },
+      });
+      jest.spyOn(ExchangeFactory, 'create').mockReturnValue(client);
+      const { jobId } = await app.syncJobs.start(
+        userId,
+        accessKey,
+        SyncMode.ALL,
+      );
+      return jobId;
+    };
+    const sync = async (account: Account) => {
+      const jobId = await start(account);
+      await app.syncJobs.waitForJobs();
+      return storedJob(jobId);
+    };
+    const expectOneTrade = async () => {
+      const trades = await prisma.trade.findMany({ where: { userId } });
+      expect(trades).toMatchObject([built]);
+      expect(trades[0].fee.toFixed()).toBe('0.07');
+      expect(trades[0].amount.toFixed()).toBe(amount);
+      const rows = await prisma.ledgerEntry.findMany({ where: { userId } });
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          isBuilt: true,
+          builtTradeId: trades[0].id,
+        });
+      }
+      expect(await prisma.transfer.count({ where: { userId } })).toBe(0);
+    };
+    /** Do something in each transaction of the app, after its work and before its end */
+    const beforeCommit = (
+      act: (tx: Prisma.TransactionClient) => Promise<void>,
+    ) => {
+      const transaction = app.prisma.$transaction.bind(app.prisma);
+      return jest.spyOn(app.prisma, '$transaction').mockImplementation(((
+        work: (tx: Prisma.TransactionClient) => Promise<unknown>,
+        options: object,
+      ) =>
+        transaction(async (tx) => {
+          const result = await work(tx);
+          await act(tx);
+          return result;
+        }, options)) as never);
+    };
+
+    it.each<[string, Account, Account]>([
+      ['the list', { trades: listed }, { ledger: sale }],
+      ['the ledger', { ledger: sale }, { trades: listed }],
+    ])(
+      'stores a trade once, with the fee of the ledger, if it comes first from %s',
+      async (_name, first, second) => {
+        expect(await sync(first)).toMatchObject({ state: 'DONE' });
+        expect(await sync(second)).toMatchObject({ state: 'DONE' });
+        await expectOneTrade();
+
+        const both = { ledger: sale, trades: listed };
+        expect(await sync(both)).toMatchObject({
+          state: 'DONE',
+          savedTradeCount: 0,
+          skippedTradeCount: 1,
+        });
+        await expectOneTrade();
+      },
+    );
+
+    it('stores a trade once if two keys of the account sync at the same time', async () => {
+      const { id: secondKeyId } = await prisma.accessKey.create({
+        data: {
+          ...AccessKeyStub(userId),
+          secret: new SecretCipherService(new ConfigService()).encrypt('s'),
+        },
+      });
+      let second: Promise<number> | undefined;
+      beforeCommit(async (tx) => {
+        if (second || (await tx.trade.count({ where: { userId } })) === 0) {
+          return;
+        }
+        // The first key has built the trade, and nobody else can see it yet
+        second = start({ trades: listed }, secondKeyId);
+        for (let waiting = 0; waiting === 0;) {
+          [{ waiting }] = await tx.$queryRaw<{ waiting: number }[]>`
+            SELECT count(*)::int AS waiting FROM pg_locks
+            WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))`;
+        }
+      });
+
+      expect(await sync({ ledger: sale })).toMatchObject({ state: 'DONE' });
+      const secondJobId = await second;
+      await app.syncJobs.waitForJobs();
+
+      expect(await storedJob(secondJobId)).toMatchObject({
+        state: 'DONE',
+        savedTradeCount: 1,
+      });
+      await expectOneTrade();
+    });
+
+    it('goes on at the next sync if the build stops, with no batch saved in part', async () => {
+      const ledger = Object.fromEntries(
+        Array.from({ length: 60 }, (_, i) => [
+          `L-${i}`,
+          krakenLedgerRow(time + i),
+        ]),
+      );
+      const countTransfers = () => prisma.transfer.count({ where: { userId } });
+      const stop = beforeCommit(async (tx) => {
+        if ((await tx.transfer.count({ where: { userId } })) === 60) {
+          throw new Error('stop');
+        }
+      });
+
+      expect(await sync({ ledger })).toMatchObject({
+        state: 'FAILED',
+        part: 'LEDGER',
+        savedLedgerCount: 60,
+      });
+      expect(await countTransfers()).toBe(50);
+      expect(
+        await prisma.ledgerEntry.count({ where: { userId, isBuilt: true } }),
+      ).toBe(50);
+
+      stop.mockRestore();
+      expect(await sync({ ledger })).toMatchObject({ state: 'DONE' });
+      expect(await countTransfers()).toBe(60);
+      expect(
+        await prisma.ledgerEntry.count({ where: { userId, isBuilt: false } }),
+      ).toBe(0);
+    });
   });
 
   // Prisma does not know them, so a generated migration could drop them

@@ -65,6 +65,20 @@ const readPair = (exchange: kraken, pair: unknown) => {
   return { symbol: `${base}/${quote}`, base, quote };
 };
 
+/**
+ * Read the fee of one of Kraken's trades. It can be negative: a rebate. Kraken gives it in the quote
+ * currency, whatever it was paid in.
+ */
+export const readTradeFee = (
+  trade: unknown,
+  quote: string,
+): Pick<ExchangeTrade, 'fee' | 'feeCurrency'> => {
+  const { fee } = (trade ?? {}) as Record<string, unknown>;
+  return fee === undefined || fee === null
+    ? { fee: null, feeCurrency: null }
+    : { fee: readAmount(fee, 'fee'), feeCurrency: quote };
+};
+
 const readTrade = (
   exchange: kraken,
   trade: Record<string, unknown>,
@@ -78,7 +92,6 @@ const readTrade = (
     throw new UnreadableRowError('it has no date');
   }
   const coins = readPair(exchange, trade.pair);
-  const hasFee = trade.fee !== undefined && trade.fee !== null;
   return {
     ...coins,
     orderId:
@@ -90,9 +103,7 @@ const readTrade = (
     price: readPositive(trade.price, 'price'),
     amount: readPositive(trade.vol, 'amount'),
     cost: readPositive(trade.cost, 'cost'),
-    // It can be negative: a rebate. Kraken gives it in the quote currency, whatever it was paid in
-    fee: hasFee ? readAmount(trade.fee, 'fee') : null,
-    feeCurrency: hasFee ? coins.quote : null,
+    ...readTradeFee(trade, coins.quote),
     rawData: trade as Prisma.InputJsonObject,
   };
 };

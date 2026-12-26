@@ -5,7 +5,7 @@ import { NotSavedRow, PageSaver } from '@order/sync-part';
 
 /**
  * Make the function that saves one page of the ledger of a key. Each row is stored as it is, whatever
- * its type, and as not built yet. A row that is stored already is skipped, whichever key of the user
+ * its type, and as not built yet (see `buildFromLedger`). A row that is stored already is skipped, whichever key of the user
  * read it, and one that could not be read is logged and listed in `notSaved`.
  */
 export function ledgerSaver({

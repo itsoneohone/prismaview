@@ -616,8 +616,9 @@ describe('OrderSyncJobService', () => {
       await service.waitForJobs();
 
       // The part, twice, the start of the period, three pages and its end; for the trades and
-      // the ledger the same without a page, and the search for the trades that the orders lack
-      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1 + 4);
+      // the ledger the same without a page, the search for the trades that the orders lack,
+      // and one batch of the build from the ledger
+      expect(tables.$transaction).toHaveBeenCalledTimes(7 + 4 + 1 + 4 + 1);
       for (const [, { timeout }] of tables.$transaction.mock.calls) {
         expect(timeout).toBeGreaterThan(5_000);
         expect(timeout).toBeLessThan(60_000);

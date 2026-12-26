@@ -19,6 +19,7 @@ export function syncTables() {
   const progress: Row[] = [];
   const orders: Row[] = [];
   const trades: Row[] = [];
+  const transfers: Row[] = [];
   const ledger: Row[] = [];
   let lastId = 0;
   let lastJobId = 0;
@@ -38,6 +39,9 @@ export function syncTables() {
           row[column],
         );
         return found >= gte && found <= lte && found < lt;
+      }
+      if (value?.not !== undefined) {
+        return row[column] !== value.not;
       }
       if (value?.gt !== undefined) {
         return row[column] > value.gt;
@@ -174,8 +178,48 @@ export function syncTables() {
       }
       return { count };
     }),
+    create: jest.fn(async ({ data }: Row) => {
+      const { count } = await trade.createMany({ data: [data] });
+      return { ...trades.at(-count) };
+    }),
+    update: jest.fn(async ({ where, data }: Row) => {
+      const row = trades.find(({ id }) => id === where.id);
+      change(row, data);
+      return { ...row };
+    }),
+  };
+  const transfer = {
+    findMany: jest.fn(async ({ where }: Row) =>
+      transfers.filter((row) => matches(row, where)).map((row) => ({ ...row })),
+    ),
+    create: jest.fn(async ({ data }: Row) => {
+      const { userId, exchange, kind, transferId } = data;
+      const key = { userId, exchange, kind, transferId };
+      if (transfers.some((other) => matches(other, key))) {
+        throw duplicateRow();
+      }
+      const row = { id: nextId(), ...data };
+      transfers.push(row);
+      return { ...row };
+    }),
+    deleteMany: jest.fn(async ({ where }: Row) => {
+      const found = transfers.filter((row) => matches(row, where));
+      found.forEach((row) => transfers.splice(transfers.indexOf(row), 1));
+      return { count: found.length };
+    }),
   };
   const ledgerEntry = {
+    findMany: jest.fn(async ({ where, take }: Row) =>
+      ledger
+        .filter((row) => matches(row, where))
+        .slice(0, take)
+        .map((row) => ({ ...row })),
+    ),
+    updateMany: jest.fn(async ({ where, data }: Row) => {
+      const found = ledger.filter((row) => matches(row, where));
+      found.forEach((row) => change(row, data));
+      return { count: found.length };
+    }),
     createMany: jest.fn(async ({ data, skipDuplicates }: Row) => {
       let count = 0;
       for (const row of data as Row[]) {
@@ -186,15 +230,26 @@ export function syncTables() {
           }
           continue;
         }
-        ledger.push({ id: nextId(), isBuilt: false, ...row });
+        ledger.push({
+          id: nextId(),
+          isBuilt: false,
+          builtTradeId: null,
+          builtTransferId: null,
+          ...row,
+        });
         count += 1;
       }
       return { count };
     }),
   };
-  // The one statement written by hand, which appends to the job's list
+  // The two statements written by hand: one locks the user, and the other appends to the job's list.
+  // Nothing runs at the same time here, so the lock does nothing
   const $executeRaw = jest.fn(
-    async (_sql: TemplateStringsArray, notSaved: string, jobId: number) => {
+    async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      if (sql.join().includes('pg_advisory_xact_lock')) {
+        return 1;
+      }
+      const [notSaved, jobId] = values as [string, number];
       const job = jobs.find(({ id }) => id === jobId);
       job.notSaved = [...job.notSaved, ...JSON.parse(notSaved)];
       return 1;
@@ -203,7 +258,7 @@ export function syncTables() {
   const $transaction = jest.fn(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async (work: (tx: object) => Promise<unknown>, _options?: Row) => {
-      const tables = [jobs, progress, orders, trades, ledger];
+      const tables = [jobs, progress, orders, trades, transfers, ledger];
       const before = tables.map((rows) => rows.map((row) => ({ ...row })));
       try {
         return await work({
@@ -211,6 +266,7 @@ export function syncTables() {
           syncProgress,
           order,
           trade,
+          transfer,
           ledgerEntry,
           $executeRaw,
         });
@@ -226,13 +282,16 @@ export function syncTables() {
     progress,
     orders,
     trades,
+    transfers,
     ledger,
     orderSyncJob,
     syncProgress,
     order,
     trade,
+    transfer,
+    ledgerEntry,
     $transaction,
-    // The orders, trades and ledger rows are not here: a sync may use them only through a transaction
+    // The orders, trades, transfers and ledger rows are not here: a sync may use them only through a transaction
     prisma: {
       orderSyncJob,
       syncProgress,

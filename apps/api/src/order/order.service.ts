@@ -31,6 +31,7 @@ import { getCryptoExchange } from '@lib/exchange/shared/utils';
 import { assertKeyAccepted } from '@access-key/key-check-answer';
 import { SecretCipherService } from '@access-key/secret-cipher.service';
 import { throwSyncFailureAnswer } from '@order/sync-failure-answer';
+import { buildFromLedger } from '@order/ledger-build';
 import { ledgerSaver } from '@order/sync-ledger';
 import {
   findUnreadPeriods,
@@ -325,8 +326,9 @@ export class OrderService {
    * The returned function reads the orders, then the trades, then by id the trades that the orders of
    * this sync still lack (see `syncMissingTrades`), then the ledger. A key that may not read the ledger
    * still syncs: no call is made for it, nothing of it counts as read, and the function returns a
-   * sentence that says so. It saves each page as it is read (see `syncPart`), so what was saved before a
-   * failure stays. A read that fails gets its message from `throwSyncFailureAnswer`; any other
+   * sentence that says so. Last, it builds trades and transfers from the stored rows of the ledger (see
+   * `buildFromLedger`), as a part of the ledger. It saves each page as it is read (see `syncPart`), so
+   * what was saved before a failure stays. A read that fails gets its message from `throwSyncFailureAnswer`; any other
    * failure is a plain Error; if the job has ended meanwhile, it is a `SyncJobEndedError`. An order
    * that cannot be stored is not a failure: it is left out, logged and listed in the job's
    * `notSaved` with the reason (see `_mapOrders`), as is one that the exchange's class cannot parse.
@@ -459,6 +461,9 @@ export class OrderService {
             }
             return this._throwFetchError(error, tradesDenied);
           });
+        // Also if this key may not read the ledger: an earlier sync, or that of another key, can have
+        // left rows
+        await buildFromLedger(this.prisma, jobId, accessKey);
       } catch (error) {
         this._throwSyncError(error);
       }

@@ -7,7 +7,8 @@ It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and Rabb
 talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 - **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders,
-  your trades and the rows of your ledger into the database, in the background. Kraken works today;
+  your trades and the rows of your ledger into the database, in the background, and makes trades and
+  transfers (deposits, withdrawals, rewards) of the ledger. Kraken works today;
   Binance and Bitstamp are listed but their order sync is not built. You can also add, change and
   delete orders by hand. For the permissions the key needs, see [Exchange key permissions](#exchange-key-permissions).
 - **Prices:** the `prices-handler` command fetches 1-minute price candles for a market (for
@@ -299,12 +300,13 @@ An order can be filled by several trades. About the trades:
   not count as read for that time, so a `RECENT` still reads it. The app does not look at orders that
   were stored with another key: a `RECENT` reads their trades. The other modes do not need any of
   this, as they read the trades from the start.
-- **Trades on margin are left out,** and only counted. Their orders are stored.
+- **Trades on margin are left out,** and only counted. Their orders are stored, and what they cost is
+  stored from the ledger (see below).
 - **The coins have the app's own names:** `BTC` for Kraken's `XBT` and `XXBT`, `EUR` for `ZEUR`, `ETH`
   for `ETH2`. A coin in another wallet of Kraken, such as `ETH.F` or `MATIC04.S`, has the name of the
   coin. A name that the app does not know is stored as Kraken gives it.
-- **The fee is in the quote currency,** as Kraken lists it with the trade. Kraken can have taken it in
-  another coin.
+- **The fee is the one in your ledger,** in the coin that it was really paid in. Until the ledger rows of
+  the trade are there, it is the fee that Kraken lists with the trade, in the quote currency.
 - **A trade that the app cannot read,** such as one of a pair that cannot be split (see above), or that
   Kraken does not return when asked by id, does not stop the sync. It is listed under `notSaved` like
   an order. For a pair that Kraken no longer lists, a trade can name it in an older form, such as
@@ -315,8 +317,8 @@ The ledger is Kraken's list of every change of your balance: trades, fees, depos
 staking, instant buys. About its rows:
 
 - **They are stored as Kraken gives them, of every type,** also one that the app does not know. Each
-  changes the balance of one coin by its amount minus its fee. The app does not make trades or
-  transfers of them yet.
+  changes the balance of one coin by its amount minus its fee. At the end of a sync the app makes trades
+  and transfers of them (see below).
 - **The coins have the app's own names,** as for the trades. Kraken's own name is stored too.
 - **They hold no wallet address.** Only the fields that Kraken's ledger is known to have are stored.
 - **A key without the permission "Query ledger entries" still syncs.** The ledger is left out, the
@@ -325,6 +327,34 @@ staking, instant buys. About its rows:
 - **A row that the app cannot read,** such as one without an amount, is listed under `notSaved`.
 - **Two keys of the same account share the rows,** as with the trades. Each key reads the whole ledger
   once for itself.
+
+At the end of each sync, the app makes trades and transfers of the ledger rows that it has not used yet,
+also those of an earlier sync or of another key. The rows of one event share Kraken's reference id:
+
+| Rows in the ledger | Become |
+| --- | --- |
+| `trade`, `spend` and `receive`, `adjustment`, `conversion` | one trade |
+| `deposit`, `withdrawal` | a transfer `DEPOSIT` or `WITHDRAWAL` |
+| `staking`, `reward`, `dividend`, `credit`, and any airdrop | a transfer `REWARD` |
+| `transfer` to or from staking, an automatic allocation, a migration | a transfer `INTERNAL` |
+| `transfer` for the delisting of a coin | transfers `INTERNAL` if you got as much of the new coin as you had of the old, else one trade |
+| `margin`, `rollover`, `settled` | a transfer `OTHER` for each row, and no trade |
+| the conversion of small balances ("dust sweeping") | a transfer `OTHER` for each row, as the app has no prices to share the received amount between the coins |
+| any other | a transfer `OTHER` |
+
+- **A trade that is in both the trades and the ledger is stored once,** whichever comes first. The ledger
+  gives its fee, the list of trades everything else. If the ledger has fees in more than one coin for
+  it, the fee stays the one that Kraken lists.
+- **A trade that only the ledger has,** such as an instant buy, is stored as a purchase of the coin that you
+  got, paid with the coin that you gave. Its price is worked out from the two amounts, before the fee. If
+  it has fees in more than one coin, it is stored without a fee.
+- **A trade with one side missing waits** until a later sync brings the other. This is no error.
+- **Rows that do not make one trade,** such as those with three coins, or with two forms of one coin, become
+  a transfer each.
+- **A row whose coin has a name of more than 32 characters** stays in the ledger only. The server's log
+  gives its number in the database.
+- **A row is used once.** A trade or transfer that was deleted does not come back from the ledger. If
+  a sync brings a deleted trade back from Kraken's list of trades, it gets the fee of the ledger again.
 
 **A Kraken key with a query start date gives only part of your history:** Kraken returns nothing
 older, and the app does not notice that something is missing. Make the key without such a date.
@@ -363,13 +393,15 @@ not wait for the orders, trades and ledger rows, which are fetched and saved in 
 
 - **`state`:** `RUNNING`, `DONE` or `FAILED`. What was saved before a sync failed stays.
 - **`startedAt`, `endedAt`:** when the sync started and ended. `endedAt` is `null` while it runs.
-- **`part`:** what the sync is reading: `ORDERS`, then `TRADES`, then `LEDGER`. After a failure it
+- **`part`:** what the sync is reading: `ORDERS`, then `TRADES`, then `LEDGER`, which includes making
+  trades and transfers of the ledger, also for a key that may not read it. After a failure it
   says where the sync stopped. It is `null` before the first part and once the sync is `DONE`.
 - **`pagesRead`:** how many pages the app has read and saved so far, of up to 50 orders,
   100 trades or 50 ledger rows. A request for trades by id counts as a page.
 - **`savedCount`, `skippedCount`:** how many orders were saved, and how many were skipped because
   they were already stored.
-- **`savedTradeCount`, `skippedTradeCount`:** the same for the trades.
+- **`savedTradeCount`, `skippedTradeCount`:** the same for the trades that Kraken lists. One that the app
+  had only from the ledger until then counts as saved. Trades made of the ledger are not counted.
 - **`marginTradeCount`:** how many trades were left out because they were on margin.
 - **`savedLedgerCount`, `skippedLedgerCount`:** how many ledger rows were saved, and how many were
   skipped because they were already stored.

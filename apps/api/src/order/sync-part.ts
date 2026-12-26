@@ -88,6 +88,24 @@ export function whileRunning<R>(
   );
 }
 
+// The first number of the key of the lock below. It only has to differ from that of any other lock
+const USER_LOCK = 1;
+
+/**
+ * Let no other transaction that calls this for the same user go on until this one ends. Whoever looks
+ * for a trade and then stores one, or builds from the ledger, calls it before looking: without it, the
+ * syncs of two keys could each miss what the other is about to store.
+ *
+ * Call it inside `whileRunning`, so that the job's row is always locked first and two syncs cannot
+ * wait for each other.
+ */
+export async function lockUser(
+  tx: Prisma.TransactionClient,
+  userId: number,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${USER_LOCK}::int, ${userId}::int)`;
+}
+
 /**
  * Save one page of rows and what was done with them, only while the job is RUNNING.
  *

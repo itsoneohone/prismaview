@@ -209,7 +209,7 @@ describe('The ledger of a sync', () => {
     },
   );
 
-  it('should be stored with the user, the key and the exchange, as not built yet', async () => {
+  it('should be stored with the user, the key and the exchange, and built', async () => {
     await sync(SyncMode.ALL, {
       account: { 'L-1': ['2024-01-16T00:00:00Z', { asset: 'XXBT' }] },
     });
@@ -225,11 +225,11 @@ describe('The ledger of a sync', () => {
         type: 'deposit',
         currency: 'BTC',
         exchangeCurrency: 'XXBT',
-        isBuilt: false,
+        isBuilt: true,
+        builtTradeId: null,
+        builtTransferId: tables.transfers[0].id,
       }),
     ]);
-    expect(tables.ledger[0].builtTradeId).toBeUndefined();
-    expect(tables.ledger[0].builtTransferId).toBeUndefined();
   });
 
   it('should be read by a normal RECENT only since the last sync', async () => {

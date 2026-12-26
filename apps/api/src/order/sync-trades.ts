@@ -6,7 +6,9 @@ import {
   TradeSourceEnum,
 } from '@/generated/prisma/client';
 import { Period, SyncSession, TradeValue } from '@lib/exchange/exchange.base';
+import { rebuildForTrades } from '@order/ledger-build';
 import {
+  lockUser,
   NotSavedRow,
   PageSaver,
   saveRows,
@@ -19,7 +21,10 @@ type SyncKey = Pick<AccessKey, 'id' | 'userId' | 'exchange'>;
 // How many orders are looked at together for trades that they lack
 const ORDERS_PER_BATCH = 50;
 
-/** Give those of these trades that are stored, whichever key of the user read them */
+/**
+ * Give those of these trades that are stored, whichever key of the user read them. One that is known
+ * only from the ledger does not count: the exchange's list has more of it.
+ */
 async function storedTradeIds(
   tx: Prisma.TransactionClient,
   { userId, exchange }: SyncKey,
@@ -27,52 +32,85 @@ async function storedTradeIds(
 ): Promise<Set<string>> {
   const stored = await tx.trade.findMany({
     select: { tradeId: true },
-    where: { userId, exchange, tradeId: { in: ids } },
+    where: {
+      userId,
+      exchange,
+      tradeId: { in: ids },
+      source: { not: TradeSourceEnum.LEDGER },
+    },
   });
   return new Set(stored.map(({ tradeId }) => tradeId));
 }
 
 /**
- * Make the function that saves one page of trades of a key. A trade that is stored is skipped, one
- * on margin is left out and counted, and one that could not be read is logged and listed in
- * `notSaved`.
+ * Make the function that saves one page of trades of a key. One on margin is left out and counted, a
+ * trade that is stored is skipped, and one that could not be read is logged and listed in `notSaved`.
+ *
+ * A trade that was built from the ledger first gets the values of the exchange's list, and counts as
+ * saved. It keeps the fee of the ledger, which is the real one.
  */
 export function tradeSaver(accessKey: SyncKey): PageSaver<TradeValue> {
   const logger = new Logger('SyncTrades');
   const { id: accessKeyId, userId, exchange } = accessKey;
 
   return async (tx, rows) => {
-    const storedIds = await storedTradeIds(
-      tx,
-      accessKey,
-      rows.map(({ id }) => id),
-    );
+    await lockUser(tx, userId);
+    const stored = await tx.trade.findMany({
+      select: {
+        id: true,
+        tradeId: true,
+        source: true,
+        fee: true,
+        feeCurrency: true,
+      },
+      where: { userId, exchange, tradeId: { in: rows.map(({ id }) => id) } },
+    });
+    const storedById = new Map(stored.map((trade) => [trade.tradeId, trade]));
     const notSaved: NotSavedRow[] = [];
     const data: Prisma.TradeCreateManyInput[] = [];
     let marginTradeCount = 0;
+    const updatedIds: string[] = [];
 
     for (const { id: tradeId, value } of rows) {
-      if (storedIds.has(tradeId)) {
-        continue;
-      }
       if ('isMargin' in value) {
         marginTradeCount += 1;
-      } else if ('unreadable' in value) {
+        continue;
+      }
+      const storedTrade = storedById.get(tradeId);
+      if (storedTrade && storedTrade.source !== TradeSourceEnum.LEDGER) {
+        continue;
+      }
+      if ('unreadable' in value) {
         const reason = value.unreadable;
         logger.warn(`Trade "${tradeId}" is not saved: ${reason}`);
         notSaved.push({ tradeId, reason });
       } else {
-        const source = TradeSourceEnum.TRADES;
-        data.push({ ...value, tradeId, userId, exchange, accessKeyId, source });
+        const values = {
+          ...value,
+          accessKeyId,
+          source: TradeSourceEnum.TRADES,
+        };
+        if (storedTrade) {
+          const { id, fee, feeCurrency } = storedTrade;
+          await tx.trade.update({
+            where: { id },
+            data: { ...values, ...(fee !== null && { fee, feeCurrency }) },
+          });
+          updatedIds.push(tradeId);
+        } else {
+          data.push({ ...values, tradeId, userId, exchange });
+        }
       }
     }
 
-    // As with the orders, one stored since the check above by the sync of another key is skipped
     const { count } = await tx.trade.createMany({ data, skipDuplicates: true });
+    const savedIds = [...updatedIds, ...data.map(({ tradeId }) => tradeId)];
+    await rebuildForTrades(tx, accessKey, savedIds);
+    const savedTradeCount = count + updatedIds.length;
     return {
-      savedTradeCount: count,
+      savedTradeCount,
       skippedTradeCount:
-        rows.length - marginTradeCount - notSaved.length - count,
+        rows.length - marginTradeCount - notSaved.length - savedTradeCount,
       marginTradeCount,
       notSaved,
     };

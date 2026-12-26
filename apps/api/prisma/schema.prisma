@@ -123,10 +123,13 @@ model Order {
 
 // One execution. An order can be filled by several. A trade finds its order by user, exchange and the
 // exchange's order id, not by a foreign key: it can be stored before its order, or without one.
-// The order sync fills this from the exchange's list of trades. It leaves out trades on margin
+// The order sync fills this from the exchange's list of trades and from its ledger. A trade in both is
+// one row, with `source` TRADES and the fee of the ledger. One that only the ledger has, such as an
+// instant buy, is a BUY of the coin that came in. Trades on margin in the exchange's list are left out
 model Trade {
   id          Int             @id @default(autoincrement())
-  // The exchange's id, or one the app makes for a trade entered by hand
+  // The exchange's id, which is the `refid` of its ledger rows, or one the app makes for a trade entered
+  // by hand
   tradeId     String          @db.VarChar(256)
   // The exchange's id of the order that the trade filled, if known
   orderId     String?         @db.VarChar(256)
@@ -139,8 +142,10 @@ model Trade {
   price       Decimal         @db.Decimal(36, 18)
   amount      Decimal         @db.Decimal(36, 18)
   cost        Decimal         @db.Decimal(36, 18)
-  // Null when no fee is reported
+  // The real one, from the ledger, once its rows are there. Null when no fee is reported, or when only
+  // the ledger has the trade and its rows have fees in several coins. It is not taken off the amounts
   fee         Decimal?        @db.Decimal(36, 18)
+  // Null also when the ledger says that there was no fee
   feeCurrency String?         @db.VarChar(32)
   source      TradeSourceEnum
   rawData     Json?
@@ -173,7 +178,7 @@ model Trade {
 // A movement of one coin into, out of or within an account at an exchange
 model Transfer {
   id               Int              @id @default(autoincrement())
-  // The exchange's id for the movement
+  // The exchange's id for the movement. For one built from the ledger, that of the row, not its `refid`
   transferId       String           @db.VarChar(256)
   kind             TransferKindEnum
   datetime         DateTime         @db.Timestamptz()
@@ -216,8 +221,9 @@ model Transfer {
 }
 
 // One row of the exchange's ledger: one change of the balance of one coin, by amount - fee. The order
-// sync stores every row as received, of any type, and never changes these columns. Trades and
-// transfers are built from the stored rows, so a wrong rule for that can be corrected later.
+// sync stores every row as received, of any type, and never changes these columns. At its end it
+// builds trades and transfers from the rows that are not built yet (see src/order/ledger-build.ts), so
+// a wrong rule for that can be corrected later. A row waits while the other side of its trade is missing.
 //
 // The history of a user at an exchange is complete when
 // - no period is missing for the trades and for the ledger, by the rows of SyncProgress, and
@@ -246,8 +252,9 @@ model LedgerEntry {
   createdAt        DateTime @default(now()) @db.Timestamptz()
   updatedAt        DateTime @updatedAt @db.Timestamptz()
 
-  // Whether this row has been dealt with. The two links below do not say so: a row can be built into
-  // neither, and a link becomes null when its trade or transfer is deleted
+  // Whether this row has been dealt with. It is then not built again. The two links below do not say
+  // so: a row can be built into neither, and a link becomes null when its trade or transfer is deleted.
+  // Only when the exchange's list of trades gives the trade of rows without one do they become unbuilt
   isBuilt Boolean @default(false)
 
   // The trade, or the transfer, that this row was built into: our own ids, not the exchange's. A row has
