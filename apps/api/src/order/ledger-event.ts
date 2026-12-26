@@ -40,12 +40,28 @@ function sumByCoin(
   return [...sums].filter(([, sum]) => !sum.isZero());
 }
 
-/** Whether at least one coin, by Kraken's name, went out and one came in. If not, rows are missing */
+// Kraken's fee credits. A row in them is only the fee of a trade, never a side of it
+const FEE_CREDITS = 'KFEE';
+
+/**
+ * Whether at least one coin, by Kraken's name, went out and one came in. If not, rows are missing,
+ * unless a coin has a row with the amount 0: in a very small trade, one side can round to nothing.
+ */
 export function isComplete(rows: LedgerEntry[]): boolean {
   const sums = sumByCoin(rows, 'amount', 'exchangeCurrency');
-  return (
+  if (
     sums.some(([, sum]) => sum.isPositive()) &&
     sums.some(([, sum]) => sum.isNegative())
+  ) {
+    return true;
+  }
+  const sides = rows.filter(
+    ({ exchangeCurrency }) => exchangeCurrency !== FEE_CREDITS,
+  );
+  // By the row and not by the sum: a coin that came in and went out again is no side
+  return (
+    sides.some(({ amount }) => amount.isZero()) &&
+    new Set(sides.map(({ exchangeCurrency }) => exchangeCurrency)).size > 1
   );
 }
 

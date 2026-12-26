@@ -298,6 +298,65 @@ describe('The trades and transfers built from the ledger', () => {
     });
   });
 
+  describe('from a trade so small that one side is 0', () => {
+    const dust = {
+      'T-1': krakenTrade('O-1', inRange, {
+        type: 'sell',
+        vol: '0.00000001',
+        cost: '0.000001',
+      }),
+    };
+    const sold = (fee: string) =>
+      event('T-1', 'trade', ['XXBT', '-0.00000001'], ['ZUSD', '0.0000', fee]);
+
+    it.each([
+      ['no fee', sold('0'), '0', null],
+      ['a fee in KFEE', { ...sold('0'), ...kfee('T-1') }, '12.34', 'KFEE'],
+      ['a fee in the row of 0', sold('0.0001'), '0.0001', 'USD'],
+    ])(
+      'should give the fee of the ledger to the trade that Kraken lists, with %s',
+      async (_name, ledger, fee, feeCurrency) => {
+        await sync(ledger, { trades: dust });
+
+        expect(trades()).toMatchObject([
+          { id: 'T-1', source: 'TRADES', side: 'SELL', fee, feeCurrency },
+        ]);
+        expect(transfers()).toEqual({});
+        for (const entry of tables.ledger) {
+          expect(entry).toMatchObject({
+            isBuilt: true,
+            builtTradeId: tables.trades[0].id,
+          });
+        }
+      },
+    );
+
+    it('should make a transfer of each row if Kraken does not list it, and move them to the trade once it does', async () => {
+      await sync(sold('0'));
+
+      expect(trades()).toEqual([]);
+      expect(transfers()).toEqual({
+        'T-1-1': ['OTHER', 'BTC', '-0.00000001', '0'],
+        'T-1-2': ['OTHER', 'USD', '0', '0'],
+      });
+      expect(unbuilt()).toEqual([]);
+
+      await sync(sold('0'), { trades: dust });
+
+      expect(trades()).toMatchObject([{ id: 'T-1', source: 'TRADES' }]);
+      expect(transfers()).toEqual({});
+      expect(unbuilt()).toEqual([]);
+    });
+
+    it('should wait if there is only one coin', async () => {
+      const { 'T-1-2': zero } = sold('0');
+      await sync({ 'T-1-2': zero }, { trades: dust });
+
+      expect(trades()).toMatchObject([{ fee: '0.05', feeCurrency: 'USD' }]);
+      expect(unbuilt()).toEqual(['T-1-2']);
+    });
+  });
+
   describe('for an event that Kraken does not list as a trade', () => {
     it.each([
       ['trade', ['trade', 'trade']],
@@ -617,6 +676,13 @@ describe('The trades and transfers built from the ledger', () => {
       await sync(event('GONE', 'transfer', ['XETH', '-1', '0', others]));
 
       expect(unbuilt()).toEqual(['GONE-1']);
+    });
+
+    it('should also wait for it if the rows of a coin add up to 0', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, 'GONE-3': c } = chain(0.25);
+      await sync({ 'GONE-1': a, 'GONE-2': b, 'GONE-3': c });
+
+      expect(unbuilt()).toHaveLength(3);
     });
 
     it('should make a late row a transfer like the others', async () => {

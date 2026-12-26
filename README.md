@@ -352,10 +352,12 @@ also those of an earlier sync or of another key. The rows of one event share Kra
   got, paid with the coin that you gave. Its price is worked out from the two amounts, before the fee. If
   it has fees in more than one coin, it is stored without a fee.
 - **A trade with one side missing waits** until a later sync brings the other. This is no error. If the
-  other side never comes, its rows stay in the ledger only.
+  other side never comes, its rows stay in the ledger only. A side with the amount 0, as a very small
+  trade can have, is not missing.
 - **Rows of the type `trade` always follow the rule for a trade,** also those of a trade on margin.
-- **Rows that do not make one trade,** such as those with three coins, or with two forms of one coin, become
-  a transfer each.
+- **Rows that do not make one trade,** such as those with three coins, with two forms of one coin, or with
+  the amount 0 on one side, become a transfer each. If Kraken lists the trade, they give it its fee
+  instead.
 - **A row whose coin has a name of more than 32 characters** stays in the ledger only. The server's log
   gives its number in the database.
 - **A row is used once.** A trade or transfer that was deleted does not come back from the ledger. If
