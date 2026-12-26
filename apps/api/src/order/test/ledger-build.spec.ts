@@ -348,6 +348,19 @@ describe('The trades and transfers built from the ledger', () => {
       expect(unbuilt()).toEqual([]);
     });
 
+    it('should make a trade once the row of the other side comes after one of 0', async () => {
+      const { 'T-1-1': bought, 'T-1-2': paid } = halves;
+      const zero = { ...paid, amount: '0', fee: '0.0700' };
+      await sync({ 'T-1-1': bought, 'T-1-ZERO': zero });
+      expect(Object.keys(transfers()).sort()).toEqual(['T-1-1', 'T-1-ZERO']);
+
+      await sync({ 'T-1-2': { ...paid, fee: '0' } });
+
+      expect(trades()).toEqual([{ ...built, source: 'LEDGER' }]);
+      expect(transfers()).toEqual({});
+      expect(unbuilt()).toEqual([]);
+    });
+
     it('should wait if there is only one coin', async () => {
       const { 'T-1-2': zero } = sold('0');
       await sync({ 'T-1-2': zero }, { trades: dust });
@@ -694,6 +707,83 @@ describe('The trades and transfers built from the ledger', () => {
       expect(Object.values(transfers()).map(([kind]) => kind)).toEqual(
         Array(6).fill('INTERNAL'),
       );
+    });
+
+    it('should make one trade of all rows if the first ones alone looked like a move', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, ...rest } = chain(0.25);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      expect(transfers()).toMatchObject({
+        'GONE-1': ['INTERNAL', 'MATIC', '-200', '0'],
+        'GONE-2': ['INTERNAL', 'MATIC', '200', '0'],
+      });
+
+      await sync(rest);
+
+      expect(transfers()).toEqual({});
+      expect(trades()).toMatchObject([
+        { id: 'GONE', source: 'LEDGER', amount: '50', cost: '200', price: '4' },
+      ]);
+      expect(tables.ledger).toHaveLength(6);
+      for (const entry of tables.ledger) {
+        expect(entry).toMatchObject({
+          isBuilt: true,
+          builtTradeId: tables.trades[0].id,
+          builtTransferId: null,
+        });
+      }
+    });
+
+    it.each([1, 0.25])(
+      'should make the same of rows that come one by one as of all at once, at the rate %s',
+      async (rate) => {
+        for (const [id, entry] of Object.entries(chain(rate))) {
+          await sync({ [id]: entry });
+        }
+        const oneByOne = [trades(), transfers()];
+        expect(unbuilt()).toEqual([]);
+
+        [tables.trades, tables.transfers, tables.ledger].forEach(
+          (rows) => (rows.length = 0),
+        );
+        await sync(chain(rate));
+
+        expect(oneByOne).toEqual([trades(), transfers()]);
+      },
+    );
+
+    it('should keep the transfers, with what the user added, if the event stays a move', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, ...rest } = chain(1);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      const ids = tables.transfers.map(({ id }) => id);
+      tables.transfers[0].correctedCost = 5;
+
+      await sync(rest);
+
+      expect(tables.transfers.slice(0, 2).map(({ id }) => id)).toEqual(ids);
+      expect(tables.transfers[0].correctedCost).toBe(5);
+    });
+
+    it('should make no trade of an event of which a transfer was deleted', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, ...rest } = chain(0.25);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      const deleted = tables.transfers.findIndex(
+        ({ transferId }) => transferId === 'GONE-2',
+      );
+      tables.transfers.splice(deleted, 1);
+      row('GONE-2').builtTransferId = null;
+
+      await sync({ 'GONE-1': a, 'GONE-2': b, ...rest });
+
+      // Without the deleted row, the amounts of a trade would be wrong
+      expect(trades()).toEqual([]);
+      expect(Object.keys(transfers()).sort()).toEqual([
+        'GONE-1',
+        'GONE-3',
+        'GONE-4',
+        'GONE-5',
+        'GONE-6',
+      ]);
+      expect(unbuilt()).toEqual([]);
     });
   });
 

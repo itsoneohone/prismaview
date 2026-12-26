@@ -863,6 +863,46 @@ describe('The recovery of an order sync', () => {
       await expectOneTrade();
     });
 
+    it('makes one trade of an event whose first rows had become transfers', async () => {
+      const row = (asset: string, amount: string) =>
+        krakenLedgerRow(time, {
+          refid: 'GONE',
+          type: 'transfer',
+          subtype: 'delistingconversion',
+          asset,
+          amount,
+          fee: '0',
+        });
+      const first = {
+        'G-1': row('MATIC04.S', '-200'),
+        'G-2': row('MATIC', '200'),
+      };
+      expect(await sync({ ledger: first })).toMatchObject({ state: 'DONE' });
+      expect(await prisma.transfer.count({ where: { userId } })).toBe(2);
+
+      const ledger = {
+        ...first,
+        'G-3': row('MATIC', '-200'),
+        'G-4': row('POL', '50'),
+      };
+      expect(await sync({ ledger })).toMatchObject({ state: 'DONE' });
+
+      const trades = await prisma.trade.findMany({ where: { userId } });
+      expect(trades).toMatchObject([{ tradeId: 'GONE', source: 'LEDGER' }]);
+      expect(trades[0].amount.toFixed()).toBe('50');
+      expect(trades[0].cost.toFixed()).toBe('200');
+      expect(await prisma.transfer.count({ where: { userId } })).toBe(0);
+      const rows = await prisma.ledgerEntry.findMany({ where: { userId } });
+      expect(rows).toHaveLength(4);
+      for (const stored of rows) {
+        expect(stored).toMatchObject({
+          isBuilt: true,
+          builtTradeId: trades[0].id,
+          builtTransferId: null,
+        });
+      }
+    });
+
     it('goes on at the next sync if the build stops, with no batch saved in part', async () => {
       const ledger = Object.fromEntries(
         Array.from({ length: 60 }, (_, i) => [

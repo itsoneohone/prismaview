@@ -875,7 +875,8 @@ change `schema.prisma`, `OrderService.syncOrders` and `architecture.md`.
         (`QueryTrades`, up to 20 in a call);
       - **`LedgerEntry`** is unique per user, exchange and Kraken's id. Trades and transfers are built from
         it in batches after the ledger of a sync is read. A row that is not built yet can be told apart, so
-        a build that stops goes on at the next sync, and building twice changes nothing;
+        a build that stops goes on at the next sync, and building twice changes nothing. If a late row
+        of an event comes, its rows that are transfers are judged again with it, and can become a trade;
       - a trade in both `TradesHistory` and the ledger is stored once, and the ledger sets its fee and
         fee coin;
       - a key without "Query ledger entries" syncs orders and trades. The job is `DONE` and says that

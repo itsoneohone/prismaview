@@ -202,6 +202,11 @@ export function syncTables() {
       transfers.push(row);
       return { ...row };
     }),
+    updateMany: jest.fn(async ({ where, data }: Row) => {
+      const found = transfers.filter((row) => matches(row, where));
+      found.forEach((row) => change(row, data));
+      return { count: found.length };
+    }),
     deleteMany: jest.fn(async ({ where }: Row) => {
       const found = transfers.filter((row) => matches(row, where));
       found.forEach((row) => transfers.splice(transfers.indexOf(row), 1));

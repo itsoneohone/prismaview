@@ -255,9 +255,11 @@ model LedgerEntry {
   createdAt        DateTime @default(now()) @db.Timestamptz()
   updatedAt        DateTime @updatedAt @db.Timestamptz()
 
-  // Whether this row has been dealt with. It is then not built again. The two links below do not say
-  // so: a row can be built into neither, and a link becomes null when its trade or transfer is deleted.
-  // Only when the exchange's list of trades gives the trade of rows without one do they become unbuilt
+  // Whether this row has been dealt with. It is then not built again, with two exceptions. If the
+  // exchange's list of trades gives the trade of rows without one, they become unbuilt. If a late row of
+  // its event comes, a row that is a transfer is judged again with it, and can move to a trade. The two
+  // links below do not say whether it is built: a row can be built into neither, and a link becomes null
+  // when its trade or transfer is deleted
   isBuilt Boolean @default(false)
 
   // The trade, or the transfer, that this row belongs to: our own ids, not the exchange's. A row has one
