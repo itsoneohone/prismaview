@@ -37,108 +37,124 @@ const namesOf = (rows: LedgerEntry[]) =>
 const isGrouped = (row: Pick<LedgerEntry, 'refid' | 'type' | 'subtype'>) =>
   isGroupRule(ledgerRuleOf(row));
 
-const transferIdsOf = (rows: LedgerEntry[]) =>
-  rows.flatMap(({ builtTransferId }) =>
-    builtTransferId === null ? [] : [builtTransferId],
-  );
+/** Built into something that was deleted since, or for that reason into nothing */
+const isDeleted = (row: LedgerEntry) =>
+  row.isBuilt && row.builtTradeId === null && row.builtTransferId === null;
+
+const isTooLong = ({ currency, exchangeCurrency }: LedgerEntry) =>
+  isCoinTooLong(currency) || isCoinTooLong(exchangeCurrency);
+
+/**
+ * Take back what was built from these rows, so that they are as if never built. A trade from the
+ * exchange's list is only unlinked from them.
+ */
+async function takeBack(tx: Prisma.TransactionClient, rows: LedgerEntry[]) {
+  const built = rows.filter(({ isBuilt }) => isBuilt);
+  if (built.length === 0) {
+    return;
+  }
+  await tx.ledgerEntry.updateMany({
+    where: { id: { in: built.map(({ id }) => id) } },
+    data: { isBuilt: false, builtTradeId: null, builtTransferId: null },
+  });
+  await tx.transfer.deleteMany({
+    where: { id: { in: built.flatMap((row) => row.builtTransferId ?? []) } },
+  });
+  await tx.trade.deleteMany({
+    where: {
+      id: { in: built.flatMap((row) => row.builtTradeId ?? []) },
+      source: TradeSourceEnum.LEDGER,
+    },
+  });
+}
 
 /** Builds rows inside one transaction, in which the user is locked (see `lockUser`) */
 class BatchBuilder {
-  readonly builtIds = new Set<number>();
+  /** How many rows are built now that were not before */
+  builtCount = 0;
 
-  /** @param transferIds The transfers that exist already: Kraken's id of the row => our id */
+  /** @param kinds The kinds of the stored transfers of the events: Kraken's id of the row => kind */
   constructor(
     private tx: Prisma.TransactionClient,
     private owner: Owner,
-    private transferIds: Map<string, number>,
+    private kinds: Map<string, TransferKindEnum>,
   ) {}
 
-  /**
-   * Make each of these rows a transfer of its own. One that has a transfer keeps it, and only its kind
-   * is corrected. One whose coin does not fit stays unbuilt.
-   */
+  /** Make each of these rows a transfer of its own. One whose coin does not fit stays unbuilt */
   async toTransfers(rows: LedgerEntry[], kind: TransferKindEnum) {
-    const storedIds = transferIdsOf(rows);
-    if (storedIds.length > 0) {
-      await this.tx.transfer.updateMany({
-        where: { id: { in: storedIds }, kind: { not: kind } },
-        data: { kind },
-      });
+    for (const { id } of rows.filter(isTooLong)) {
+      logger.warn(
+        `Ledger row "#${id}" stays unbuilt: the name of its coin is too long`,
+      );
     }
-    for (const row of rows.filter(({ isBuilt }) => !isBuilt)) {
-      const { ledgerId: transferId, currency, exchangeCurrency } = row;
-      if (isCoinTooLong(currency) || isCoinTooLong(exchangeCurrency)) {
-        logger.warn(
-          `Ledger row "#${row.id}" stays unbuilt: the name of its coin is too long`,
-        );
-        continue;
-      }
-      let id = this.transferIds.get(transferId);
-      if (id === undefined) {
-        const { datetime, amount, fee, accessKeyId } = row;
-        ({ id } = await this.tx.transfer.create({
-          data: {
-            ...this.owner,
-            transferId,
-            kind,
-            datetime,
-            currency,
-            exchangeCurrency,
-            amount,
-            fee,
-            accessKeyId,
-            // Without any wallet address, as the ledger row is stored without one
-            rawData: row.rawData as Prisma.InputJsonValue,
-          },
-          select: { id: true },
-        }));
-      }
+    const isSame = rows.every((row) =>
+      isTooLong(row) ? !row.isBuilt : this.kinds.get(row.ledgerId) === kind,
+    );
+    if (isSame) {
+      // Only rows that do not fit are left, and they change nothing
+      return;
+    }
+    await takeBack(this.tx, rows);
+    for (const row of rows.filter((row) => !isTooLong(row))) {
+      const { id } = await this.tx.transfer.create({
+        data: {
+          ...this.owner,
+          transferId: row.ledgerId,
+          kind,
+          datetime: row.datetime,
+          currency: row.currency,
+          exchangeCurrency: row.exchangeCurrency,
+          amount: row.amount,
+          fee: row.fee,
+          accessKeyId: row.accessKeyId,
+          // Without any wallet address, as the ledger row is stored without one
+          rawData: row.rawData as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
       await this.markBuilt([row], { builtTransferId: id });
     }
   }
 
   /**
-   * Build what is left of the rows of one event.
+   * Build an event that has a row which is not built yet. All its rows are judged together, whatever
+   * was built from some of them before, so the order in which they came makes no difference.
    *
    * @param rows All of them, built or not
    * @param trade The stored trade with the id of the event, if there is one
    */
   async buildEvent(rows: LedgerEntry[], trade: Trade | undefined) {
-    const left = rows.filter(({ isBuilt }) => !isBuilt);
-    if (left.length === rows.length && !isComplete(rows)) {
+    if (trade && trade.source !== TradeSourceEnum.LEDGER) {
+      return this.toListedTrade(rows, trade);
+    }
+    // What the user deleted must not come back
+    const deleted = rows.filter(isDeleted);
+    const rest = rows.filter((row) => !isDeleted(row));
+    if (!isComplete(rows)) {
       // The other rows can come with a later sync
-      return;
+      return takeBack(this.tx, rest);
     }
-    const inTransfers = rows.filter(
-      ({ builtTransferId }) => builtTransferId !== null,
-    );
-    if (trade) {
-      const linked = rows.filter(
-        ({ builtTradeId }) => builtTradeId === trade.id,
-      );
-      return this.addToTrade(trade, linked, inTransfers, left);
+    if (
+      !rest.some(({ isBuilt }) => isBuilt) &&
+      isComplete(deleted) &&
+      moveKind(deleted) !== TransferKindEnum.INTERNAL
+    ) {
+      // A whole trade was deleted, and these late rows belong to it
+      return this.markBuilt(rest, {});
     }
-    if (inTransfers.length + left.length === rows.length) {
-      // Also if some are transfers: those can have been built before the others came
-      return this.buildWholeEvent(rows);
-    }
-    // Something that the other rows were built into was deleted, so it must not come back, and
-    // without those rows the amounts of a trade would be wrong
-    return inTransfers.length > 0
-      ? this.toTransfers(left, moveKind(rows) ?? TransferKindEnum.OTHER)
-      : this.markBuilt(left, {});
-  }
-
-  /** @param rows All rows of the event, each of them left or a transfer */
-  private async buildWholeEvent(rows: LedgerEntry[]) {
     const kind = moveKind(rows);
-    if (kind) {
-      return this.toTransfers(rows, kind);
+    // Without the rows of a deleted transfer, the amounts of a trade would be wrong
+    if (kind || deleted.length > 0) {
+      return this.toTransfers(rest, kind ?? TransferKindEnum.OTHER);
     }
     const values = toLedgerTrade(rows);
     if (!values) {
-      return this.toOthers(rows);
+      logger.warn(
+        `Ledger rows ${namesOf(rows)} cannot be stored as a trade, so each is a transfer`,
+      );
+      return this.toTransfers(rows, TransferKindEnum.OTHER);
     }
+    await takeBack(this.tx, rows);
     const [{ refid: tradeId, accessKeyId }] = rows;
     const { id } = await this.tx.trade.create({
       data: {
@@ -150,74 +166,48 @@ class BatchBuilder {
       },
       select: { id: true },
     });
-    this.warnIfUnclear(rows);
-    return this.moveToTrade(rows, id);
+    return this.linkToTrade(rows, id);
   }
 
-  /**
-   * Correct a stored trade by all the rows of its event, and link those that are not linked yet. A row
-   * that did not fit the trade when it came is a transfer. It can fit now, with the rows that are left.
-   */
-  private async addToTrade(
-    trade: Trade,
-    linked: LedgerEntry[],
-    inTransfers: LedgerEntry[],
-    left: LedgerEntry[],
-  ) {
-    const rows = [...linked, ...inTransfers, ...left];
-    let data: Prisma.TradeUncheckedUpdateInput;
-    if (trade.source === TradeSourceEnum.LEDGER) {
-      data = toLedgerTrade(rows);
-      if (!data) {
-        return this.toOthers(left);
-      }
-    } else {
-      const { fee, feeCurrency } = eventFee(rows);
+  /** Link the rows of an event to its trade from the exchange's list, and give it their fee */
+  private async toListedTrade(rows: LedgerEntry[], trade: Trade) {
+    const isWhole = isComplete(rows);
+    if (!isWhole && !rows.some(({ isBuilt }) => isBuilt)) {
+      return;
+    }
+    await takeBack(this.tx, rows);
+    const { fee, feeCurrency } = eventFee(isWhole ? rows : []);
+    await this.tx.trade.update({
+      where: { id: trade.id },
       // From the exchange's answer, as an earlier build can have changed the stored fee
-      data =
+      data:
         fee === null
           ? readTradeFee(trade.rawData, trade.quote)
-          : { fee, feeCurrency };
-    }
-    await this.tx.trade.update({ where: { id: trade.id }, data });
-    this.warnIfUnclear(rows);
-    return this.moveToTrade([...inTransfers, ...left], trade.id);
-  }
-
-  /** Link these rows to a trade, in place of the transfers that some of them are */
-  private async moveToTrade(rows: LedgerEntry[], builtTradeId: number) {
-    await this.markBuilt(rows, { builtTradeId, builtTransferId: null });
-    const ids = transferIdsOf(rows);
-    if (ids.length > 0) {
-      await this.tx.transfer.deleteMany({ where: { id: { in: ids } } });
+          : { fee, feeCurrency },
+    });
+    if (isWhole) {
+      await this.linkToTrade(rows, trade.id);
     }
   }
 
-  private toOthers(rows: LedgerEntry[]) {
-    logger.warn(
-      `Ledger rows ${namesOf(rows)} cannot be stored as a trade, so each is a transfer`,
-    );
-    return this.toTransfers(rows, TransferKindEnum.OTHER);
-  }
-
-  private warnIfUnclear(rows: LedgerEntry[]) {
+  private async linkToTrade(rows: LedgerEntry[], builtTradeId: number) {
     if (eventFee(rows).isUnclear) {
       logger.warn(
         `The fee of ledger rows ${namesOf(rows)} is not used: it is in more than one coin, or does not fit`,
       );
     }
+    await this.markBuilt(rows, { builtTradeId });
   }
 
   private async markBuilt(
     rows: LedgerEntry[],
-    link: { builtTradeId?: number; builtTransferId?: number | null },
+    link: { builtTradeId?: number; builtTransferId?: number },
   ) {
-    const ids = rows.map(({ id }) => id);
     await this.tx.ledgerEntry.updateMany({
-      where: { id: { in: ids } },
+      where: { id: { in: rows.map(({ id }) => id) } },
       data: { isBuilt: true, ...link },
     });
-    ids.forEach((id) => this.builtIds.add(id));
+    this.builtCount += rows.filter(({ isBuilt }) => !isBuilt).length;
   }
 }
 
@@ -227,40 +217,42 @@ async function buildBatch(
   owner: Owner,
   lastId: number,
 ) {
+  const unbuilt = { ...owner, isBuilt: false };
   const batch = await tx.ledgerEntry.findMany({
-    where: { ...owner, isBuilt: false, id: { gt: lastId } },
+    where: { ...unbuilt, id: { gt: lastId } },
     orderBy: { id: 'asc' },
     take: ROWS_PER_BATCH,
   });
   const refids = [
     ...new Set(batch.filter(isGrouped).map(({ refid }) => refid)),
   ];
-  const ofEvent = { ...owner, refid: { in: refids } };
+  // By Kraken's id, as our own says in which order they came
   const grouped = refids.length
-    ? await tx.ledgerEntry.findMany({ where: ofEvent, orderBy: { id: 'asc' } })
+    ? await tx.ledgerEntry.findMany({
+        where: { ...owner, refid: { in: refids } },
+        orderBy: { ledgerId: 'asc' },
+      })
     : [];
-  // If the first of its rows that are left lies in an earlier batch, an event was looked at there
+  // If one of its rows that are left lies in an earlier batch, an event was looked at there
   const events = refids
     .map((id) => grouped.filter((row) => row.refid === id && isGrouped(row)))
-    .filter((rows) => rows.find(({ isBuilt }) => !isBuilt).id > lastId);
+    .filter((rows) => rows.every(({ isBuilt, id }) => isBuilt || id > lastId));
 
   const trades = refids.length
     ? await tx.trade.findMany({ where: { ...owner, tradeId: { in: refids } } })
     : [];
-  const ledgerIds = [...batch, ...grouped]
-    .filter(({ isBuilt }) => !isBuilt)
-    .map(({ ledgerId }) => ledgerId);
-  const transfers = ledgerIds.length
+  const transferIds = grouped.flatMap((row) => row.builtTransferId ?? []);
+  const transfers = transferIds.length
     ? await tx.transfer.findMany({
-        select: { id: true, transferId: true },
-        where: { ...owner, transferId: { in: ledgerIds } },
+        select: { transferId: true, kind: true },
+        where: { ...owner, id: { in: transferIds } },
       })
     : [];
 
   const builder = new BatchBuilder(
     tx,
     owner,
-    new Map(transfers.map(({ transferId, id }) => [transferId, id])),
+    new Map(transfers.map(({ transferId, kind }) => [transferId, kind])),
   );
   for (const row of batch.filter((row) => !isGrouped(row))) {
     await builder.toTransfers(
@@ -274,12 +266,11 @@ async function buildBatch(
       trades.find(({ tradeId }) => tradeId === rows[0].refid),
     );
   }
-  return {
-    // Rows that wait are passed too, so that each is looked at once in a sync
-    lastId: batch.length === ROWS_PER_BATCH ? batch.at(-1).id : undefined,
-    builtCount: builder.builtIds.size,
-    leftCount: batch.filter(({ id }) => !builder.builtIds.has(id)).length,
-  };
+  const { builtCount } = builder;
+  return batch.length === ROWS_PER_BATCH
+    ? // Rows that wait are passed too, so that each is looked at once in a sync
+      { builtCount, lastId: batch.at(-1).id }
+    : { builtCount, leftCount: await tx.ledgerEntry.count({ where: unbuilt }) };
 }
 
 /**
@@ -288,8 +279,9 @@ async function buildBatch(
  * `kraken-ledger-rule.ts` and `ledger-event.ts`.
  *
  * Each batch is one transaction, and only while the job is RUNNING. So a build that stops goes on at
- * the next sync, and building again changes nothing. Only a late row of an event makes the transfers of
- * its other rows be judged again, together with it. A batch is not a page, and does not count as one.
+ * the next sync, and building again changes nothing. What an event gives depends only on its rows that
+ * are stored: if a late one comes, what was built from the others is taken back, and all are judged
+ * together. A batch is not a page, and does not count as one.
  */
 export async function buildFromLedger(
   prisma: PrismaService,
@@ -298,7 +290,7 @@ export async function buildFromLedger(
 ): Promise<void> {
   let lastId = 0;
   let builtCount = 0;
-  let leftCount = 0;
+  let leftCount: number;
   while (lastId !== undefined) {
     const batch = await whileRunning(
       prisma,
@@ -309,9 +301,8 @@ export async function buildFromLedger(
         return buildBatch(tx, { userId, exchange }, lastId);
       },
     );
-    lastId = batch.lastId;
+    ({ lastId, leftCount } = batch);
     builtCount += batch.builtCount;
-    leftCount += batch.leftCount;
   }
   logger.log(
     `Order sync job "#${jobId}": ${builtCount} ledger rows built, ${leftCount} left for later`,
@@ -340,12 +331,5 @@ export async function rebuildForTrades(
       },
     })
   ).filter(isGrouped);
-  if (rows.length === 0) {
-    return;
-  }
-  await tx.ledgerEntry.updateMany({
-    where: { id: { in: rows.map(({ id }) => id) } },
-    data: { isBuilt: false, builtTransferId: null },
-  });
-  await tx.transfer.deleteMany({ where: { id: { in: transferIdsOf(rows) } } });
+  await takeBack(tx, rows);
 }

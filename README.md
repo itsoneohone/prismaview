@@ -354,9 +354,12 @@ also those of an earlier sync or of another key. The rows of one event share Kra
 - **A trade with one side missing waits** until a later sync brings the other. This is no error. If the
   other side never comes, its rows stay in the ledger only. A side with the amount 0, as a very small
   trade can have, is not missing.
-- **If more rows of an event come with a later sync,** the app looks at all its rows again. Rows that had
-  become transfers can become one trade this way, as in a delisting of which only the first rows were
-  there. If you deleted one of those transfers, the late rows become transfers too, and no trade is made.
+- **The order in which the rows of an event come makes no difference.** If more of them come with a later
+  sync, the app takes back the transfers and the trade that it had made of the event, and looks at all its
+  rows together, as if they had come at once. So transfers can become one trade, and a trade can become
+  transfers, as in a delisting of which only some rows were there. If a side is missing now, all the rows
+  wait. A trade from Kraken's list stays, and only its fee can change. If you deleted a transfer of the
+  event, the other rows become transfers, and no trade is made.
 - **Rows of the type `trade` always follow the rule for a trade,** also those of a trade on margin.
 - **Rows that do not make one trade,** such as those with three coins, with two forms of one coin, or with
   the amount 0 on one side, become a transfer each. If Kraken lists the trade, they give it its fee

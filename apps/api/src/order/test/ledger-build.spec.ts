@@ -19,6 +19,7 @@ import {
   krakenTradesAccount,
 } from '@lib/exchange/stubs';
 import { OrderService } from '@order/order.service';
+import { buildFromLedger } from '@order/ledger-build';
 import { OrderSyncJobService } from '@order/order-sync-job.service';
 import { userId } from '@order/stubs';
 import { syncTables } from '@order/stubs/sync-tables';
@@ -186,6 +187,13 @@ describe('The trades and transfers built from the ledger', () => {
   };
   const warnings = () =>
     (Logger.prototype.warn as jest.Mock).mock.calls.flat() as string[];
+
+  /** What the last build said */
+  const buildLog = () =>
+    (Logger.prototype.log as jest.Mock).mock.calls
+      .flat()
+      .filter((line) => line.includes('ledger rows built'))
+      .at(-1);
 
   const kfee = (refid: string): Record<string, any> => ({
     [`${refid}-KFEE`]: krakenLedgerRow(inRange + 9, {
@@ -627,8 +635,9 @@ describe('The trades and transfers built from the ledger', () => {
       expect(warnings()).toContain(
         `Ledger row "#${row('LONG-1').id}" stays unbuilt: the name of its coin is too long`,
       );
+      const before = JSON.stringify([tables.transfers, tables.ledger]);
       await sync(ledger);
-      expect(tables.transfers).toHaveLength(2);
+      expect(JSON.stringify([tables.transfers, tables.ledger])).toBe(before);
     });
   });
 
@@ -751,16 +760,68 @@ describe('The trades and transfers built from the ledger', () => {
       },
     );
 
-    it('should keep the transfers, with what the user added, if the event stays a move', async () => {
+    it('should link each row to one transfer if the event stays a move', async () => {
       const { 'GONE-1': a, 'GONE-2': b, ...rest } = chain(1);
       await sync({ 'GONE-1': a, 'GONE-2': b });
-      const ids = tables.transfers.map(({ id }) => id);
-      tables.transfers[0].correctedCost = 5;
 
       await sync(rest);
 
-      expect(tables.transfers.slice(0, 2).map(({ id }) => id)).toEqual(ids);
-      expect(tables.transfers[0].correctedCost).toBe(5);
+      expect(tables.transfers).toHaveLength(6);
+      for (const { id, transferId } of tables.transfers) {
+        expect(row(transferId)).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId: id,
+        });
+      }
+    });
+
+    it('should make transfers of all rows if the first ones alone looked like a trade', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, 'GONE-3': c, 'GONE-4': pol } = chain(1);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      expect(Object.values(transfers()).map(([kind]) => kind)).toEqual(
+        Array(2).fill('INTERNAL'),
+      );
+
+      await sync({ 'GONE-3': c, 'GONE-4': { ...pol, amount: '120' } });
+      expect(transfers()).toEqual({});
+      expect(trades()).toMatchObject([{ amount: '120', cost: '200' }]);
+
+      await sync({ 'GONE-5': { ...pol, amount: '80' } });
+      expect(trades()).toEqual([]);
+      expect(Object.values(transfers()).map(([kind]) => kind)).toEqual(
+        Array(5).fill('INTERNAL'),
+      );
+      expect(unbuilt()).toEqual([]);
+    });
+
+    it('should let all rows wait if a late one leaves the event incomplete', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, 'GONE-3': c, ...rest } = chain(1);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      expect(buildLog()).toMatch(/: 2 ledger rows built, 0 left for later$/);
+
+      await sync({ 'GONE-3': c });
+
+      expect(trades()).toEqual([]);
+      expect(transfers()).toEqual({});
+      expect(unbuilt().sort()).toEqual(['GONE-1', 'GONE-2', 'GONE-3']);
+      for (const entry of tables.ledger) {
+        expect(entry.builtTransferId).toBeNull();
+      }
+      expect(buildLog()).toMatch(/: 0 ledger rows built, 3 left for later$/);
+
+      await sync(rest);
+      expect(tables.transfers).toHaveLength(6);
+      expect(buildLog()).toMatch(/: 6 ledger rows built, 0 left for later$/);
+    });
+
+    it('should count only the rows that were not built yet', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, ...rest } = chain(0.25);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      await sync(rest);
+
+      expect(trades()).toHaveLength(1);
+      expect(buildLog()).toMatch(/: 4 ledger rows built, 0 left for later$/);
     });
 
     it('should make no trade of an event of which a transfer was deleted', async () => {
@@ -778,6 +839,76 @@ describe('The trades and transfers built from the ledger', () => {
       expect(trades()).toEqual([]);
       expect(Object.keys(transfers()).sort()).toEqual([
         'GONE-1',
+        'GONE-3',
+        'GONE-4',
+        'GONE-5',
+        'GONE-6',
+      ]);
+      expect(unbuilt()).toEqual([]);
+    });
+
+    it('should keep a deleted transfer out also if the event has to wait in between', async () => {
+      const { 'GONE-1': a, 'GONE-2': b, 'GONE-3': c, ...rest } = chain(0.25);
+      await sync({ 'GONE-1': a, 'GONE-2': b });
+      tables.transfers.splice(
+        tables.transfers.findIndex(({ transferId }) => transferId === 'GONE-2'),
+        1,
+      );
+      row('GONE-2').builtTransferId = null;
+
+      await sync({ 'GONE-3': c });
+      expect(transfers()).toEqual({});
+      expect(unbuilt().sort()).toEqual(['GONE-1', 'GONE-3']);
+
+      await sync(rest);
+      expect(trades()).toEqual([]);
+      expect(Object.keys(transfers()).sort()).toEqual([
+        'GONE-1',
+        'GONE-3',
+        'GONE-4',
+        'GONE-5',
+        'GONE-6',
+      ]);
+      expect(unbuilt()).toEqual([]);
+    });
+  });
+
+  describe('from a delisting of which both rows of one move were deleted', () => {
+    it('should make transfers of the others, also if they had to wait in between', async () => {
+      const ids = ['GONE-1', 'GONE-2'];
+      const rows = event(
+        'GONE',
+        'transfer',
+        ...(
+          [
+            ['MATIC04.S', '-200'],
+            ['MATIC', '200'],
+            ['MATIC', '-200'],
+            ['POL', '200'],
+            ['POL', '-200'],
+            ['POL.B', '200'],
+          ] as const
+        ).map(([asset, amount]): [string, string, string, Fields] => [
+          asset,
+          amount,
+          '0',
+          { subtype: 'delistingconversion' },
+        ]),
+      );
+      const { 'GONE-5': late, 'GONE-6': last, ...first } = rows;
+      await sync(first);
+      const kept = tables.transfers.filter(
+        ({ transferId }) => !ids.includes(transferId),
+      );
+      tables.transfers.splice(0, Infinity, ...kept);
+      ids.forEach((id) => (row(id).builtTransferId = null));
+
+      await sync({ 'GONE-5': late });
+      expect(transfers()).toEqual({});
+
+      await sync({ 'GONE-6': last });
+      expect(trades()).toEqual([]);
+      expect(Object.keys(transfers()).sort()).toEqual([
         'GONE-3',
         'GONE-4',
         'GONE-5',
@@ -1006,6 +1137,13 @@ describe('The trades and transfers built from the ledger', () => {
       expect(trades()).toEqual([]);
       expect(transfers()).toEqual({});
       expect(unbuilt()).toEqual([]);
+
+      // Nor by one that alone does not fit the trade
+      await sync({ 'T-1-3': { ...halves['T-1-1'], asset: 'XETH' } });
+
+      expect(trades()).toEqual([]);
+      expect(transfers()).toEqual({});
+      expect(unbuilt()).toEqual([]);
     });
 
     it('should give the real fee to a deleted trade that the list brings back', async () => {
@@ -1035,7 +1173,7 @@ describe('The trades and transfers built from the ledger', () => {
       ]);
     });
 
-    it('should make a transfer of a late row that does not fit the trade', async () => {
+    it('should make a transfer of each row if a late one does not fit the trade', async () => {
       await sync(halves);
       await sync({
         ...halves,
@@ -1048,9 +1186,85 @@ describe('The trades and transfers built from the ledger', () => {
         }),
       });
 
-      expect(trades()).toEqual([{ ...built, source: 'LEDGER' }]);
-      expect(transfers()).toEqual({ 'T-1-3': ['OTHER', 'ETH', '0.3', '0'] });
+      expect(trades()).toEqual([]);
+      expect(transfers()).toEqual({
+        'T-1-1': ['OTHER', 'BTC', '0.5', '0'],
+        'T-1-2': ['OTHER', 'USD', '-50', '0.07'],
+        'T-1-3': ['OTHER', 'ETH', '0.3', '0'],
+      });
+      expect(unbuilt()).toEqual([]);
       expect(warnings()).toHaveLength(1);
+    });
+
+    it('should keep a listed trade, without its rows, while a late row leaves them incomplete', async () => {
+      await sync(halves, { trades: listed });
+      expect(trades()).toEqual([built]);
+      const [{ id }] = tables.trades;
+      const back = { ...halves['T-1-1'], amount: '-0.5' };
+
+      await sync({ 'T-1-3': back }, { trades: listed });
+
+      // With the fee of the list, as before any row came
+      expect(trades()).toEqual([{ ...built, fee: '0.05' }]);
+      expect(tables.trades[0].id).toBe(id);
+      expect(transfers()).toEqual({});
+      expect(unbuilt()).toHaveLength(3);
+      expect(row('T-1-1').builtTradeId).toBeNull();
+
+      await sync({ 'T-1-4': halves['T-1-1'] }, { trades: listed });
+
+      expect(trades()).toEqual([built]);
+      expect(tables.trades[0].id).toBe(id);
+      for (const entry of tables.ledger) {
+        expect(entry).toMatchObject({ isBuilt: true, builtTradeId: id });
+      }
+    });
+
+    it.each(['margin', 'rollover', 'settled', 'deposit', 'reward'])(
+      'should leave the transfer of a "%s" row alone if the event with its refid is built again',
+      async (type) => {
+        const own = krakenLedgerRow(inRange, {
+          refid: 'T-1',
+          type,
+          amount: '0',
+          fee: '0.02',
+        });
+        await sync({ ...halves, 'T-1-OWN': own });
+        const { builtTransferId } = row('T-1-OWN');
+        expect(trades()).toEqual([{ ...built, source: 'LEDGER' }]);
+
+        await sync({ 'T-1-3': { ...halves['T-1-1'], asset: 'XETH' } });
+
+        expect(trades()).toEqual([]);
+        expect(Object.keys(transfers()).sort()).toEqual([
+          'T-1-1',
+          'T-1-2',
+          'T-1-3',
+          'T-1-OWN',
+        ]);
+        expect(row('T-1-OWN')).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId,
+        });
+        expect(tables.transfers.map(({ id }) => id)).toContain(builtTransferId);
+      },
+    );
+
+    it('should give the trade the same key, whichever of two keys read a row first', async () => {
+      const [first, second] = Object.entries(halves).map(([id, entry]) => ({
+        [id]: entry,
+      }));
+      await sync(first, { keyId: 7 });
+      await sync(second, { keyId: 8 });
+      const { accessKeyId } = tables.trades[0];
+
+      [tables.trades, tables.ledger].forEach((rows) => (rows.length = 0));
+      await sync(second, { keyId: 8 });
+      await sync(first, { keyId: 7 });
+
+      expect(tables.trades).toHaveLength(1);
+      expect(tables.trades[0].accessKeyId).toBe(accessKeyId);
     });
 
     it('should build rows that are left also for a key that may not read the ledger', async () => {
@@ -1097,6 +1311,250 @@ describe('The trades and transfers built from the ledger', () => {
       expect(tables.trades).toHaveLength(3);
       expect(tables.trades[0].fee).toBeUndefined();
     });
+  });
+
+  describe('in whatever order and syncs the rows of an event come', () => {
+    const delisted = { subtype: 'delistingconversion' };
+    const delisting = (...pol: string[]) =>
+      event(
+        'GONE',
+        'transfer',
+        ['MATIC04.S', '-200', '0', delisted],
+        ['MATIC', '200', '0', delisted],
+        ['MATIC', '-200', '0', delisted],
+        ...pol.map((amount): [string, string, string, Fields] => [
+          'POL',
+          amount,
+          '0',
+          delisted,
+        ]),
+      );
+    const zero = event(
+      'T-1',
+      'trade',
+      ['XXBT', '0.5'],
+      ['ZUSD', '0', '0.07'],
+      ['ZUSD', '-50'],
+    );
+    // For a while its rows can add up to one coin that came in and none that went out
+    const undone = event(
+      'T-1',
+      'trade',
+      ['XXBT', '0.5', '0.001'],
+      ['XXBT', '-0.5'],
+      ['XXBT', '0.5'],
+      ['ZUSD', '-50'],
+    );
+    const purchase = {
+      ...event(
+        'T-1',
+        'trade',
+        ['XXBT', '0.3'],
+        ['XXBT', '0.2'],
+        ['ZUSD', '-50'],
+      ),
+      ...kfee('T-1'),
+    };
+    const inKfee = { fee: '12.34', feeCurrency: 'KFEE' };
+    const inBtc = { fee: '0.001', feeCurrency: 'BTC' };
+    const ofLedger = { ...built, source: 'LEDGER' };
+
+    const orders = <T>(items: T[]): T[][] =>
+      items.length === 0
+        ? [[]]
+        : items.flatMap((item) =>
+            orders(items.filter((other) => other !== item)).map((rest) => [
+              item,
+              ...rest,
+            ]),
+          );
+    /** All that is stored for the event, without our own ids */
+    const stored = () =>
+      JSON.stringify([
+        trades(),
+        tables.trades.map(({ datetime, accessKeyId }) => [
+          datetime,
+          accessKeyId,
+        ]),
+        Object.entries(transfers()).sort(([a], [b]) => (a < b ? -1 : 1)),
+        tables.ledger
+          .map((entry) => [
+            entry.ledgerId,
+            entry.isBuilt,
+            tables.trades.find(({ id }) => id === entry.builtTradeId)?.tradeId,
+            tables.transfers.find(({ id }) => id === entry.builtTransferId)
+              ?.transferId,
+          ])
+          .sort(([a], [b]) => (a < b ? -1 : 1)),
+      ]);
+    const everything = () =>
+      JSON.stringify([tables.trades, tables.transfers, tables.ledger]);
+
+    it.each<
+      [
+        string,
+        Parameters<typeof sync>[0],
+        Parameters<typeof sync>[1],
+        { trades?: object[]; kinds?: string[]; left?: string[] },
+      ]
+    >([
+      [
+        'a delisting at 1:1',
+        delisting('120', '80'),
+        {},
+        { kinds: Array(5).fill('INTERNAL') },
+      ],
+      [
+        'a delisting at another rate',
+        delisting('30', '20'),
+        {},
+        { trades: [{ source: 'LEDGER', amount: '50', cost: '200' }] },
+      ],
+      ['a purchase', purchase, {}, { trades: [{ ...ofLedger, ...inKfee }] }],
+      [
+        'a purchase that Kraken lists',
+        purchase,
+        { trades: listed },
+        { trades: [{ ...built, ...inKfee }] },
+      ],
+      [
+        'a move between two forms of a coin',
+        event(
+          'SAME',
+          'trade',
+          ['ETH2.S', '-1.5'],
+          ['XETH', '1.2'],
+          ['XETH', '0.3'],
+        ),
+        {},
+        { kinds: Array(3).fill('INTERNAL') },
+      ],
+      ['one with a row of 0', zero, {}, { trades: [ofLedger] }],
+      [
+        'one with a row of 0 that Kraken lists',
+        zero,
+        { trades: listed },
+        { trades: [built] },
+      ],
+      [
+        'one with a side of 0 only',
+        {
+          ...event('T-1', 'trade', ['XXBT', '-0.00000001'], ['ZUSD', '0']),
+          ...kfee('T-1'),
+        },
+        {},
+        { kinds: Array(3).fill('OTHER') },
+      ],
+      [
+        'one of three coins',
+        event('R-1', 'trade', ['XXBT', '1'], ['XETH', '1'], ['ZUSD', '-9']),
+        {},
+        { kinds: Array(3).fill('OTHER') },
+      ],
+      [
+        'one with a coin that does not fit',
+        event(
+          'R-1',
+          'trade',
+          ['XXBT', '1.1'],
+          ['X'.repeat(33), '1.2'],
+          ['ZUSD', '-9'],
+        ),
+        {},
+        { kinds: Array(2).fill('OTHER'), left: ['R-1-2'] },
+      ],
+      [
+        'one that is complete, then is not, then is again',
+        undone,
+        {},
+        { trades: [{ ...ofLedger, ...inBtc }] },
+      ],
+      [
+        'the same that Kraken lists',
+        undone,
+        { trades: listed },
+        { trades: [{ ...built, ...inBtc }] },
+      ],
+    ])(
+      'should make the same of the rows of %s',
+      async (_name, ledger, account, expected) => {
+        // As the list gives it, before the ledger is read
+        await sync({}, account);
+        const listedTrades = tables.trades.map((trade) => ({ ...trade }));
+        await sync(ledger, account);
+        expect(trades()).toMatchObject(expected.trades ?? []);
+        expect(trades()).toHaveLength(expected.trades?.length ?? 0);
+        expect(Object.values(transfers()).map(([kind]) => kind)).toEqual(
+          expected.kinds ?? [],
+        );
+        expect(unbuilt()).toEqual(expected.left ?? []);
+
+        const rows: Fields[] = tables.ledger.map((entry) => ({
+          ...entry,
+          isBuilt: false,
+          builtTradeId: null,
+          builtTransferId: null,
+        }));
+        rows.forEach((entry) => delete entry.id);
+        tables.jobs[0].state = 'RUNNING';
+        const empty = () => {
+          tables.trades.splice(
+            0,
+            Infinity,
+            ...listedTrades.map((trade) => ({ ...trade })),
+          );
+          tables.transfers.length = 0;
+          tables.ledger.length = 0;
+        };
+        const build = async (added: Fields[]) => {
+          await tables.ledgerEntry.createMany({ data: added });
+          await buildFromLedger(tables.prisma, tables.jobs[0].id, {
+            userId,
+            exchange: ExchangeNameEnum.KRAKEN,
+          });
+          return stored();
+        };
+
+        const inOneBuild = new Map<string, string>();
+        const wrongAtEnd: string[] = [];
+        const wrongOnTheWay: string[] = [];
+        for (const order of orders(rows)) {
+          const states: string[] = [];
+          empty();
+          for (const entry of order) {
+            states.push(await build([entry]));
+          }
+          const before = everything();
+          await build([]);
+          expect(everything()).toBe(before);
+
+          for (const [i, state] of states.entries()) {
+            const present = rows.filter((entry) =>
+              order.slice(0, i + 1).includes(entry),
+            );
+            const ids = present.map(({ ledgerId }) => ledgerId).join();
+            if (!inOneBuild.has(ids)) {
+              empty();
+              inOneBuild.set(ids, await build(present));
+            }
+            if (state !== inOneBuild.get(ids)) {
+              (present.length === rows.length
+                ? wrongAtEnd
+                : wrongOnTheWay
+              ).push(
+                `${order.map(({ ledgerId }) => ledgerId)} after ${i + 1}: ${state}`,
+              );
+            }
+          }
+        }
+        expect({
+          atEnd: wrongAtEnd.length,
+          onTheWay: wrongOnTheWay.length,
+          examples: [...wrongAtEnd.slice(0, 1), ...wrongOnTheWay.slice(0, 1)],
+        }).toEqual({ atEnd: 0, onTheWay: 0, examples: [] });
+      },
+      30_000,
+    );
   });
 
   describe('in batches', () => {

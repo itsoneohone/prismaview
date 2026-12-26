@@ -187,6 +187,11 @@ export function syncTables() {
       change(row, data);
       return { ...row };
     }),
+    deleteMany: jest.fn(async ({ where }: Row) => {
+      const found = trades.filter((row) => matches(row, where));
+      found.forEach((row) => trades.splice(trades.indexOf(row), 1));
+      return { count: found.length };
+    }),
   };
   const transfer = {
     findMany: jest.fn(async ({ where }: Row) =>
@@ -214,11 +219,17 @@ export function syncTables() {
     }),
   };
   const ledgerEntry = {
-    findMany: jest.fn(async ({ where, take }: Row) =>
-      ledger
+    findMany: jest.fn(async ({ where, orderBy, take }: Row) => {
+      const [column] = Object.keys(orderBy ?? { id: 'asc' });
+      return ledger
         .filter((row) => matches(row, where))
+        .sort((a, b) => (a[column] < b[column] ? -1 : 1))
         .slice(0, take)
-        .map((row) => ({ ...row })),
+        .map((row) => ({ ...row }));
+    }),
+    count: jest.fn(
+      async ({ where }: Row) =>
+        ledger.filter((row) => matches(row, where)).length,
     ),
     updateMany: jest.fn(async ({ where, data }: Row) => {
       const found = ledger.filter((row) => matches(row, where));

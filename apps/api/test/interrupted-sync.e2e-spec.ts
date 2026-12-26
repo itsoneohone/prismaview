@@ -863,16 +863,18 @@ describe('The recovery of an order sync', () => {
       await expectOneTrade();
     });
 
+    /** A row of a delisting */
+    const row = (asset: string, amount: string) =>
+      krakenLedgerRow(time, {
+        refid: 'GONE',
+        type: 'transfer',
+        subtype: 'delistingconversion',
+        asset,
+        amount,
+        fee: '0',
+      });
+
     it('makes one trade of an event whose first rows had become transfers', async () => {
-      const row = (asset: string, amount: string) =>
-        krakenLedgerRow(time, {
-          refid: 'GONE',
-          type: 'transfer',
-          subtype: 'delistingconversion',
-          asset,
-          amount,
-          fee: '0',
-        });
       const first = {
         'G-1': row('MATIC04.S', '-200'),
         'G-2': row('MATIC', '200'),
@@ -901,6 +903,82 @@ describe('The recovery of an order sync', () => {
           builtTransferId: null,
         });
       }
+    });
+
+    it('makes transfers of a delisting at 1:1 whose first rows had become a trade', async () => {
+      const stored = async () => {
+        const where = { userId };
+        const trades = await prisma.trade.findMany({ where });
+        const transfers = await prisma.transfer.findMany({
+          where,
+          orderBy: { transferId: 'asc' },
+        });
+        const rows = await prisma.ledgerEntry.findMany({
+          where,
+          orderBy: { ledgerId: 'asc' },
+        });
+        return { trades, transfers, rows };
+      };
+      const moves = {
+        'G-1': row('MATIC04.S', '-200'),
+        'G-2': row('MATIC', '200'),
+      };
+      expect(await sync({ ledger: moves })).toMatchObject({ state: 'DONE' });
+      const first = await stored();
+      expect(first.trades).toEqual([]);
+      expect(first.transfers.map(({ kind }) => kind)).toEqual([
+        'INTERNAL',
+        'INTERNAL',
+      ]);
+
+      // Not complete, so nothing stays stored
+      const waiting = { ...moves, 'G-3': row('MATIC', '-200') };
+      expect(await sync({ ledger: waiting })).toMatchObject({ state: 'DONE' });
+      const second = await stored();
+      expect(second.trades).toEqual([]);
+      expect(second.transfers).toEqual([]);
+      expect(second.rows).toHaveLength(3);
+      for (const entry of second.rows) {
+        expect(entry).toMatchObject({ isBuilt: false, builtTransferId: null });
+      }
+
+      const early = { ...waiting, 'G-4': row('POL', '120') };
+      expect(await sync({ ledger: early })).toMatchObject({ state: 'DONE' });
+      const third = await stored();
+      expect(third.trades).toMatchObject([
+        { tradeId: 'GONE', source: 'LEDGER' },
+      ]);
+      expect(third.transfers).toEqual([]);
+
+      const all = { ...early, 'G-5': row('POL', '80') };
+      expect(await sync({ ledger: all })).toMatchObject({ state: 'DONE' });
+      const last = await stored();
+      expect(last.trades).toEqual([]);
+      expect(
+        last.transfers.map(({ transferId, kind, amount }) => [
+          transferId,
+          kind,
+          amount.toFixed(),
+        ]),
+      ).toEqual([
+        ['G-1', 'INTERNAL', '-200'],
+        ['G-2', 'INTERNAL', '200'],
+        ['G-3', 'INTERNAL', '-200'],
+        ['G-4', 'INTERNAL', '120'],
+        ['G-5', 'INTERNAL', '80'],
+      ]);
+      expect(last.rows).toHaveLength(5);
+      for (const [i, entry] of last.rows.entries()) {
+        expect(entry).toMatchObject({
+          isBuilt: true,
+          builtTradeId: null,
+          builtTransferId: last.transfers[i].id,
+        });
+      }
+
+      // Again, with no new row
+      expect(await sync({ ledger: all })).toMatchObject({ state: 'DONE' });
+      expect(await stored()).toEqual(last);
     });
 
     it('goes on at the next sync if the build stops, with no batch saved in part', async () => {
