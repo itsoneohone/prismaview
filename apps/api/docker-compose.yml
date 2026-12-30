@@ -42,7 +42,7 @@ services:
       timeout: 5s
       retries: 5
   redis:
-    image: redis:7
+    image: redis:8
     restart: always
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     env_file:
@@ -65,23 +65,3 @@ services:
       - HTTP_PASSWORD=${REDIS_COMMANDER_PASSWORD}
     ports:
       - "${REDIS_COMMANDER_PORT_HOST}:8081"
-  rabbitmq:
-    image: rabbitmq:management
-    restart: always
-    env_file:
-      - .env
-    environment:
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
-      - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbitmq_prometheus internal true
-    ports:
-      - "${RABBITMQ_PORT_HOST}:5672" # AMQP protocol port
-      - "${RABBITMQ_MANAGEMENT_PORT_HOST}:15672" # Management UI port
-      - "${RABBITMQ_PROMETHEUS_PORT_HOST}:15692" # Prometheus port
-    volumes:
-      - ./data/rabbitmq:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
-      interval: 30s
-      timeout: 10s
-      retries: 5

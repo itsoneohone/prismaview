@@ -165,7 +165,6 @@ export function setupPipes(app: NestExpressApplication | INestApplication) {
  * @param app NestExpressApplication
  */
 export function setupHandlebars(app: NestExpressApplication) {
-  app.useStaticAssets(join(__dirname, '..', 'public'));
   app.setBaseViewsDir(join(__dirname, '..', 'views'));
   hbs.registerPartials(join(__dirname, '..', 'views/partials'));
   app.setViewEngine('hbs');

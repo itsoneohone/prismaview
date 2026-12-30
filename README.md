@@ -3,7 +3,7 @@
 PrismaView collects your crypto trades and price history from exchanges and keeps them in one
 database, so you can analyse them in one place.
 
-It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma), Redis and RabbitMQ, and it
+It is a NestJS API (`apps/api`) with PostgreSQL (through Prisma) and Redis, and it
 talks to the exchanges through [ccxt](https://github.com/ccxt/ccxt).
 
 - **Orders:** you add an exchange API key, then `POST /order/sync` copies your closed orders,
@@ -109,7 +109,7 @@ From version 18 on, the official `postgres` image keeps its data under `/var/lib
 ## Configuration
 
 Copy `apps/api/.env.example` to `apps/api/.env` and fill it in. The app reads it at start, and
-`docker-compose.yml` takes the database, Redis and RabbitMQ settings from it.
+`docker-compose.yml` takes the database and Redis settings from it.
 
 The app does not start unless `DATABASE_URL` and `REDIS_URL` are set. It needs no exchange
 keys of its own: markets and price candles are public. A user's own keys, for the order sync,
@@ -140,11 +140,15 @@ cannot be read is refused when it syncs orders. Rebuild your local databases (re
 container and its data folder, `apps/api/data/pg` or `apps/api/data/pg-test`, as in "Test
 database user and password" below, then apply the migrations) and add your access keys again.
 
-Start the local services (both databases, Redis, a Redis web view and RabbitMQ) from `apps/api`:
+Start the local services (both databases, Redis and a Redis web view) from `apps/api`:
 
 ```bash
 $ cd apps/api && docker-compose up -d
 ```
+
+If you ran these services before RabbitMQ was removed (December 2026), run
+`docker-compose up -d --remove-orphans` once: it also removes the old RabbitMQ container. The folder
+`apps/api/data/rabbitmq` can then be deleted.
 
 ## Running the app
 
@@ -622,7 +626,7 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`). RabbitMQ is not needed.
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`).
 
 ### Test database user and password
 

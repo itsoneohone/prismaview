@@ -6,10 +6,6 @@
     "deleteOutDir": true,
     "assets": [
       {
-        "include": "../public",
-        "outDir": "dist/public"
-      },
-      {
         "include": "../views",
         "outDir": "dist/views"
       }

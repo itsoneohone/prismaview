@@ -11,8 +11,6 @@ import { PrismaModule } from '@prismaModule/prisma.module';
 import { UserModule } from '@user/user.module';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { SchedulerModule } from '@scheduler/scheduler.module';
-import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from '@app//app.controller';
 import { OrderModule } from '@order/order.module';
 import { OrderSyncJobService } from '@order/order-sync-job.service';
@@ -36,8 +34,6 @@ export const appMetadata: ModuleMetadata = {
     AuthModule,
     PrismaModule,
     UserModule,
-    SchedulerModule,
-    ScheduleModule.forRoot(),
 
     CacheModule.registerAsync({
       isGlobal: true,
