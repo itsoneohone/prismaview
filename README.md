@@ -146,6 +146,10 @@ Start the local services (both databases, Redis and a Redis web view) from `apps
 $ cd apps/api && docker-compose up -d
 ```
 
+If you ran these services before RabbitMQ was removed (December 2026), run
+`docker-compose up -d --remove-orphans` once: it also removes the old RabbitMQ container. The folder
+`apps/api/data/rabbitmq` can then be deleted.
+
 ## Running the app
 
 Run these from the repository root; they call the scripts of `apps/api/package.json`.
@@ -622,7 +626,7 @@ $ pnpm --filter api run test:e2e:run
 $ pnpm --filter api run test:e2e
 ```
 
-`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`). RabbitMQ is not needed.
+`db:test:migrate` runs `prisma migrate dev` with `.env.test`, which creates the database named in `DATABASE_URL` when it does not exist yet, and then `prisma generate`, because `migrate dev` no longer generates the client. Redis must be running too (`REDIS_URL`).
 
 ### Test database user and password
 
