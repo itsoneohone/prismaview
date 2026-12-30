@@ -18,15 +18,6 @@ What needs fixing, what gets upgraded next, and what we want to build. Only open
       connection timeout on the pg adapter; everything else is the pg pool's default (at most
       10 connections, idle connections closed after 10 seconds, no maximum connection
       lifetime), which differs from Prisma 6. Choose the values and set them explicitly.
-- [ ] **The static folder `apps/api/public` does not exist.** `nest-cli.json` copies it as an
-      asset to `dist/public`, and `app.config.ts` serves static files from it with
-      `useStaticAssets`. Create the folder, or drop both settings.
-- [ ] **RabbitMQ is connected but unused.** The app starts the microservice and
-      `EventsService` builds a client, but nothing sends or receives a message. Decide whether
-      to keep it; if handlers are added, `connectMicroservice` needs `inheritAppConfig: true`
-      for the global pipe and filter to apply to them.
-- [ ] **Nothing is scheduled.** Both `@Cron` jobs are commented out, and `SchedulerService` and
-      `PriceSchedulerService` inject services they never use. Remove them or switch them on.
 - [ ] **An order type other than limit or market is stored as MARKET without notice.** ccxt
       passes `trailing-stop`, `iceberg` and `settle-position` through, the mapper finds no
       match, and the database's default applies. ccxt also turns the stop-loss and
@@ -41,8 +32,6 @@ What needs fixing, what gets upgraded next, and what we want to build. Only open
 
 ## Check
 
-- [ ] **Try the RabbitMQ packages against a real broker.** `amqplib` 2 and
-      `amqp-connection-manager` 5 passed the checks, but no check connects to RabbitMQ.
 - [ ] **Run the command-line entry.** `src/cli.ts` (nest-commander) is linted and type-checked
       but no test or CI job runs it. `nest-commander` 3.21 accepts NestJS 12, but its own
       dependency `@golevelup/nestjs-discovery` 7.0.3 declares NestJS `^11.1.21` as its peer.
@@ -68,7 +57,8 @@ What needs fixing, what gets upgraded next, and what we want to build. Only open
 
 New major versions, one pull request each.
 
-- [ ] Prisma 8. Release candidates only so far: the `latest` tag points at `8.0.0-rc.42`.
+- [ ] Prisma 8 (8.0.1 came out on 22 December 2026). A migration, not a version bump: it has another
+      client, so every query is rewritten, and `prisma generate` is gone. After profit and loss.
 
 Advisories still open (`pnpm audit`, December 2026; all moderate). Every copy below is already
 the newest release of its major (for `glob` 13 through the root `pnpm.overrides`); each

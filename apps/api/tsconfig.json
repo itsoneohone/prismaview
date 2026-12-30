@@ -31,7 +31,6 @@
       "@order/*": ["./src/order/*"],
       "@price/*": ["./src/price/*"],
       "@prismaModule/*": ["./src/prisma/*"],
-      "@scheduler/*": ["./src/scheduler/*"],
       "@shared/*": ["./src/shared/*"],
       "@user/*": ["./src/user/*"]
     }

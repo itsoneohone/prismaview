@@ -21,7 +21,6 @@
     "@order/(.*)": "<rootDir>/../src/order/$1",
     "@price/(.*)": "<rootDir>/../src/price/$1",
     "@prismaModule/(.*)": "<rootDir>/../src/prisma/$1",
-    "@scheduler/(.*)": "<rootDir>/../src/scheduler/$1",
     "@shared/(.*)": "<rootDir>/../src/shared/$1",
     "@user/(.*)": "<rootDir>/../src/user/$1"
   }

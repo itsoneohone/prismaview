@@ -88,7 +88,7 @@ describe('The recovery of an order sync', () => {
       timestamp: ccxtOrderStatic.timestamp - (first + i) * 1000,
     }));
 
-  // The HTTP app as src/main.ts builds it, without RabbitMQ
+  // The HTTP app as src/main.ts builds it
   const startApp = async () => {
     const app = await NestFactory.create<NestExpressApplication>(AppModule, {
       logger: false,
