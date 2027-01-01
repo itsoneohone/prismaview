@@ -19,7 +19,7 @@ the workspace is ready.
 - `.claude/memory/MEMORY.md` — distilled patterns and decisions (committed).
 - `.claude/memory/lessons-learned.md` — raw lessons inbox (committed).
 
-Per-engineer state at the project root (`workstreams/`, `sessions/`, `collected/`, `artifacts/`, `contributions/`) is gitignored.
+The notes folders (`workstreams/`, `sessions/`, `collected/`, `artifacts/`, `contributions/`) are not in this repository. They live in this project's folder in the workspace, `<workspace>/projects/prismaview/`, where the link `src` leads to this repo. Git ignores folders with those names here.
 
 <!-- The @-include below auto-loads this project's MEMORY.md index at session start
      when an engineer enters the repo directly (without Memnyx's /hello).
@@ -31,14 +31,14 @@ Per-engineer state at the project root (`workstreams/`, `sessions/`, `collected/
 
 ### Artifacts naming
 
-Any output produced by a skill or session — feedback files, generated documents, collected data, derived artefacts — lands under this project's `artifacts/` directory, never co-located with `workstreams/` or `sessions/`.
+Any output produced by a skill or session — feedback files, generated documents, collected data, derived artefacts — lands in the `artifacts/` folder of this project's folder in the workspace, never co-located with `workstreams/` or `sessions/`. That folder is outside this repo, so write the path in full.
 
 | Output type | Path pattern |
 |-------------|--------------|
-| Skill output | `artifacts/<skill-slug>/<filename>` |
-| Workstream artefact | `artifacts/<workstream-slug>/<filename>` |
+| Skill output | `<workspace>/projects/prismaview/artifacts/<skill-slug>/<filename>` |
+| Workstream artefact | `<workspace>/projects/prismaview/artifacts/<workstream-slug>/<filename>` |
 
-Resolve scope from the session marker, never from cwd. Workspace-scoped artefacts live at the workspace root's `artifacts/`, not here.
+Resolve scope from the session marker, never from cwd. Workspace-scoped artefacts live in `<workspace>/artifacts/`, not here. Without a workspace, output goes to `artifacts/` in this repo itself, in the same subfolders; do not commit it.
 
 ## Detailed Docs
 
